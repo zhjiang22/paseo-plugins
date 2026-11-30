@@ -14,6 +14,22 @@ test('navigation refuses link-local and cloud metadata addresses in every spelli
   assert.equal(isBlockedHost('[fe7f::1]'), false);
 });
 
+test('an address typed without a scheme keeps its port: 80 and 443 name the scheme, local hosts get http, others https', () => {
+  for (const [typed, url] of [
+    // Port 443 is the HTTPS port on every host. Switching an https:// parse to http:// afterwards dropped it (port 80).
+    ['localhost:443', 'https://localhost/'], ['LOCALHOST:443/app?x=1#y', 'https://localhost/app?x=1#y'], ['127.0.0.1:443', 'https://127.0.0.1/'],
+    ['[::1]:443', 'https://[::1]/'], ['web.localhost:443', 'https://web.localhost/'], ['localhost:0443', 'https://localhost/'], ['example.com:443', 'https://example.com/'],
+    // Port 80 is plain HTTP on every host, not TLS on port 80.
+    ['localhost:80', 'http://localhost/'], ['127.0.0.1:80', 'http://127.0.0.1/'], ['[::1]:80', 'http://[::1]/'], ['example.com:80', 'http://example.com/'], ['intranet:80/a', 'http://intranet/a'],
+    // Any other port stays as typed.
+    ['localhost:3000', 'http://localhost:3000/'], ['127.0.0.1:5173/x', 'http://127.0.0.1:5173/x'], ['[::1]:8443', 'http://[::1]:8443/'], ['10.0.0.5:8080', 'http://10.0.0.5:8080/'],
+    ['example.com:8443', 'https://example.com:8443/'], ['intranet:8080', 'https://intranet:8080/'], ['localhost', 'http://localhost/'], ['example.com', 'https://example.com/'],
+  ]) assert.equal(normalizeNavigationUrl(typed), url, typed);
+  // A scheme you type is kept with its port.
+  for (const url of ['http://localhost:443/', 'https://localhost:80/', 'https://127.0.0.1:5173/', 'http://example.com:443/']) assert.equal(normalizeNavigationUrl(url), url);
+  assert.throws(() => normalizeNavigationUrl('user@localhost:443'), /密码/);
+});
+
 test('the same addresses become Chromium host-resolver rules', () => {
   const rules = blockedHostResolverRules();
   for (const host of ['169.254.*', '::ffff:a9fe:*', 'fd00:ec2::254', 'fe8?:*', 'feb?:*', '100.100.100.200', 'metadata.google.internal', 'metadata.google.internal.', 'metadata.goog'])

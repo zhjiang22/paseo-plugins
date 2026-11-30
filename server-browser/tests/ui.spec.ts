@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 type Call = { name: string; input: { workspaceId?: string; action?: { kind: string; [key: string]: unknown }; quality?: string; maxWidth?: number } };
 const calls = (page: Page): Promise<Call[]> => page.evaluate(() => (globalThis as unknown as { __browserCalls: Call[] }).__browserCalls);
 const writes = async (page: Page) => (await calls(page)).filter(call => ["browser.action", "browser.start", "browser.agent", "browser.input"].includes(call.name));
-type LiveEvent = { kind: string; text?: string; key?: string; deltaY?: number; x?: number };
+type LiveEvent = { kind: string; text?: string; key?: string; deltaX?: number; deltaY?: number; x?: number };
 /** Live input batches (typing, keys, wheel, clicks) and their events in order. */
 const inputs = async (page: Page) => (await calls(page)).filter(call => call.name === "browser.input") as unknown as { input: { target: { tabId: string; viewRevision: string; inputScope?: string }; seq: number; events: LiveEvent[] } }[];
 const liveEvents = async (page: Page) => (await inputs(page)).flatMap(call => call.input.events);
@@ -380,6 +380,117 @@ test('touch drag keeps the page from touch start even when the page changes befo
   await expect(page.getByTestId('server-browser-address')).toHaveValue(/docs\.example\.com/);
   await expect(page.getByTestId('server-browser-frame')).toHaveAttribute('tabindex', '0');
   await cdp.detach();
+});
+
+test("a page change keeps the last picture on the stage, takes no input on it and never says the browser has not started", async ({ page }) => {
+  const errors = await open(page, "?scenario=hold"); await selectBrowser(page, "ws-demo");
+  const image = (await page.getByTestId("server-browser-image").boundingBox())!;
+  const address = page.getByTestId("server-browser-address");
+  await address.fill("https://docs.example.com/guide/next-steps");
+  await address.press("Enter");
+  // The fixture holds the navigation: the picture it took away stays until the new one has loaded, under the request's pill.
+  await expect(page.getByTestId("server-browser-stale-image")).toBeVisible();
+  await expect(page.getByTestId("server-browser-image")).toHaveCount(0);
+  await expect(page.getByRole("progressbar", { name: "正在打开网页…" })).toBeVisible();
+  await expect(page.getByText("浏览器未启动", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("server-browser-start")).toHaveCount(0);
+  const [middleX, middleY] = [image.x + image.width / 2, image.y + image.height / 2];
+  if (desktop(page)) await page.mouse.click(middleX, middleY); else await page.touchscreen.tap(middleX, middleY);
+  await page.evaluate(() => { (globalThis as any).__browserRelease.navigate = true; });
+  await expect(page.getByTestId("server-browser-image")).toBeVisible();
+  await expect(page.getByTestId("server-browser-stale-image")).toHaveCount(0);
+  await expect(address).toHaveValue("https://docs.example.com/guide/next-steps");
+  expect(await inputs(page)).toEqual([]);
+  expect((await actions(page, "navigate")).length).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+test("while the view is paused a page change keeps the last picture and the pill that resumes the view", async ({ page }) => {
+  const errors = await open(page); await selectBrowser(page, "ws-demo");
+  await openMenuItem(page, "画面"); await page.getByTestId("server-browser-pause").click();
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  const resume = page.getByRole("button", { name: "画面已暂停，点按继续" });
+  await expect(resume).toBeVisible();
+  await page.evaluate(() => (globalThis as any).__browserFixture.pageChanged("ws-demo"));
+  // The 3 s state poll sees the new document; paused, nothing fetches its picture, so only the pill can bring it.
+  await expect(page.getByTestId("server-browser-stale-image")).toBeVisible({ timeout: 6000 });
+  await expect(page.getByTestId("server-browser-image")).toHaveCount(0);
+  await expect(resume).toBeVisible();
+  await expect(page.getByRole("progressbar", { name: "正在获取画面…" })).toHaveCount(0);
+  await expect(page.getByText("浏览器未启动", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("server-browser-start")).toHaveCount(0);
+  await resume.click();
+  await expect(page.getByTestId("server-browser-image")).toBeVisible();
+  await expect(page.getByTestId("server-browser-stale-image")).toHaveCount(0);
+  await expect(resume).toHaveCount(0);
+  expect(await writes(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+/** React Native Web never reports scroll drags, so a test plays the two events an Android ScrollView sends for one. */
+async function shieldDrag(page: Page, axis: "x" | "y", from: number, to: number) {
+  await page.getByTestId(axis === "y" ? "server-browser-swipe-vertical" : "server-browser-swipe-horizontal").evaluate((node, drag) => {
+    const fiberKey = Object.keys(node).find(name => name.startsWith("__reactFiber$"))!;
+    let fiber = (node as unknown as Record<string, any>)[fiberKey];
+    while (fiber && typeof fiber.memoizedProps?.onScrollEndDrag !== "function") fiber = fiber.return;
+    const event = (offset: number) => ({ nativeEvent: { contentOffset: { x: 0, y: 0, [drag.axis]: offset } } });
+    fiber.memoizedProps.onScrollBeginDrag(event(drag.from));
+    fiber.memoizedProps.onScrollEndDrag(event(drag.to));
+  }, { axis, from, to });
+}
+
+test("on Android a swipe scrolls the page the touch started on, never the one shown when the finger lifts", async ({ page }) => {
+  const errors = await open(page, "?os=android"); await selectBrowser(page, "ws-demo");
+  await expect(page.getByTestId("server-browser-swipe-vertical")).toBeAttached();
+  const image = (await page.getByTestId("server-browser-image").boundingBox())!;
+  const x = Math.round(image.x + image.width / 2), y = Math.round(image.y + image.height / 2);
+  const cdp = await page.context().newCDPSession(page);
+  // Touch down on page A; page B replaces it before the drag ends. The finger moves up 65 px.
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await page.evaluate(() => (globalThis as any).__browserFixture.switchTab("ws-demo"));
+  await expect(page.getByTestId("server-browser-address")).toHaveValue(/docs\.example\.com/, { timeout: 6000 });
+  await expect(page.getByTestId("server-browser-image")).toBeVisible();
+  await shieldDrag(page, "y", 2000, 2065);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect.poll(async () => (await inputs(page)).length).toBe(1);
+  const [late] = await inputs(page);
+  expect(late.input.target).toMatchObject({ tabId: "t-demo", viewRevision: "0" });
+  // The finger's travel (-0 for an axis it did not move on), turned into page pixels.
+  expect(late.input.events).toEqual([expect.objectContaining({ kind: "scroll" })]);
+  expect([Math.abs(late.input.events[0].deltaX!), late.input.events[0].deltaY! > 0]).toEqual([0, true]);
+  // On one page, a swipe scrolls that page: the finger moves right 50 px, so the page scrolls left.
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await shieldDrag(page, "x", 2000, 1950);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect.poll(async () => (await inputs(page)).length).toBe(2);
+  const same = (await inputs(page))[1];
+  expect(same.input.target).toMatchObject({ tabId: "t-demo-docs" });
+  expect(same.input.events).toEqual([expect.objectContaining({ kind: "scroll" })]);
+  expect([same.input.events[0].deltaX! < 0, Math.abs(same.input.events[0].deltaY!)]).toEqual([true, 0]);
+  expect(await actions(page)).toEqual([]);
+  expect(errors).toEqual([]);
+  await cdp.detach();
+});
+
+test("the address bar follows the page once it is left alone; an edit left on it lasts until the page moves on", async ({ page }) => {
+  const errors = await open(page); await selectBrowser(page, "ws-demo");
+  const address = page.getByTestId("server-browser-address");
+  // Focused while another device opens a new page: the bar is not touched, and follows the page once it is blurred.
+  await address.focus();
+  await page.evaluate(() => (globalThis as any).__browserFixture.pageChanged("ws-demo"));
+  await page.waitForTimeout(3500);
+  await expect(address).toHaveValue("");
+  await address.evaluate((element: HTMLElement) => element.blur());
+  await expect(address).toHaveValue("https://docs.example.com/guide/next-steps");
+  // An edit left on the bar outlives the polls of the same page and gives way when the page changes.
+  await address.fill("https://draft.example.com/private");
+  await address.evaluate((element: HTMLElement) => element.blur());
+  await page.waitForTimeout(3500);
+  await expect(address).toHaveValue("https://draft.example.com/private");
+  await page.evaluate(() => (globalThis as any).__browserFixture.switchTab("ws-demo"));
+  await expect(address).toHaveValue("https://docs.example.com/guide/getting-started", { timeout: 6000 });
+  expect(await writes(page)).toEqual([]);
+  expect(errors).toEqual([]);
 });
 
 test('stopped overview browsers release their thumbnail image', async ({ page }) => {

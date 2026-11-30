@@ -1,6 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { Text, View } from "react-native";
+import { Platform, Text, View } from "react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ServerBrowserSurface, ServerBrowserWorkspacePanel } from "../client/browser";
 import { Icon, ToastHost } from "./adapter.jsx";
@@ -13,6 +13,9 @@ import kitZh from '../shared/locales/kit/zh-CN.json';
 bindTranslator(createTranslator('zh-CN', [zh, kitZh]));
 
 const params = new URLSearchParams(location.search);
+// `?os=android` takes the Android branches decided while rendering (the swipe shield around the picture) in this browser.
+// Module-level values were already computed for the web, so styles and fonts stay those of the web preview.
+if (params.get("os") === "android") Platform.OS = "android";
 const theme = params.get("theme") === "light" ? paseoLight : paseoDark;
 globalThis.__previewTheme = theme;
 const compact = innerWidth < 700;

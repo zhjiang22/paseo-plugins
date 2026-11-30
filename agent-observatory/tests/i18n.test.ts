@@ -8,10 +8,11 @@ import { tmpdir } from "node:os";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import zh from "../shared/locales/zh-CN.json";
 import en from "../shared/locales/en.json";
+import ko from "../shared/locales/ko.json";
 import kitZh from "../shared/locales/kit/zh-CN.json";
 import kitEn from "../shared/locales/kit/en.json";
 import { auditCatalogs, findMessageIds, findUntranslated } from "../server/i18n-audit";
-import { bindTranslator, catalogIds, createTranslator, currentLanguage, type Catalog } from "../shared/i18n";
+import { assembleCatalog, bindTranslator, catalogIds, createTranslator, currentLanguage, lookup, placeholdersOf, type Catalog } from "../shared/i18n";
 import { t } from "../shared/text";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { createLocaleService } from "../server/i18n-server";
@@ -24,6 +25,53 @@ const dynamicPrefixes: readonly string[] = [];
 
 test("all built-in messages have matching IDs and placeholders and English has no CJK", () => {
   assert.deepEqual(auditCatalogs({ zh, en }), []);
+});
+
+test("every other built-in language has every message, with the placeholders English has", () => {
+  // The Language screen lists a built-in language as complete (coverage 1): a missing message would show in English.
+  const english = assembleCatalog([en, kitEn]), ids = catalogIds(english).sort();
+  const others = Object.entries(BUILTIN_CATALOGS).filter(([code]) => code !== "zh-CN" && code !== "en").map(([code, layers]) => [code, assembleCatalog(layers)] as const);
+  assert.deepEqual(others.map(([code]) => code).sort(), ["ko", "ru"]);
+  assert.deepEqual(auditCatalogs({ zh: assembleCatalog([zh, kitZh]), en: english, others: Object.fromEntries(others) }), []);
+  for (const [code, catalog] of others) {
+    assert.deepEqual(catalogIds(catalog).sort(), ids, `${code} lacks or adds messages`);
+    // auditCatalogs only rejects a placeholder English lacks; a dropped one loses its value.
+    assert.deepEqual(ids.filter(id => placeholdersOf(lookup(catalog, id)!).join() !== placeholdersOf(lookup(english, id)!).join()), [], `${code} placeholders differ from English`);
+  }
+});
+
+test("text the interface matches on keeps matching in every built-in language", () => {
+  for (const [code, layers] of Object.entries(BUILTIN_CATALOGS)) {
+    const say = createTranslator(code, layers).t;
+    // client/session-list.tsx: a repeated-failure signal is the red pill when it starts with secondarySessionList.failed.
+    const failed = say("secondarySessionList.failed");
+    assert.ok(say("coreDashboard.failedTimes", { value1: 3 }).startsWith(failed), `${code}: coreDashboard.failedTimes must start with secondarySessionList.failed`);
+    assert.ok(!say("coreDashboard.noRecentUpdates").startsWith(failed), `${code}: coreDashboard.noRecentUpdates must not`);
+    // client/handover-sheet.tsx: the toast is a warning when its note starts with coreHandoverSheet.message.
+    const warning = say("coreHandoverSheet.message");
+    assert.ok(say("coreHandoverSheet.couldNotCancelTheOriginalSessionS").startsWith(warning), `${code}: the failed cancel must start with coreHandoverSheet.message`);
+    assert.ok(!say("coreHandoverSheet.theOriginalSessionSContinuationWasCanceled").startsWith(warning), `${code}: the canceled note must not`);
+  }
+});
+
+test("bridge errors reworded for a resume or a read state swap whole words in every built-in language", () => {
+  // server/resume.ts and server/read-state.ts replace the subtask wording of a bridge error (serverProviderSubagents) with their own.
+  const pairs = [["serverResume.m017", "serverResume.m018"], ["serverResume.m021", "serverResume.m022"], ["serverResume.m026", "serverResume.m027"], ["serverResume.m030", "serverResume.m031"],
+    ["serverResume.m036", "serverResume.m037"], ["serverResume.m044", "serverResume.m045"], ["serverReadState.m031", "serverReadState.m032"]] as const;
+  // Scripts that separate words; a match glued to a letter of its own script is part of a longer word ("подзадача" in "подзадачами").
+  const script = (char: string | undefined) => char ? ["Latin", "Cyrillic", "Hangul"].find(name => new RegExp(`\\p{Script=${name}}`, "u").test(char)) : undefined;
+  for (const [code, layers] of Object.entries(BUILTIN_CATALOGS)) {
+    const say = createTranslator(code, layers).t;
+    const errors = ["m001", "m002", "m003", "m004", "m005", "m006"].map(name => say(`serverProviderSubagents.${name}`));
+    for (const [from, to] of pairs) {
+      const words = say(from);
+      assert.ok(words.trim() && say(to).trim(), `${code}: ${from} and ${to} must not be empty`);
+      for (const error of errors) for (let at = error.indexOf(words); at >= 0; at = error.indexOf(words, at + words.length)) {
+        const before = script(error[at - 1]), after = script(error[at + words.length]);
+        assert.ok(!(before && before === script(words[0])) && !(after && after === script(words.at(-1))), `${code}: ${from} "${words}" is part of a longer word in "${error}"`);
+      }
+    }
+  }
 });
 
 test("all remaining CJK source literals document their data role", () => {
@@ -74,25 +122,42 @@ test("the plugin locale service supports custom coverage, invalid placeholders, 
     assert.equal(currentLanguage(), "en");
     const folder = join(home, "plugin-data", "agent-observatory", "locales");
     await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, "ko.json"), JSON.stringify({ $meta: { name: "한국어" }, boot: { screenTitle: "에이전트 관측소", archivesTitle: "{invalid}" } }));
+    await writeFile(join(folder, "ja.json"), JSON.stringify({ $meta: { name: "日本語" }, boot: { screenTitle: "エージェント観測台", archivesTitle: "{invalid}" } }));
     const list = await call("i18n.languages", { device: "en-US" });
-    const korean = list.languages.find((language: { code: string }) => language.code === "ko");
-    assert.ok(korean.coverage > 0 && korean.coverage < 1);
-    assert.ok(korean.issues.some((issue: { code: string; detail?: string }) => issue.code === "badPlaceholder" && issue.detail?.includes("invalid")));
-    values = { language: "ko" };
+    const builtInKorean = list.languages.find((language: { code: string }) => language.code === "ko");
+    assert.equal(builtInKorean.builtIn, true);
+    assert.equal(builtInKorean.coverage, 1);
+    assert.deepEqual(builtInKorean.issues, []);
+    const japanese = list.languages.find((language: { code: string }) => language.code === "ja");
+    assert.ok(japanese.coverage > 0 && japanese.coverage < 1);
+    assert.ok(japanese.issues.some((issue: { code: string; detail?: string }) => issue.code === "badPlaceholder" && issue.detail?.includes("invalid")));
+    values = { language: "ja" };
     for (const listener of listeners) listener({ status: "ready", values });
     const first = await call("i18n.catalog", { device: "en-US", part: 0 });
     let text = first.text;
     for (let part = 1; part < first.parts; part++) text += (await call("i18n.catalog", { device: "en-US", hash: first.hash, part })).text;
-    const translated = createTranslator("ko", [JSON.parse(text) as Catalog]);
-    assert.equal(translated.t("boot.screenTitle"), "에이전트 관측소");
+    const translated = createTranslator("ja", [JSON.parse(text) as Catalog]);
+    assert.equal(translated.t("boot.screenTitle"), "エージェント観測台");
     assert.equal(translated.t("boot.archivesTitle"), "Archived sessions");
     service.dispose();
     service = createLocaleService(host, { pluginId: "agent-observatory", builtins: BUILTIN_CATALOGS, home });
     await service.ready;
-    assert.equal(service.language(), "ko");
-    assert.equal((await call("i18n.catalog", { device: "en-US", part: 0 })).language, "ko");
+    assert.equal(service.language(), "ja");
+    assert.equal((await call("i18n.catalog", { device: "en-US", part: 0 })).language, "ja");
+    values = { language: "auto" };
+    for (const listener of listeners) listener({ status: "ready", values });
+    assert.equal((await call("i18n.catalog", { device: "ko-KR", part: 0 })).language, "ko");
   } finally { service.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); useChinese(); }
+});
+
+test("Korean registration, language screen and kit controls render together", () => {
+  bindTranslator(createTranslator("ko", [ko]));
+  try {
+    assert.equal(t("boot.screenTitle"), "Agent Observatory");
+    assert.equal(t("boot.archivesTitle"), "보관된 세션");
+    assert.equal(t("boot.schedulesTitle"), "예약 실행");
+    assert.equal(createTranslator("ko", [ko]).t("kitLanguage.title"), "언어");
+  } finally { useChinese(); }
 });
 
 

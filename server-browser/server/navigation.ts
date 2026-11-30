@@ -31,10 +31,30 @@ export function blockedHostResolverRules(): string {
   ].map(host => `MAP ${host} ~NOTFOUND`).join(', ');
 }
 
+/** localhost, *.localhost, or an IP literal (URL hostnames keep IPv6 in brackets). */
+function isLocalAddress(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  return host === 'localhost' || host.endsWith('.localhost') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.startsWith('[');
+}
+
+/**
+ * The scheme for an address typed without one. Port 80 or 443 names its own scheme. Otherwise a local address gets http,
+ * since it is almost always a dev server without TLS (as in a browser's address bar), and any other host gets https.
+ * The scheme is chosen before the address is parsed with it: switching it afterwards would drop a port that is the
+ * default of the first scheme, so localhost:443 would end up on port 80.
+ */
+function bareScheme(address: string): 'http' | 'https' {
+  // http leaves out a typed 80 and https a typed 443, so between them the typed port is always seen.
+  const plain = new URL(`http://${address}`), port = plain.port || new URL(`https://${address}`).port;
+  if (port === '443') return 'https';
+  if (port === '80') return 'http';
+  return isLocalAddress(plain.hostname) ? 'http' : 'https';
+}
+
 export function normalizeNavigationUrl(value: string): string {
   const trimmed = value.trim(); if (!trimmed || /[\u0000-\u001f]/.test(trimmed)) throw new Error(t('navigation.invalidAddress'));
   const explicitScheme = /^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed), hostWithPort = /^(localhost|[\w.-]+):\d+(?:[/?#]|$)/i.test(trimmed);
-  const url = new URL(explicitScheme && !hostWithPort ? trimmed : `https://${trimmed}`);
+  const url = new URL(explicitScheme && !hostWithPort ? trimmed : `${bareScheme(trimmed)}://${trimmed}`);
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error(t('navigation.httpOnly'));
   if (url.username || url.password) throw new Error(t('navigation.noCredentials'));
   if (isBlockedHost(url.hostname)) throw new Error(t('navigation.blockedAddress'));

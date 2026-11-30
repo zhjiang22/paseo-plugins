@@ -264,6 +264,39 @@ describe("fold runtime history paging", () => {
     expect(timeline.calls.map((call) => call.direction)).toEqual(["tail", "before"]);
   });
 
+  // #28 review: `seen` outlives an Agent the runtime forgot, so what Paseo drew back then says nothing about what it holds now.
+  it("does not read back history drawn before the Agent was forgotten, and reads ahead again once Paseo draws it", async () => {
+    const { clock, timeline, runtime, project } = setup();
+    timeline.setRunning(false);
+    const total = 3 * FOLD_TIMING.tailLimit;
+    for (let index = 1; index <= total; index++) timeline.append(shell(`r${index}`));
+    const keys = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => `t:r${from + index}`);
+    const directions = () => timeline.calls.map((call) => call.direction);
+    runtime.acquire("agent-1");
+    await clock.advance(0);
+    // The user scrolls to the start: Paseo drawing rows near the start of the index reads the page before it.
+    project(...keys(total - FOLD_TIMING.tailLimit + 1, total));
+    await clock.advance(FOLD_TIMING.rowDelay);
+    project(...keys(FOLD_TIMING.tailLimit + 1, total));
+    await clock.advance(FOLD_TIMING.rowDelay);
+    project(...keys(1, total));
+    await clock.advance(FOLD_TIMING.rowDelay);
+    expect(directions()).toEqual(["tail", "before", "before"]);
+    runtime.release("agent-1");
+    await clock.advance(FOLD_TIMING.forgetMs);
+    expect(runtime.debugAgent("agent-1")).toBeNull();
+
+    // Back later: Paseo draws the newest page again, nothing older yet.
+    project(...keys(total - 39, total));
+    runtime.acquire("agent-1");
+    await clock.advance(5 * FOLD_TIMING.rowDelay);
+    expect(directions()).toEqual(["tail", "before", "before", "tail"]);
+    // Scrolling up again reaches the start of the index: one page is read, as the first time.
+    project(...keys(total - FOLD_TIMING.tailLimit + 1, total));
+    await clock.advance(5 * FOLD_TIMING.rowDelay);
+    expect(directions()).toEqual(["tail", "before", "before", "tail", "before"]);
+  });
+
   it("stops prefetching when a host reports older rows but returns the same cursor", async () => {
     const { clock, timeline, runtime, project } = setup();
     timeline.setRunning(false);

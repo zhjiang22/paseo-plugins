@@ -99,8 +99,11 @@ describe("client mobile bundle compatibility", () => {
     // three new Paseo tools (shared/fold-index.ts, shared/presentation.ts, shared/vivid-model.ts). 390 → 394 KiB for
     // history fold stability (399 288 → 402 686 bytes, +3 398 bytes): bounded historical prefolding, anchor stability
     // and cross-page expansion inheritance (shared/fold.ts, about 1.2 KiB), and proactive `before` prefetching with
-    // segment-ID handoff across prepended pages (client/fold-runtime.ts, about 2.2 KiB).
-    expect(Buffer.byteLength(bundle)).toBeLessThanOrEqual(394 * 1024);
+    // segment-ID handoff across prepended pages (client/fold-runtime.ts, about 2.2 KiB). 394 → 395 KiB for its review
+    // fixes (402 686 → 403 782 bytes, +1 096 bytes): reading a projected summary back from its signature, a summary
+    // folded ahead that keeps its count while the rest of its segment loads (shared/fold.ts), and the keys of forgotten
+    // Agents that no longer start reads of older pages (client/fold-runtime.ts).
+    expect(Buffer.byteLength(bundle)).toBeLessThanOrEqual(395 * 1024);
     expect(bundle).toContain("function ChangeStat");
     expect(bundle).toContain("function TurnTokens");
     expect(bundle).not.toMatch(/function (?:RunningLoader|LoaderFrame|FoldChanges|sparkleStops|shiftStops)\b/);

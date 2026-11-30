@@ -251,6 +251,11 @@ export function createFoldRuntime(): FoldRuntime {
   /** Role signature each key was last projected with. */
   const applied = new Map<string, string>();
   const seen = new Set<string>();
+  /**
+   * Keys of Agents the runtime has forgotten (`forget`), until Paseo projects them again. They stay in `seen`, but having
+   * been projected back then says nothing about what Paseo holds now: they do not make the index read older pages.
+   */
+  const forgottenSeen = new Set<string>();
   /** 0.6.0-local.3: the transformer's decision for each repeat notice it projected (true: folded into its row). */
   const noticeMerged = new Map<string, boolean>();
   /** Keys two Agents claim with different roles; planned as ambiguous from then on. */
@@ -321,11 +326,12 @@ export function createFoldRuntime(): FoldRuntime {
     if (edge && row.seq <= edge.seq) requestBeforePrefetch(agent);
   }
 
+  /** After a read: Paseo already holds rows near the start of the index (it drew them before the index had them). */
   function maybePrefetchBefore(agent: AgentFolds): void {
     const limit = Math.min(agent.rows.length, FOLD_TIMING.beforePrefetchRows);
     for (let index = 0; index < limit; index++) {
       const key = agent.rows[index]!.key;
-      if (key && seen.has(key)) {
+      if (key && seen.has(key) && !forgottenSeen.has(key)) {
         requestBeforePrefetch(agent);
         return;
       }
@@ -760,6 +766,14 @@ export function createFoldRuntime(): FoldRuntime {
       for (const other of agents.values()) if (other.byKey.has(key)) shared = true;
       if (!shared) contested.delete(key);
     }
+    // Its rows Paseo projected: coming back to a long history must not read back through all of it.
+    for (const key of agent.byKey.keys()) {
+      if (!seen.has(key)) continue;
+      let shared = false;
+      for (const other of agents.values()) if (other.byKey.has(key)) shared = true;
+      if (!shared) forgottenSeen.add(key);
+    }
+    trimOldest(forgottenSeen, FOLD_TIMING.seenLimit);
     for (const listener of forgetListeners) {
       try {
         listener(agent.agentId);
@@ -806,6 +820,7 @@ export function createFoldRuntime(): FoldRuntime {
       applied.set(key, roleSignature(role));
       const seenBefore = seen.has(key);
       seen.add(key);
+      forgottenSeen.delete(key);
       if (seen.size > FOLD_TIMING.seenLimit) {
         let drop = Math.floor(seen.size / 2);
         for (const old of seen) {

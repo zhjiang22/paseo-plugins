@@ -163,7 +163,11 @@ test('v2 restores saved login, pages and settings after a crash without repeatin
     await protectedPage.getByText('Receipt 1',{exact:true}).waitFor();
     assert.equal(site.counts.commits,1);
     const before=await killOwnBrowser(manager,workspaceId);
-    const recovered=await stateWhen(manager,workspaceId,state=>state.status==='running' && (state.runtime?.recoveryCount??0)>=1);
+    await stateWhen(manager,workspaceId,state=>state.status==='running' && (state.runtime?.recoveryCount??0)>=1);
+    // state() reads each tab before it reads the status, so the poll that first sees the recovery can hold tabs from the middle of
+    // it (the second one still on about:blank, or none active). Recovery reports running only after every saved tab has loaded,
+    // so a state read from here on shows what it restored.
+    const recovered=await manager.state(workspaceId);
     assert.equal(recovered.url,`${site.origin}/private`);
     assert.equal(recovered.title,'Authenticated fixture');
     assert.equal(recovered.mode,'agent');

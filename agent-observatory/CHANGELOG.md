@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.21.0 · 2026-11-28
+
+**Russian** (#19, by @Hitreno)
+- A built-in Russian catalog (`shared/locales/ru.json`, plugin and shared-kit strings): Language offers Русский, and a device set to Russian uses it while Language follows the system. Missing strings fall back to English.
+
+**Mark an agent answered, or type or dictate a reply** (#22, by @Karusmeister)
+- An agent awaiting your reply (待回复) can be marked answered (标记为已答复) without sending it anything: it leaves 待回复 and offers no quick replies. 标记为待回复 in the ··· menu undoes it. The mark names the reply you saw: if the agent has replied since, nothing changes and you are asked to read the latest reply; a newer reply that asks puts it back. It is stored as `replyAnsweredAt` in the plugin's telemetry and set through the new RPC `observatory.reply.answered`.
+- 输入回复 (beside 打开会话 on wide screens, in the bottom bar on phones, where 标记已读 moves to the menu) and 输入或口述回复 under the latest reply open a reply sheet, empty and focused, that says how to dictate with the system's dictation. The answer goes out through the send ledger like 发给这个 Agent (now, after this turn, or scheduled), listed as the user's own reply; an unsent answer stays while the sheet is closed and opened again, and is cleared once it went out or was queued, or for another agent.
+- The reply sheet opens on wide layouts as on phones; English, Chinese and Russian strings.
+
+**Tests** (#23)
+- The dsh today-key test pins the clock just before and at UTC and local midnight in the local zone and one zone on each side of UTC, so it no longer depends on the machine's zone or the time of day. UI tests follow behaviour that was already there: a closed session's row says 未载入 (since 2.18.1), a finished parent waits for its working sub-agent, and background-only swimlanes count provider subagents only.
+
+**Paseo 0.18 compatibility (0.17 and earlier still supported)**
+- No code change was needed. The 0.18.1 plugin compiler reads a host module's exports one name at a time, when used, instead of copying them all up front (#11011, the iOS crash when a plugin enumerates `react-native`); the resident bundle differs only in that helper, the UI chunk comes from the plugin's own build script, and the code never enumerates `react-native`.
+- Checked and unaffected: sub-agent display and final replies (#10887, #10864, #9013; a stopped Claude background sub-agent reopens as canceled, which the observatory already shows), rewind epochs (#8794 fixes the app; the observatory's own timeline reads already restart on a new epoch or a reset), Mark as read on a workspace clearing terminals (#11040; the observatory clears one agent's attention), Archive on finish for schedules (0.17.5 only adds CLI and MCP switches), and Settings split into This device and Host (plugin settings stay under Host → Plugins).
+- Checked on isolated Paseo 0.18.1 and 0.17.3 daemons with scripted turns of fake ACP, Claude, Pi and Codex agents (permissions, background tasks, a sub-agent, a heartbeat): hooks fire and the read RPCs answer with the same shapes on both; the #22 mark round-trips on a real host (mark, stale reply, undo); the web UI on desktop and phone has no page or plugin errors and shows 输入回复 and 标记为已答复 for an agent awaiting a reply.
+
+**Known issue** (#27)
+- AI analysis needs a runner whose provider accepts a structured-output schema. Runners on providers that Paseo runs as plugins fail at once with "Provider does not support prompt.output_schema": ACP providers added by plugins, and Paseo's own Antigravity, Goose and, since Paseo 0.17.4, Hermes. The built-in Grok runner and runners on Claude, Codex, OpenCode, Pi or a custom `extends: "acp"` provider are not affected. A fix is planned.
+
 ## 2.20.0 · 2026-11-22
 
 **Agents in background workspaces can be shown (Paseo Bots chats)** (#17, for issue #16)

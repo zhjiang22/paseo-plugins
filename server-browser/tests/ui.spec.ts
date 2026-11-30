@@ -472,6 +472,27 @@ test("on Android a swipe scrolls the page the touch started on, never the one sh
   await cdp.detach();
 });
 
+test("the address bar follows the page once it is left alone; an edit left on it lasts until the page moves on", async ({ page }) => {
+  const errors = await open(page); await selectBrowser(page, "ws-demo");
+  const address = page.getByTestId("server-browser-address");
+  // Focused while another device opens a new page: the bar is not touched, and follows the page once it is blurred.
+  await address.focus();
+  await page.evaluate(() => (globalThis as any).__browserFixture.pageChanged("ws-demo"));
+  await page.waitForTimeout(3500);
+  await expect(address).toHaveValue("");
+  await address.evaluate((element: HTMLElement) => element.blur());
+  await expect(address).toHaveValue("https://docs.example.com/guide/next-steps");
+  // An edit left on the bar outlives the polls of the same page and gives way when the page changes.
+  await address.fill("https://draft.example.com/private");
+  await address.evaluate((element: HTMLElement) => element.blur());
+  await page.waitForTimeout(3500);
+  await expect(address).toHaveValue("https://draft.example.com/private");
+  await page.evaluate(() => (globalThis as any).__browserFixture.switchTab("ws-demo"));
+  await expect(address).toHaveValue("https://docs.example.com/guide/getting-started", { timeout: 6000 });
+  expect(await writes(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test('stopped overview browsers release their thumbnail image', async ({ page }) => {
   await open(page); await selectBrowser(page, 'ws-demo');
   await page.getByTestId('server-browser-workspace-picker').click();

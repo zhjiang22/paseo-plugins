@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  drawnSummary,
   foldAccessibilityLabel,
   foldCountParts,
   foldTitle,
@@ -74,6 +75,15 @@ describe("fold keys", () => {
     expect(roleSignature({ kind: "fold", summary })).not.toBe(roleSignature({ kind: "fold", summary: { ...summary, fails: [{ key: "t:b", exit: 1 }] } }));
     expect(roleSignature({ kind: "fold", summary })).not.toBe(roleSignature({ kind: "fold", summary: { ...summary, lastOfTurn: false } }));
     expect(roleSignature({ kind: "fold", summary })).not.toBe(roleSignature({ kind: "fold", summary: { ...summary, uncounted: 1 } }));
+  });
+
+  it("reads a drawn summary's segment, state and step count back from its signature", () => {
+    const rows = [boundary(1), tool(2), tool(3), tool(4, "failed"), boundary(5)];
+    const { roles } = planFolds(rows, options());
+    expect(drawnSummary(roleSignature(roles.get(rows[1]!.key!)!))).toEqual({ segment: "2", expanded: true, steps: 3 });
+    expect(drawnSummary(roleSignature(roles.get(rows[2]!.key!)!))).toBeUndefined();
+    expect(drawnSummary(roleSignature({ kind: "hide" }))).toBeUndefined();
+    expect(drawnSummary(undefined)).toBeUndefined();
   });
 });
 
@@ -278,6 +288,123 @@ describe("planFolds: scope, notices, loaded rows and ambiguity", () => {
     const contested = planFolds([boundary(1), tool(2), tool(3), tool(4), boundary(5)], options({ contested: (key) => key === toolKey("call-2") }));
     expect(contested.roles.get(toolKey("call-2"))).toBeUndefined();
     expect(contested.roles.get(toolKey("call-3"))?.kind).toBe("fold");
+  });
+});
+
+describe("planFolds: paged history", () => {
+  const unseen = () => false;
+  const drawnAs = (row: IndexRow, summary: { segment: string; expanded: boolean; steps: number }) => (key: string) => key === row.key ? summary : undefined;
+
+  it.each([false, true])("prefolds unseen bounded segments with hasOlder=%s", (hasOlder) => {
+    const rows = [boundary(1), think(2), tool(3), boundary(4), think(5), tool(6, "failed"), boundary(7)];
+    const { roles } = planFolds(rows, options({ hasOlder, present: unseen }));
+    // Collapsed on the last row (Paseo draws it first), expanded on the first (the header above every step).
+    expect(kinds(roles, rows)).toEqual(["|", "hide", "fold", "|", "fold", "show", "|"]);
+    expect(summaryOf(roles, rows[2]!)).toMatchObject({ steps: 2, expanded: false });
+    expect(summaryOf(roles, rows[4]!)).toMatchObject({ steps: 2, failed: 1, expanded: true });
+  });
+
+  it("needs the start of history or a real preceding boundary, and a following boundary", () => {
+    const leading = [think(1), tool(2), boundary(3)];
+    const skipped: IndexRow = { kind: "skip", seq: 0, at: 0 };
+    expect(kinds(planFolds(leading, options({ present: unseen })).roles, leading)).toEqual(["hide", "fold", "|"]);
+    expect(planFolds([skipped, ...leading], options({ hasOlder: true, present: unseen })).roles.size).toBe(0);
+    expect(planFolds([boundary(1), think(2), tool(3)], options({ present: unseen })).roles.size).toBe(0);
+    expect(planFolds([boundary(1), think(2), tool(3, "running"), boundary(4)], options({ present: unseen })).roles.size).toBe(0);
+
+    const newTurn = [tool(1, "completed", "shell", { turn: "previous" }), { ...think(2), turn: "next" }, tool(3), boundary(4)];
+    expect(kinds(planFolds(newTurn, options({ hasOlder: true, present: unseen })).roles, newTurn)).toEqual(["-", "hide", "fold", "|"]);
+    const reasoningOnly = [tool(1), think(2), think(3), boundary(4)];
+    expect(kinds(planFolds(reasoningOnly, options({ hasOlder: true, present: unseen, scope: "reasoning" })).roles, reasoningOnly)).toEqual(["-", "hide", "fold", "|"]);
+  });
+
+  // #28 review: Paseo pages history newest-first, so a page boundary inside a segment brings its last rows first.
+  it.each([1, 2, 3, 4])("keeps a summary folded ahead on its row, counting the whole segment, while Paseo has drawn %i of its rows", (count) => {
+    const rows = [boundary(1), tool(2), tool(3), tool(4), tool(5), boundary(6)];
+    const last = rows[4]!;
+    const ahead = planFolds(rows, options({ present: unseen }));
+    expect(kinds(ahead.roles, rows)).toEqual(["|", "hide", "hide", "hide", "fold", "|"]);
+    expect(summaryOf(ahead.roles, last)).toMatchObject({ segment: "2", expanded: false, steps: 4, hidden: 4 });
+
+    const drawn = new Set(rows.slice(5 - count, 5).map((row) => row.key!));
+    const { roles } = planFolds(rows, options({ present: (key) => drawn.has(key), anchored: drawnAs(last, { segment: "2", expanded: false, steps: 4 }) }));
+    expect(roles).toEqual(ahead.roles);
+  });
+
+  it("counts only drawn rows once the user expands such a summary, or when it was drawn counting only them", () => {
+    const rows = [boundary(1), tool(2), tool(3), tool(4), tool(5), boundary(6)];
+    const drawn = new Set([rows[3]!.key!, rows[4]!.key!]);
+    const present = (key: string) => drawn.has(key);
+    // Expanding shows exactly what it says: the header goes above the first drawn row and counts the drawn rows.
+    const expanded = planFolds(rows, options({ present, anchored: drawnAs(rows[4]!, { segment: "2", expanded: false, steps: 4 }), expanded: () => true }));
+    expect(kinds(expanded.roles, rows)).toEqual(["|", "show", "show", "fold", "show", "|"]);
+    expect(summaryOf(expanded.roles, rows[3]!)).toMatchObject({ steps: 2, expanded: true });
+    const counted = planFolds(rows, options({ present, anchored: drawnAs(rows[4]!, { segment: "2", expanded: false, steps: 2 }) }));
+    expect(kinds(counted.roles, rows)).toEqual(["|", "hide", "hide", "hide", "fold", "|"]);
+    expect(summaryOf(counted.roles, rows[4]!).steps).toBe(2);
+  });
+
+  it("still counts the projected part and splits around a foreign tool card", () => {
+    const rows = [tool(1), tool(2), tool(3), tool(4), tool(5), tool(6), boundary(7)];
+    const present = (key: string) => key !== rows[0]!.key && key !== rows[3]!.key;
+    const { roles } = planFolds(rows, options({ hasOlder: true, present }));
+    expect(kinds(roles, rows)).toEqual(["hide", "fold", "hide", "-", "fold", "hide", "|"]);
+    expect(summaryOf(roles, rows[1]!).steps).toBe(2);
+    expect(summaryOf(roles, rows[4]!).steps).toBe(2);
+  });
+
+  it.each([false, true])("inherits expanded=%s from the old anchor after prepending history", (expanded) => {
+    const rows = Array.from({ length: 10 }, (_, index) => tool(index + 1, index === 6 && !expanded ? "failed" : "completed"));
+    const plan = planFolds([...rows, boundary(11)], options({
+      present: () => true,
+      anchored: drawnAs(rows[5]!, { segment: "6", expanded, steps: 5 }),
+      expanded: (id) => id === "6" ? expanded : undefined,
+    }));
+    const anchor = rows[expanded ? 0 : 5]!;
+    expect(plan.segments[0]).toMatchObject({ id: "1", anchor: anchor.key });
+    expect(summaryOf(plan.roles, anchor)).toMatchObject({ segment: "1", expanded, steps: 10 });
+    for (const row of rows) {
+      if (row !== anchor) expect(plan.roles.get(row.key!)?.kind).toBe(expanded ? "show" : "hide");
+    }
+  });
+
+  // #28 review: the choice is stored under the summary's segment ID, which is not its row's seq when the summary is not on
+  // the segment's first row (Paseo had not drawn that far up).
+  it("keeps the choice made under the old segment ID when the summary was not on that segment's first row", () => {
+    const rows = [...Array.from({ length: 10 }, (_, index) => tool(index + 1, index === 6 ? "failed" : "completed")), boundary(11)];
+    // The index started at row 3 when Paseo had drawn rows 6 to 10: the summary went on row 6 as segment 3, and the user
+    // collapsed it. An older page then moved the segment's start to row 1.
+    const drawn = new Set(rows.slice(5, 10).map((row) => row.key!));
+    const plan = planFolds(rows, options({
+      present: (key) => drawn.has(key),
+      anchored: drawnAs(rows[5]!, { segment: "3", expanded: false, steps: 5 }),
+      expanded: (id) => id === "3" ? false : undefined,
+    }));
+    expect(plan.segments[0]).toMatchObject({ id: "1", anchor: rows[5]!.key, inheritedExpansion: false });
+    expect(summaryOf(plan.roles, rows[5]!)).toMatchObject({ segment: "1", expanded: false, steps: 5, failed: 1 });
+    expect(plan.roles.get(rows[6]!.key!)).toEqual({ kind: "hide" });
+  });
+
+  it("keeps the latest visible, uncontested anchor for a running segment", () => {
+    const rows = Array.from({ length: 10 }, (_, index) => tool(index + 1));
+    const plan = planFolds(rows, options({
+      agentRunning: true,
+      present: (key) => key !== rows[0]!.key,
+      anchored: (key) => [5, 6, 7].some((index) => key === rows[index]!.key) ? { segment: "1", expanded: false, steps: 7 } : undefined,
+      contested: (key) => key === rows[7]!.key,
+    }));
+    expect(summaryOf(plan.roles, rows[6]!)).toMatchObject({ mode: "earlier", expanded: false });
+    expect(plan.roles.get(rows[7]!.key!)).toBeUndefined();
+  });
+
+  it("leaves a contested previous anchor visible and uses the first eligible row for a finished segment", () => {
+    const rows = [tool(1), tool(2), tool(3), boundary(4)];
+    const { roles } = planFolds(rows, options({
+      present: () => true,
+      anchored: drawnAs(rows[1]!, { segment: "1", expanded: false, steps: 3 }),
+      contested: (key) => key === rows[1]!.key,
+    }));
+    expect(kinds(roles, rows)).toEqual(["fold", "-", "hide", "|"]);
   });
 });
 

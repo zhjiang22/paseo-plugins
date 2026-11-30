@@ -57,11 +57,19 @@ export interface FoldOptions {
   /** The user's choice for a segment id; undefined = default (collapsed). */
   expanded?: (segment: string) => boolean | undefined;
   /**
-   * Keys Paseo has projected (holds in its timeline) at least once. Paseo loads history in pages of 40 entries, so the start
-   * of a segment may not be loaded yet: the summary sits on the first loaded row and counts only loaded rows, so expanding
-   * shows exactly what it says. Absent = all.
+   * Keys Paseo has projected (holds in its timeline) at least once. Paseo loads history newest-first in pages of 40
+   * entries, so the start of a segment may not be loaded yet: the summary counts only projected rows, so expanding shows
+   * exactly what it says. A finished segment the index holds whole is folded before Paseo projects any of it (see
+   * `planFolds`). Absent = all.
    */
   present?: (key: string) => boolean;
+  /** Whether the index leaves older history before its first row. */
+  hasOlder?: boolean;
+  /**
+   * The summary a key was last projected as (`drawnSummary` of its role signature); undefined when it was not projected as
+   * one. A collapsed summary stays on its row, and a segment whose first row moved keeps the choice made under its old ID.
+   */
+  anchored?: (key: string) => DrawnSummary | undefined;
   /**
    * 0.6.0-local.3: what the client decided for a repeat notice it projected (true: folded into its row, which needs that
    * row's result the index may not have); undefined = the index's `foreground`.
@@ -142,6 +150,8 @@ export interface SegmentInfo {
   running: boolean;
   mode: "done" | "earlier" | "open";
   anchor: string | null;
+  /** Explicit choice inherited from an anchor after the segment start moved. */
+  inheritedExpansion?: boolean;
 }
 
 export interface FoldPlan {
@@ -189,6 +199,16 @@ export function roleSignature(role: FoldRole): string {
     + `|${s.files}|${s.added}|${s.removed}|${s.uncounted}|${changed}|${fails}|${s.turn ?? ""}|${s.lastOfTurn ? 1 : 0}`;
 }
 
+/** What a row projected as a summary showed: its segment ID (the segment's first row when it was planned), state and steps. */
+export type DrawnSummary = { segment: string; expanded: boolean; steps: number };
+
+/** The summary a role signature (`roleSignature`) stands for; undefined for any other role. */
+export function drawnSummary(signature: string | undefined): DrawnSummary | undefined {
+  if (!signature || !signature.startsWith("f|")) return undefined;
+  const [, segment, , expanded, steps] = signature.split("|", 5);
+  return segment === undefined || steps === undefined ? undefined : { segment, expanded: expanded === "1", steps: Number(steps) };
+}
+
 interface Step {
   row: IndexRow;
   key: string;
@@ -208,6 +228,8 @@ interface Segment {
   turn: string | undefined;
   /** Estimated start of its first row (shared/timing.ts); null when nothing before it is known. */
   startAt: number | null;
+  /** The start of history or a boundary precedes the segment. */
+  preceded: boolean;
   /** Something follows the segment. */
   followed: boolean;
 }
@@ -289,7 +311,13 @@ function splitAtForeign(segment: Segment, options: FoldOptions, starts: Readonly
       continue;
     }
     if (!current) {
-      current = { steps: [], turn: segment.turn, startAt: index === 0 ? segment.startAt : starts.get(step.row.seq) ?? null, followed: false };
+      current = {
+        steps: [],
+        turn: segment.turn,
+        startAt: index === 0 ? segment.startAt : starts.get(step.row.seq) ?? null,
+        preceded: index > 0 || segment.preceded,
+        followed: false,
+      };
       parts.push(current);
     }
     current.steps.push(step);
@@ -313,9 +341,11 @@ function segmentRows(rows: readonly IndexRow[], options: FoldOptions): Segment[]
   );
   const segments: Segment[] = [];
   let current: Segment | null = null;
+  let preceded = !options.hasOlder;
   for (const row of rows) {
     if (row.kind === "skip") continue;
     if (!isMember(row, options.scope)) {
+      preceded = true;
       if (current) {
         current.followed = true;
         current = null;
@@ -339,9 +369,10 @@ function segmentRows(rows: readonly IndexRow[], options: FoldOptions): Segment[]
     if (current && row.turn !== undefined && current.turn !== undefined && row.turn !== current.turn) {
       current.followed = true;
       current = null;
+      preceded = true;
     }
     if (!current) {
-      current = { steps: [], turn: row.turn, startAt: starts.get(row.seq) ?? null, followed: false };
+      current = { steps: [], turn: row.turn, startAt: starts.get(row.seq) ?? null, preceded, followed: false };
       segments.push(current);
     }
     current.steps.push(step);
@@ -351,6 +382,19 @@ function segmentRows(rows: readonly IndexRow[], options: FoldOptions): Segment[]
 
 function isPresent(step: Step, options: FoldOptions): boolean {
   return !options.present || options.present(step.key);
+}
+
+function findLastStep(steps: readonly Step[], match: (step: Step) => boolean): Step | undefined {
+  for (let index = steps.length - 1; index >= 0; index--) {
+    const step = steps[index]!;
+    if (match(step)) return step;
+  }
+  return undefined;
+}
+
+/** The step a collapsed summary was last projected on, kept while the user leaves it collapsed. */
+function keptAnchor(steps: readonly Step[], drawn: (step: Step) => boolean, anchored: FoldOptions["anchored"]): Step | undefined {
+  return anchored ? findLastStep(steps, (step) => drawn(step) && anchored(step.key) !== undefined) : undefined;
 }
 
 function isWaiting(step: Step, options: FoldOptions): boolean {
@@ -380,14 +424,35 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
     const info: SegmentInfo = { id, keys: segment.steps.map((step) => step.key), sealed, running, mode: "open", anchor: null };
     infos.push(info);
     if (!options.enabled || foldable.length === 0) continue;
-    const userExpanded = options.expanded?.(id);
+    let userExpanded = options.expanded?.(id);
+    if (userExpanded === undefined && options.anchored && options.expanded) {
+      // An older page moved the segment's first row, and with it its ID: the choice the user made follows the summary
+      // projected under the old ID. That ID is not the summary row's seq when the summary was on a later row.
+      findLastStep(foldable, (step) => {
+        const previous = step.ambiguous ? undefined : options.anchored!(step.key)?.segment;
+        if (previous === undefined || previous === id) return false;
+        userExpanded = options.expanded!(previous);
+        return userExpanded !== undefined;
+      });
+      if (userExpanded !== undefined) info.inheritedExpansion = userExpanded;
+    }
 
     if (!running) {
+      const drawn = (step: Step) => !step.ambiguous && isPresent(step, options);
+      const kept = userExpanded === true ? undefined : keptAnchor(foldable, drawn, options.anchored);
+      const keptSummary = kept ? options.anchored!(kept.key) : undefined;
+      // The index holds the whole segment (the start of history or a boundary before it, something after it). Before Paseo
+      // projects any of it, the summary stands for all of it; while a collapsed summary projected that way waits for the
+      // rest of its segment (Paseo pages history newest-first, so a page boundary splits segments), it keeps doing so and
+      // nothing needs projecting again. Otherwise it counts only projected rows.
+      const whole = segment.preceded && segment.followed;
+      const ahead = whole && (!foldable.some(drawn) || Boolean(
+        keptSummary && !keptSummary.expanded && keptSummary.steps === countable.filter((step) => !step.ambiguous).length,
+      ));
       // Rows that stay visible (ambiguous keys) are not part of what the summary stands for.
-      const loaded = countable.filter((step) => !step.ambiguous && isPresent(step, options));
+      const visible = (step: Step) => !step.ambiguous && (ahead || isPresent(step, options));
+      const loaded = countable.filter(visible);
       if (loaded.length < minFold) continue;
-      const anchor = foldable.find((step) => !step.ambiguous && isPresent(step, options));
-      if (!anchor) continue;
       // Parallel calls can finish out of order: the run ends with whichever finished last.
       const end = Math.max(...segment.steps.map((step) => step.row.at));
       let durationMs = segment.startAt !== null && end > 0 && end >= segment.startAt ? end - segment.startAt : null;
@@ -396,11 +461,18 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
         durationMs = null;
       }
       // 0.6.0: a failed notice (a background sub-agent or command that failed) is not a step, but the summary says so in red.
-      const failedNotices = foldable.filter((step) => step.notice && step.status === "failed" && !step.ambiguous && isPresent(step, options)).length;
+      const failedNotices = foldable.filter((step) => step.notice && step.status === "failed" && visible(step)).length;
       const failed = loaded.filter((step) => step.status === "failed").length + failedNotices;
       // 0.11.0:「失败」段自动展开（此前从未手动开合过，reader 返回 undefined）：失败行与失败清单直接可见。
       // 用户显式开合（true/false）优先，收起的失败段保持紧凑。
       const expanded = userExpanded ?? failed > 0;
+      // Expanded, the summary heads the steps: on the first projected one (the first one before Paseo projects any).
+      // Collapsed, it stays on the row it was projected on (Paseo keeps its reading position on rows it holds); else it goes
+      // on the first projected step or, before Paseo projects any, on the last, which Paseo pages in first.
+      const anchor = expanded
+        ? foldable.find(drawn) ?? foldable.find(visible)
+        : kept ?? foldable.find(drawn) ?? findLastStep(foldable, visible);
+      if (!anchor) continue;
       const summary: FoldSummary = {
         segment: id,
         mode: "done",
@@ -440,10 +512,11 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
     const earlier = foldable.filter((step) => !recent.has(step) && !step.ambiguous && !live(step) && step.status !== "failed");
     const earlierSteps = earlier.filter((step) => !step.notice && isPresent(step, options));
     if (earlierSteps.length < minHidden) continue;
-    const anchor = earlier.find((step) => isPresent(step, options));
-    if (!anchor) continue;
     // 运行中的段头没有失败计数（失败行保持显示，不计入 earlier）：自动展开只看用户显式开合。
     const expanded = userExpanded ?? false;
+    const shown = (step: Step) => isPresent(step, options);
+    const anchor = (expanded ? undefined : keptAnchor(earlier, shown, options.anchored)) ?? earlier.find(shown);
+    if (!anchor) continue;
     const summary: FoldSummary = {
       segment: id,
       mode: "earlier",

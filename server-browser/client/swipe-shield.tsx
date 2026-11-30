@@ -45,9 +45,9 @@ export function SwipeShield({ enabled, width, height, onSwipe, children }: {
     scrollEnabled: enabled, overScrollMode: 'never' as const, keyboardShouldPersistTaps: 'always' as const,
     showsHorizontalScrollIndicator: false, showsVerticalScrollIndicator: false,
   };
-  return <Animated.ScrollView ref={outer} {...common} contentOffset={{ x: 0, y: PAD }} onScroll={track.y} onScrollBeginDrag={begin('y')} onScrollEndDrag={end('y')} onMomentumScrollEnd={center}
+  return <Animated.ScrollView ref={outer} testID="server-browser-swipe-vertical" {...common} contentOffset={{ x: 0, y: PAD }} onScroll={track.y} onScrollBeginDrag={begin('y')} onScrollEndDrag={end('y')} onMomentumScrollEnd={center}
     style={{ position: 'absolute', left: 0, top: 0, width, height }} contentContainerStyle={{ width, height: height + 2 * PAD }}>
-    <Animated.ScrollView ref={inner} {...common} horizontal nestedScrollEnabled contentOffset={{ x: PAD, y: 0 }} onScroll={track.x} onScrollBeginDrag={begin('x')} onScrollEndDrag={end('x')} onMomentumScrollEnd={center}
+    <Animated.ScrollView ref={inner} testID="server-browser-swipe-horizontal" {...common} horizontal nestedScrollEnabled contentOffset={{ x: PAD, y: 0 }} onScroll={track.x} onScrollBeginDrag={begin('x')} onScrollEndDrag={end('x')} onMomentumScrollEnd={center}
       style={{ width, height: height + 2 * PAD }} contentContainerStyle={{ width: width + 2 * PAD, height: height + 2 * PAD }}>
       <Animated.View style={[{ position: 'absolute', left: PAD, top: PAD, width, height }, pinned]}>{children}</Animated.View>
     </Animated.ScrollView>

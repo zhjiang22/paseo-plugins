@@ -598,7 +598,15 @@ function BrowserScreen({ theme, host, layout, navigation, workspaceId, workspace
   }, [enqueueLive]);
   // On Android the SwipeShield's scroll views own drags while you control the page, so the drawer cannot take them.
   const shieldRef = useRef(false);
+  /** A finished drag (finger travel dx, dy) scrolls the page the touch started on, never the one on screen at release. */
+  const finishDrag = useCallback((dx: number, dy: number) => {
+    suppressFrameClick.current = true;
+    const target = panTarget.current;
+    panTarget.current = null;
+    if (target) queueScroll(-dx, -dy, target);
+  }, [queueScroll]);
   const panResponder = useMemo(() => PanResponder.create({
+    // The capture runs for every touch on the stage, the SwipeShield's included, so both drag paths know where it started.
     onStartShouldSetPanResponderCapture: (_event, gesture) => {
       if (gesture.numberActiveTouches <= 1) panTarget.current = displayedRef.current ? { ...displayedRef.current } : null;
       return false;
@@ -606,9 +614,9 @@ function BrowserScreen({ theme, host, layout, navigation, workspaceId, workspace
     onMoveShouldSetPanResponderCapture: (_event, gesture) => controllerRef.current.canControl && !shieldRef.current && Math.abs(gesture.dx) + Math.abs(gesture.dy) > 10,
     onPanResponderGrant: () => { suppressFrameClick.current = true; pressLocation.current = null; },
     onPanResponderTerminationRequest: () => false,
-    onPanResponderRelease: (_event, gesture) => { suppressFrameClick.current = true; if (panTarget.current) queueScroll(-gesture.dx, -gesture.dy, panTarget.current); panTarget.current = null; },
+    onPanResponderRelease: (_event, gesture) => finishDrag(gesture.dx, gesture.dy),
     onPanResponderTerminate: () => { suppressFrameClick.current = true; },
-  }), [queueScroll]);
+  }), [finishDrag]);
 
   const running = session?.status === 'running';
   const recovering = session?.status === 'recovering';
@@ -784,7 +792,9 @@ function BrowserScreen({ theme, host, layout, navigation, workspaceId, workspace
     if (recovering) stageState = <StageMessage theme={theme} busy tone="warning" icon="RefreshCw" title={t("browserUi.recoveringTheBrowser")} />;
     else if (frameError && running) stageState = <StageMessage theme={theme} tone="danger" icon="WifiOff" title={t("browserUi.viewDisconnected")} message={frameError} action={{ label: t("browserUi.reconnect"), icon: 'RefreshCw', tone: 'info', testID: 'server-browser-frame-retry', onPress: () => { void refreshFrame(); } }} />;
     else if (!session) stageState = <StageMessage theme={theme} busy tone="info" icon="Globe" title={t("browserUi.connectingToTheBrowser")} />;
-    else if (running && !stale) stageState = <StageMessage theme={theme} busy tone="info" icon="Globe" title={t("browserUi.fetchingTheView")} />;
+    // A running browser either keeps its last picture on the stage (the pill below tells what happens next) or says it is
+    // fetching one. The message below is only for a browser that is not running.
+    else if (running) stageState = stale ? null : <StageMessage theme={theme} busy tone="info" icon="Globe" title={t("browserUi.fetchingTheView")} />;
     else stageState = <StageMessage theme={theme} tone={session.status === 'starting' ? 'info' : 'gray'} icon="Globe" title={session.status === 'starting' ? t("browserUi.browserIsStarting") : t("browserUi.browserHasNotStarted")} message={workspace.projectTitle ? t("browserUi.workspaceIdentity", { project: workspace.projectTitle, workspace: workspaceTitle }) : workspaceTitle}
       action={{ label: busy || t("browserUi.startBrowser"), icon: busy ? undefined : 'Play', primary: true, busy: !!busy, disabled: !!busy || stateMutation.isPending, testID: 'server-browser-start', onPress: () => { void startBrowser(); } }} />;
   }
@@ -831,11 +841,11 @@ function BrowserScreen({ theme, host, layout, navigation, workspaceId, workspace
 
     <View testID="server-browser-stage" onLayout={(event) => { const { width, height } = event.nativeEvent.layout; setStageHidden(width <= 0 || height <= 0); setStageSize((current) => current.width === width && current.height === height ? current : { width, height }); }}
       {...panResponder.panHandlers} style={{ flex: 1, minHeight: 0, overflow: 'hidden', position: 'relative', backgroundColor: colors.surface1 }}>
-      <SwipeShield enabled={keyboardOn} width={stageSize.width} height={stageSize.height} onSwipe={(dx, dy) => { suppressFrameClick.current = true; queueScroll(-dx, -dy); }}>
+      <SwipeShield enabled={keyboardOn} width={stageSize.width} height={stageSize.height} onSwipe={finishDrag}>
       {/* The page edge shows who drives it: violet while the Agent is in control, amber while you are. */}
       {shown ? <View pointerEvents="none" style={{ position: 'absolute', left: geometry.offsetX - 2, top: geometry.offsetY - 2, width: geometry.imageWidth + 4, height: geometry.imageHeight + 4, borderWidth: 2, borderColor: withAlpha(hue(theme, controlLooks[session?.mode === 'manual' ? 'manual' : 'agent'].hue), 0.6) }} /> : null}
       {stale && staleGeometry ? <View pointerEvents="none" style={{ position: 'absolute', left: staleGeometry.offsetX, top: staleGeometry.offsetY, width: staleGeometry.imageWidth, height: staleGeometry.imageHeight }}>
-        <Image fadeDuration={0} accessibilityLabel={t("browserUi.lastPageView")} source={{ uri: stale.dataUrl }} resizeMode="contain" style={{ width: '100%', height: '100%' }} />
+        <Image fadeDuration={0} testID="server-browser-stale-image" accessibilityLabel={t("browserUi.lastPageView")} source={{ uri: stale.dataUrl }} resizeMode="contain" style={{ width: '100%', height: '100%' }} />
       </View> : null}
       {/* Every picture is a new Image; fadeDuration 0 stops Android fading each one in from the stage background. */}
       {/* The frame node stays mounted while the browser runs, so keyboard focus survives every picture change; without a picture it shrinks to 1 px. */}
@@ -860,7 +870,8 @@ function BrowserScreen({ theme, host, layout, navigation, workspaceId, workspace
       {stageState}
       {running && !session.dialog ? <View pointerEvents="none" style={{ position: 'absolute', bottom: space.sm, right: space.sm, paddingHorizontal: space.sm, paddingVertical: space.xs, borderRadius: radius.md, backgroundColor: colors.surface0 }}><MetaLine theme={theme} parts={[t("browserUi.viewers", { count: session.viewerCount ?? 0 })]} /></View> : null}
       {banner ? <View style={{ position: 'absolute', top: space.sm, left: space.sm, right: space.sm, zIndex: 10, borderRadius: radius.md, backgroundColor: colors.surface0 }}>{banner}</View> : null}
-      {busy && hasBrowser ? <BusyPill theme={theme} label={busy} tone={busyTone(busyKind)} /> : hint && hasBrowser ? <BusyPill theme={theme} icon="MousePointerClick" label={hint} tone="info" /> : ghost || (stale && !loadedFrame) ? <BusyPill theme={theme} label={t("browserUi.fetchingTheView")} tone="info" /> : running && session.mode === 'manual' && session.agentBusy ? <BusyPill theme={theme} label={t("browserUi.waitingForTheAgentToFinishThe")} tone="info" />
+      {/* Paused, nothing is fetched: the last picture stays and the paused pill, the only resume control on the stage, shows. */}
+      {busy && hasBrowser ? <BusyPill theme={theme} label={busy} tone={busyTone(busyKind)} /> : hint && hasBrowser ? <BusyPill theme={theme} icon="MousePointerClick" label={hint} tone="info" /> : ghost || (stale && !loadedFrame && !paused) ? <BusyPill theme={theme} label={t("browserUi.fetchingTheView")} tone="info" /> : running && session.mode === 'manual' && session.agentBusy ? <BusyPill theme={theme} label={t("browserUi.waitingForTheAgentToFinishThe")} tone="info" />
         : paused && running ? <BusyPill theme={theme} icon="Pause" label={t("browserUi.viewPausedTapToResume")} tone="warning" onPress={() => { setPaused(false); void refreshFrame(); }} /> : null}
     </View>
 

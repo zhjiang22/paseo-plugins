@@ -130,8 +130,29 @@ describe("fold runtime history paging", () => {
     runtime.acquire("agent-1");
     await clock.advance(0);
 
-    expect(project("r:history", "t:old")).toEqual({ "r:history": "fold", "t:old": "hide" });
+    expect(project("r:history", "t:old")).toEqual({ "r:history": "hide", "t:old": "fold" });
     await clock.advance(FOLD_TIMING.minGap.auto);
+    expect(nudges()).toBe(0);
+  });
+
+  // #28 review: Paseo pages history newest-first, so a page boundary inside a run brings its last rows first.
+  it.each([1, 10, 29])("shows a run's summary on the part Paseo draws first (its last %i rows) and keeps it there without nudging", async (newer) => {
+    const { clock, timeline, runtime, project, nudges } = setup();
+    timeline.setRunning(false);
+    timeline.append(user);
+    const keys = Array.from({ length: 30 }, (_, index) => `t:s${index + 1}`);
+    for (const key of keys) timeline.append(shell(key.slice(2)));
+    timeline.append(text);
+    runtime.acquire("agent-1");
+    await clock.advance(0);
+
+    const first = project(...keys.slice(-newer));
+    expect(first["t:s30"]).toBe("fold");
+    expect(Object.values(first).filter((kind) => kind !== "hide")).toEqual(["fold"]);
+    await clock.advance(FOLD_TIMING.minGap.auto);
+    expect(Object.values(project(...keys.slice(0, -newer)))).toEqual(Array(30 - newer).fill("hide"));
+    await clock.advance(FOLD_TIMING.minGap.auto);
+    expect(runtime.roleFor("t:s30")).toMatchObject({ kind: "fold", summary: { steps: 30, expanded: false } });
     expect(nudges()).toBe(0);
   });
 
@@ -201,15 +222,16 @@ describe("fold runtime history paging", () => {
     timeline.append(text);
     runtime.acquire("agent-1");
     await clock.advance(0);
-    expect(runtime.roleFor("t:first")).toMatchObject({ kind: "fold", summary: { steps: 5 } });
+    expect(runtime.roleFor("t:fifth")).toMatchObject({ kind: "fold", summary: { steps: 5 } });
 
     expect(project("t:first", "t:second", "t:fourth", "t:fifth")).toEqual({
-      "t:first": "fold", "t:second": "hide", "t:fourth": "hide", "t:fifth": "hide",
+      "t:first": "hide", "t:second": "hide", "t:fourth": "hide", "t:fifth": "fold",
     });
     await clock.advance(FOLD_TIMING.delay.soon);
     expect(runtime.roleFor("t:first")).toMatchObject({ kind: "fold", summary: { steps: 2 } });
     expect(runtime.roleFor("t:foreign")).toEqual(SHOW);
-    expect(runtime.roleFor("t:fourth")).toMatchObject({ kind: "fold", summary: { steps: 2 } });
+    expect(runtime.roleFor("t:fourth").kind).toBe("hide");
+    expect(runtime.roleFor("t:fifth")).toMatchObject({ kind: "fold", summary: { steps: 2 } });
     project("t:first", "t:second", "t:fourth", "t:fifth");
     await clock.advance(FOLD_TIMING.minGap.auto);
     expect(nudges()).toBe(1);
@@ -500,6 +522,15 @@ describe("fold runtime", () => {
     runtime.acquire("one");
     runtime.acquire("two");
     await clock.advance(1_000);
+    if (!seen) {
+      // Folded ahead, each summary goes on its own segment's last row and both hide the shared row: nothing to contest.
+      expect(runtime.debugMemory().contested).toBe(0);
+      expect(runtime.roleFor("r:same").kind).toBe("hide");
+      expect(runtime.roleFor("t:a")).toMatchObject({ kind: "fold", summary: { steps: 2 } });
+      expect(runtime.roleFor("t:x").kind).toBe("hide");
+      expect(runtime.roleFor("t:y")).toMatchObject({ kind: "fold", summary: { steps: 3 } });
+      return;
+    }
     expect(runtime.debugMemory().contested).toBe(1);
     expect(runtime.roleFor("r:same")).toEqual(SHOW);
     expect(runtime.roleFor("t:a")).toEqual(SHOW);

@@ -57,9 +57,10 @@ export interface FoldOptions {
   /** The user's choice for a segment id; undefined = default (collapsed). */
   expanded?: (segment: string) => boolean | undefined;
   /**
-   * Keys Paseo has projected (holds in its timeline) at least once. Paseo loads history in pages of 40 entries, so the start
-   * of a segment may not be loaded yet. Once any eligible row is projected, the summary counts only projected rows.
-   * A bounded finished segment can be prefolded before its first projection. Absent = all.
+   * Keys Paseo has projected (holds in its timeline) at least once. Paseo loads history newest-first in pages of 40
+   * entries, so the start of a segment may not be loaded yet: the summary counts only projected rows, so expanding shows
+   * exactly what it says. A finished segment the index holds whole is folded before Paseo projects any of it (see
+   * `planFolds`). Absent = all.
    */
   present?: (key: string) => boolean;
   /** Whether the index leaves older history before its first row. */
@@ -391,8 +392,9 @@ function findLastStep(steps: readonly Step[], match: (step: Step) => boolean): S
   return undefined;
 }
 
-function findAnchor(steps: readonly Step[], visible: (step: Step) => boolean, anchored?: FoldOptions["anchored"]): Step | undefined {
-  return (anchored && findLastStep(steps, (step) => visible(step) && anchored(step.key) !== undefined)) ?? steps.find(visible);
+/** The step a collapsed summary was last projected on, kept while the user leaves it collapsed. */
+function keptAnchor(steps: readonly Step[], drawn: (step: Step) => boolean, anchored: FoldOptions["anchored"]): Step | undefined {
+  return anchored ? findLastStep(steps, (step) => drawn(step) && anchored(step.key) !== undefined) : undefined;
 }
 
 function isWaiting(step: Step, options: FoldOptions): boolean {
@@ -436,10 +438,19 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
     }
 
     if (!running) {
-      const anyPresent = Boolean(options.present && foldable.some((step) => !step.ambiguous && options.present!(step.key)));
-      const prefold = Boolean(options.present && !anyPresent && segment.preceded && segment.followed);
+      const drawn = (step: Step) => !step.ambiguous && isPresent(step, options);
+      const kept = userExpanded === true ? undefined : keptAnchor(foldable, drawn, options.anchored);
+      const keptSummary = kept ? options.anchored!(kept.key) : undefined;
+      // The index holds the whole segment (the start of history or a boundary before it, something after it). Before Paseo
+      // projects any of it, the summary stands for all of it; while a collapsed summary projected that way waits for the
+      // rest of its segment (Paseo pages history newest-first, so a page boundary splits segments), it keeps doing so and
+      // nothing needs projecting again. Otherwise it counts only projected rows.
+      const whole = segment.preceded && segment.followed;
+      const ahead = whole && (!foldable.some(drawn) || Boolean(
+        keptSummary && !keptSummary.expanded && keptSummary.steps === countable.filter((step) => !step.ambiguous).length,
+      ));
       // Rows that stay visible (ambiguous keys) are not part of what the summary stands for.
-      const visible = (step: Step) => !step.ambiguous && (prefold || isPresent(step, options));
+      const visible = (step: Step) => !step.ambiguous && (ahead || isPresent(step, options));
       const loaded = countable.filter(visible);
       if (loaded.length < minFold) continue;
       // Parallel calls can finish out of order: the run ends with whichever finished last.
@@ -455,7 +466,12 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
       // 0.11.0:「失败」段自动展开（此前从未手动开合过，reader 返回 undefined）：失败行与失败清单直接可见。
       // 用户显式开合（true/false）优先，收起的失败段保持紧凑。
       const expanded = userExpanded ?? failed > 0;
-      const anchor = findAnchor(foldable, visible, expanded ? undefined : options.anchored);
+      // Expanded, the summary heads the steps: on the first projected one (the first one before Paseo projects any).
+      // Collapsed, it stays on the row it was projected on (Paseo keeps its reading position on rows it holds); else it goes
+      // on the first projected step or, before Paseo projects any, on the last, which Paseo pages in first.
+      const anchor = expanded
+        ? foldable.find(drawn) ?? foldable.find(visible)
+        : kept ?? foldable.find(drawn) ?? findLastStep(foldable, visible);
       if (!anchor) continue;
       const summary: FoldSummary = {
         segment: id,
@@ -498,7 +514,8 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
     if (earlierSteps.length < minHidden) continue;
     // 运行中的段头没有失败计数（失败行保持显示，不计入 earlier）：自动展开只看用户显式开合。
     const expanded = userExpanded ?? false;
-    const anchor = findAnchor(earlier, (step) => isPresent(step, options), expanded ? undefined : options.anchored);
+    const shown = (step: Step) => isPresent(step, options);
+    const anchor = (expanded ? undefined : keptAnchor(earlier, shown, options.anchored)) ?? earlier.find(shown);
     if (!anchor) continue;
     const summary: FoldSummary = {
       segment: id,

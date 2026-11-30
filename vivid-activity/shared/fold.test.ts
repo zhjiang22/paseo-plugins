@@ -298,23 +298,50 @@ describe("planFolds: paged history", () => {
   it.each([false, true])("prefolds unseen bounded segments with hasOlder=%s", (hasOlder) => {
     const rows = [boundary(1), think(2), tool(3), boundary(4), think(5), tool(6, "failed"), boundary(7)];
     const { roles } = planFolds(rows, options({ hasOlder, present: unseen }));
-    expect(kinds(roles, rows)).toEqual(["|", "fold", "hide", "|", "fold", "show", "|"]);
-    expect(summaryOf(roles, rows[1]!)).toMatchObject({ steps: 2, expanded: false });
+    // Collapsed on the last row (Paseo draws it first), expanded on the first (the header above every step).
+    expect(kinds(roles, rows)).toEqual(["|", "hide", "fold", "|", "fold", "show", "|"]);
+    expect(summaryOf(roles, rows[2]!)).toMatchObject({ steps: 2, expanded: false });
     expect(summaryOf(roles, rows[4]!)).toMatchObject({ steps: 2, failed: 1, expanded: true });
   });
 
   it("needs the start of history or a real preceding boundary, and a following boundary", () => {
     const leading = [think(1), tool(2), boundary(3)];
     const skipped: IndexRow = { kind: "skip", seq: 0, at: 0 };
-    expect(kinds(planFolds(leading, options({ present: unseen })).roles, leading)).toEqual(["fold", "hide", "|"]);
+    expect(kinds(planFolds(leading, options({ present: unseen })).roles, leading)).toEqual(["hide", "fold", "|"]);
     expect(planFolds([skipped, ...leading], options({ hasOlder: true, present: unseen })).roles.size).toBe(0);
     expect(planFolds([boundary(1), think(2), tool(3)], options({ present: unseen })).roles.size).toBe(0);
     expect(planFolds([boundary(1), think(2), tool(3, "running"), boundary(4)], options({ present: unseen })).roles.size).toBe(0);
 
     const newTurn = [tool(1, "completed", "shell", { turn: "previous" }), { ...think(2), turn: "next" }, tool(3), boundary(4)];
-    expect(kinds(planFolds(newTurn, options({ hasOlder: true, present: unseen })).roles, newTurn)).toEqual(["-", "fold", "hide", "|"]);
+    expect(kinds(planFolds(newTurn, options({ hasOlder: true, present: unseen })).roles, newTurn)).toEqual(["-", "hide", "fold", "|"]);
     const reasoningOnly = [tool(1), think(2), think(3), boundary(4)];
-    expect(kinds(planFolds(reasoningOnly, options({ hasOlder: true, present: unseen, scope: "reasoning" })).roles, reasoningOnly)).toEqual(["-", "fold", "hide", "|"]);
+    expect(kinds(planFolds(reasoningOnly, options({ hasOlder: true, present: unseen, scope: "reasoning" })).roles, reasoningOnly)).toEqual(["-", "hide", "fold", "|"]);
+  });
+
+  // #28 review: Paseo pages history newest-first, so a page boundary inside a segment brings its last rows first.
+  it.each([1, 2, 3, 4])("keeps a summary folded ahead on its row, counting the whole segment, while Paseo has drawn %i of its rows", (count) => {
+    const rows = [boundary(1), tool(2), tool(3), tool(4), tool(5), boundary(6)];
+    const last = rows[4]!;
+    const ahead = planFolds(rows, options({ present: unseen }));
+    expect(kinds(ahead.roles, rows)).toEqual(["|", "hide", "hide", "hide", "fold", "|"]);
+    expect(summaryOf(ahead.roles, last)).toMatchObject({ segment: "2", expanded: false, steps: 4, hidden: 4 });
+
+    const drawn = new Set(rows.slice(5 - count, 5).map((row) => row.key!));
+    const { roles } = planFolds(rows, options({ present: (key) => drawn.has(key), anchored: drawnAs(last, { segment: "2", expanded: false, steps: 4 }) }));
+    expect(roles).toEqual(ahead.roles);
+  });
+
+  it("counts only drawn rows once the user expands such a summary, or when it was drawn counting only them", () => {
+    const rows = [boundary(1), tool(2), tool(3), tool(4), tool(5), boundary(6)];
+    const drawn = new Set([rows[3]!.key!, rows[4]!.key!]);
+    const present = (key: string) => drawn.has(key);
+    // Expanding shows exactly what it says: the header goes above the first drawn row and counts the drawn rows.
+    const expanded = planFolds(rows, options({ present, anchored: drawnAs(rows[4]!, { segment: "2", expanded: false, steps: 4 }), expanded: () => true }));
+    expect(kinds(expanded.roles, rows)).toEqual(["|", "show", "show", "fold", "show", "|"]);
+    expect(summaryOf(expanded.roles, rows[3]!)).toMatchObject({ steps: 2, expanded: true });
+    const counted = planFolds(rows, options({ present, anchored: drawnAs(rows[4]!, { segment: "2", expanded: false, steps: 2 }) }));
+    expect(kinds(counted.roles, rows)).toEqual(["|", "hide", "hide", "hide", "fold", "|"]);
+    expect(summaryOf(counted.roles, rows[4]!).steps).toBe(2);
   });
 
   it("still counts the projected part and splits around a foreign tool card", () => {

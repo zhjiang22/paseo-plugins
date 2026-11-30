@@ -79,10 +79,11 @@ describe("timeline transforms with folding", () => {
       await advance(0);
       expect(foldRuntime.hasSeen("t:history-bash")).toBe(false);
       expect(foldRuntime.hasSeen(reasoningKey(thought.text))).toBe(false);
-      const summary = transformToolCall({ item: tool, phase: "complete" });
+      // The summary goes on the segment's last row: Paseo pages history newest-first, so that row is drawn first.
+      const summary = transformReasoning({ item: thought, phase: "complete" });
       expect(kindsOf(summary)).toEqual(["vivid-fold"]);
       expect(summary?.items[0]?.data).toMatchObject({ expanded: false, hidden: 2, steps: 2 });
-      expect(transformReasoning({ item: thought, phase: "complete" })).toEqual({ items: [] });
+      expect(transformToolCall({ item: tool, phase: "complete" })).toEqual({ items: [] });
       await advance(2_500);
       expect(nudges).toBe(0);
     } finally {

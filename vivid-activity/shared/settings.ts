@@ -67,6 +67,7 @@ export const densitySchema = z.enum(["compact", "standard"]);
 export type Density = z.output<typeof densitySchema>;
 export const DEFAULT_DENSITY: Density = "compact";
 export const DEFAULT_FOLD = true;
+export const DEFAULT_FOLD_FAILED = false;
 
 /**
  * 0.11.0: 「淡出强度」, how far a finished row steps back until you hover, focus or expand it. Running, waiting,
@@ -130,6 +131,8 @@ export const activitySettings = defineSettings({
     expansion: expansionSettingsSchema.default(DEFAULT_EXPANSION),
     // 本地补丁：「完成后折叠连续的思考与工具行」。旧设置没有这两项，读出来取默认值，所以版本号不变。
     fold: z.boolean().default(DEFAULT_FOLD),
+    // 「一并折叠失败步骤」：开 = 运行中更早的失败行也收进「前面 N 步」，已结束含失败段不自动展开。默认关。
+    foldFailed: z.boolean().default(DEFAULT_FOLD_FAILED),
     density: densitySchema.default(DEFAULT_DENSITY),
     // 0.11.0：同上，旧设置读出来取默认值。
     strength: strengthSchema.default(DEFAULT_STRENGTH),
@@ -167,8 +170,8 @@ export function turnTimeFromValues(values: unknown): boolean {
   return parsed.success ? parsed.data.turnTime : false;
 }
 
-/** The stored folding switch and takeover scope, or null when the stored values do not parse. */
-export function foldFromValues(values: unknown): { enabled: boolean; scope: TakeoverScope } | null {
+/** The stored folding switches and takeover scope, or null when the stored values do not parse. */
+export function foldFromValues(values: unknown): { enabled: boolean; foldFailed: boolean; scope: TakeoverScope } | null {
   const parsed = activitySettings.schema.safeParse(values ?? {});
-  return parsed.success ? { enabled: parsed.data.fold, scope: parsed.data.takeover } : null;
+  return parsed.success ? { enabled: parsed.data.fold, foldFailed: parsed.data.foldFailed, scope: parsed.data.takeover } : null;
 }

@@ -774,6 +774,8 @@
     "whenOpen": "展开时",
     "alwaysColored": "始终",
     "foldConsecutiveThinkingAndTool": "完成后折叠连续的思考与工具行",
+    "foldFailed": "一并折叠失败步骤",
+    "foldFailedHint": "开：运行中更早的失败步骤也收进「前面 N 步」，已结束且含失败的段不再自动展开，摘要行仍会标出失败数。关：保持失败行可见且含失败的段自动展开。改动对所有设备生效。",
     "foldingSpacingAndPrompts": "折叠、行距与提问",
     "takeoverIsOffFoldingAnd": "接管已关闭，折叠、行密度和淡出强度在重新打开接管后生效。",
     "onlyThinkingRowsAreTaken": "现在只接管思考行：只有相邻的思考行会折叠；工具行由 Paseo 显示，可用「设置 → 聊天 → 工具调用显示 → 摘要」合并。",

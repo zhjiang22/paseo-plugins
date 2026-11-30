@@ -51,6 +51,7 @@ interface PreviewValues {
   tailFollow?: boolean;
   tailLines?: number;
   fold?: boolean;
+  foldFailed?: boolean;
 }
 
 function Dot({ color, size = 12 }: { color: string; size?: number }) {
@@ -206,7 +207,7 @@ function ToolReplica({ theme, styles, palette, values, metrics, look, label, com
  * 明细字号走 typeset（与真实 FoldChangeList 的 mono 同基，随字号/行距缩放）。 */
 function FoldReplica({ theme, styles, values, palette, metrics, failed, type, wrapOutput }: { theme: PluginTheme; styles: ActivityStyles; values: PreviewValues; palette: ActivityPalette; metrics: DensityMetrics; failed: boolean; type: Typography; wrapOutput?: boolean }) {
   if (!values.fold) return null;
-  const expanded = failed;
+  const expanded = failed && !values.foldFailed;
   const opacity = values.strength === "full" || expanded ? null : STRENGTH_OPACITY[values.strength];
   const green = hue(theme, "green");
   const noteStyle = typesetStyle<TextStyle>({ color: theme.colors.foregroundMuted, fontFamily: "monospace", fontSize: 12, lineHeight: 16 }, type);
@@ -384,7 +385,7 @@ export function PreviewPanel({ theme, paletteFor, actions, compact, native }: Pr
               </View>
             );
           })()}
-          <FoldReplica theme={theme} styles={styles} values={{ strength: values.strength, fold: values.fold }} palette={palette} metrics={metrics} failed={failuresMode} type={type} wrapOutput={values.wrapLines?.output ?? false} />
+          <FoldReplica theme={theme} styles={styles} values={{ strength: values.strength, fold: values.fold, foldFailed: values.foldFailed }} palette={palette} metrics={metrics} failed={failuresMode} type={type} wrapOutput={values.wrapLines?.output ?? false} />
           <TokensReplica theme={theme} indent={indent} />
           <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", alignItems: "center", paddingLeft: indent, paddingTop: 6 }}>
             {Object.entries(palette.categoryColors).map(([category, color]) => <Dot key={category} color={color} size={12} />)}

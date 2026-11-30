@@ -40,7 +40,7 @@ import { LINE_SPACINGS, monoFontStack, TEXT_SIZES, type LineSpacing, type TextSi
 import { typesetStyle, useTypography } from "./typography";
 
 export interface SettingsActions {
-  onFoldSettings(value: { enabled?: boolean; scope?: TakeoverScope }): void;
+  onFoldSettings(value: { enabled?: boolean; foldFailed?: boolean; scope?: TakeoverScope }): void;
   onTakeover(scope: TakeoverScope): void;
   /** 0.8.0: the resident's running mark (client/vivid.tsx LoaderMark), so the previews use the fx chunk it loads. */
   LoaderMark?: ComponentType<{ kind: LoaderKind; size: number; color: string }>;
@@ -182,12 +182,19 @@ function SidebarControls({ settings }: { settings: ReadySettings }) {
 
 function FoldControls({ settings, actions }: { settings: ReadySettings; actions: SettingsActions }) {
   const fold = settings.values.fold;
+  const foldFailed = settings.values.foldFailed;
   const density = settings.values.density;
   const note = foldScopeNote(settings.values.takeover);
   const changeFold = (value: boolean) => {
     if (value === fold) return;
     void settings.save({ ...settings.values, fold: value }, settings.revision).then((saved) => {
       if (saved) actions.onFoldSettings({ enabled: value });
+    });
+  };
+  const changeFoldFailed = (value: boolean) => {
+    if (value === foldFailed) return;
+    void settings.save({ ...settings.values, foldFailed: value }, settings.revision).then((saved) => {
+      if (saved) actions.onFoldSettings({ foldFailed: value });
     });
   };
   const changeDensity = (value: string) => {
@@ -215,6 +222,13 @@ function FoldControls({ settings, actions }: { settings: ReadySettings; actions:
           value={fold}
           disabled={settings.saving}
           onValueChange={changeFold}
+        />
+        <SettingsSwitch
+          label={t("settings.foldFailed")}
+          hint={t("settings.foldFailedHint")}
+          value={foldFailed}
+          disabled={settings.saving || !fold}
+          onValueChange={changeFoldFailed}
         />
         <SettingsSelect
           label={t("settings.rowDensity")}

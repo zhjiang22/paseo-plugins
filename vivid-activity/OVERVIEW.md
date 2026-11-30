@@ -19,7 +19,7 @@ No setup needed; requires Paseo 0.11.1 or later. The settings page (Settings →
 - Command colors on a row title's shell command: when open (default) or always. Long diff lines scroll sideways unless line wrapping is on (off by default).
 - Thinking rows can follow the output live (off by default) in a 5–500 line window (default 20); Expand all still shows everything.
 - Follow new output (on by default, per area: command output, worktree and sub-agent logs, task lists, browser) keeps a running row's open details on the latest 20 lines of output; finished rows open at the top.
-- Expansion per kind of row: always, newest only, failed only or collapsed. A fold summary with failures starts expanded.
+- Expansion per kind of row: always, newest only, failed only or collapsed. A fold summary with failures starts expanded unless "Fold failed steps too" (off by default) is on, which also folds earlier failed steps into "N earlier steps" while a run is live.
 
 ## Data and permissions
 

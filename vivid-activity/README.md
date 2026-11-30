@@ -86,6 +86,7 @@ The Vivid Activity settings page offers:
 | Language | follow system (default), English, Simplified Chinese, custom languages |
 | Takeover | all rows (default), thinking rows only, off |
 | Fold finished steps | on (default), off |
+| Fold failed steps too | off (default), on — also folds earlier failed steps while running and keeps finished failed segments collapsed |
 | Row density | compact (default, 4 px between rows), standard (10 px) |
 | Strength | full (default, no fading), 65%, 45%, 30% — how far finished rows sit back until you hover, focus or expand them |
 | Timestamps | turn end and activity update times, independently off by default |

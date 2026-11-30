@@ -121,6 +121,17 @@ describe("planFolds: finished segments", () => {
     expect(summaryOf(roles, rows[1]!)).toMatchObject({ failed: 1, expanded: false });
   });
 
+  it("keeps finished failed segments collapsed when foldFailed is on, while still counting failures and honoring explicit expand", () => {
+    const rows = [boundary(1), tool(2), tool(3, "failed", "shell", { exit: 1 }), tool(4, "canceled"), boundary(5)];
+    const collapsed = planFolds(rows, options({ foldFailed: true }));
+    expect(kinds(collapsed.roles, rows)).toEqual(["|", "fold", "hide", "hide", "|"]);
+    expect(summaryOf(collapsed.roles, rows[1]!)).toMatchObject({ steps: 3, failed: 1, canceled: 1, expanded: false, fails: [{ key: "t:call-3", exit: 1 }] });
+
+    const opened = planFolds(rows, options({ foldFailed: true, expanded: () => true }));
+    expect(kinds(opened.roles, rows)).toEqual(["|", "fold", "show", "show", "|"]);
+    expect(summaryOf(opened.roles, rows[1]!)).toMatchObject({ failed: 1, expanded: true });
+  });
+
   it("respects an explicit expand on a segment without failures", () => {
     const rows = [boundary(1), tool(2), tool(3), tool(4), boundary(5)];
     const { roles } = planFolds(rows, options({ expanded: () => true }));
@@ -203,6 +214,33 @@ describe("planFolds: running segments", () => {
     expect(roles.get(rows[3]!.key!)).toBeUndefined();
     expect(roles.get(rows[7]!.key!)).toBeUndefined();
     expect(summaryOf(roles, rows[1]!)).toMatchObject({ hidden: 3, failed: 0 });
+  });
+
+  it("folds earlier failed rows and notices into 「前面 N 步」 when foldFailed is on, keeping waiting and recent rows visible", () => {
+    const notice = tool(4, "failed", "agent", { notice: { ref: "call-0", foreground: false } });
+    const rows = [
+      boundary(1, "user_message"),
+      tool(2, "completed", "edit"),
+      tool(3, "failed", "shell", { exit: 2 }),
+      notice,
+      tool(5, "failed", "edit"),
+      tool(6, "completed", "read"),
+      tool(7, "failed", "edit"),
+      tool(8, "running", "shell"),
+    ];
+    const waiting = new Set(["call-8"]);
+    const { roles } = planFolds(rows, options({ agentRunning: true, foldFailed: true, waiting }));
+    // Rows 6 and 7 are the two most recent settled steps; row 8 is running/waiting; rows 2..5 (including failed steps and notice) fold.
+    expect(kinds(roles, rows)).toEqual(["|", "fold", "hide", "hide", "hide", "-", "-", "-"]);
+    expect(summaryOf(roles, rows[1]!)).toMatchObject({
+      mode: "earlier",
+      expanded: false,
+      hidden: 3,
+      failed: 3,
+      fails: [{ key: "t:call-3", exit: 2 }],
+    });
+    const expanded = planFolds(rows, options({ agentRunning: true, foldFailed: true, waiting, expanded: () => true }));
+    expect(kinds(expanded.roles, rows)).toEqual(["|", "fold", "show", "show", "show", "-", "-", "-"]);
   });
 
   it("needs at least two earlier steps before folding them", () => {
@@ -302,6 +340,10 @@ describe("planFolds: paged history", () => {
     expect(kinds(roles, rows)).toEqual(["|", "hide", "fold", "|", "fold", "show", "|"]);
     expect(summaryOf(roles, rows[2]!)).toMatchObject({ steps: 2, expanded: false });
     expect(summaryOf(roles, rows[4]!)).toMatchObject({ steps: 2, failed: 1, expanded: true });
+
+    const foldedFailed = planFolds(rows, options({ hasOlder, present: unseen, foldFailed: true }));
+    expect(kinds(foldedFailed.roles, rows)).toEqual(["|", "hide", "fold", "|", "hide", "fold", "|"]);
+    expect(summaryOf(foldedFailed.roles, rows[5]!)).toMatchObject({ steps: 2, failed: 1, expanded: false });
   });
 
   it("needs the start of history or a real preceding boundary, and a following boundary", () => {

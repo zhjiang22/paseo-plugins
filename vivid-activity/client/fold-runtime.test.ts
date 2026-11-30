@@ -135,6 +135,35 @@ describe("fold runtime history paging", () => {
     expect(nudges()).toBe(0);
   });
 
+  // #28 review: a summary of a run the index cut off sits on the first row Paseo drew, not on the run's first row, and the
+  // choice the user makes on it is stored under the run's ID, which a read of older rows then changes.
+  it("keeps the user's choice when a read of older rows moves the start of a run whose summary is not on its first row", async () => {
+    const { clock, timeline, runtime, project } = setup();
+    timeline.setRunning(false);
+    timeline.append(user);
+    for (let seq = 2; seq <= 101; seq++) timeline.append(shell(`r${seq}`, seq === 90 ? "failed" : "completed"));
+    for (let index = 0; index < 150; index++) timeline.append(text);
+    runtime.acquire("agent-1");
+    await clock.advance(0);
+    expect(runtime.debugAgent("agent-1")?.rows[0]?.seq).toBe(12);
+
+    // Paseo has drawn the run's last 40 rows: the summary goes on row 62, the failed run opens.
+    const drawn = Array.from({ length: 40 }, (_, index) => `t:r${index + 62}`);
+    project(...drawn);
+    await clock.advance(0);
+    expect(runtime.roleFor("t:r62")).toMatchObject({ kind: "fold", summary: { segment: "12", expanded: true, failed: 1 } });
+    project(...drawn);
+    // The user closes it before the read of older rows those rows asked for lands.
+    runtime.toggle("agent-1", "12", false);
+    project(...drawn);
+    expect(timeline.calls.map((call) => call.direction)).toEqual(["tail"]);
+    await clock.advance(FOLD_TIMING.rowDelay);
+    expect(timeline.calls.map((call) => call.direction)).toEqual(["tail", "before"]);
+    expect(runtime.roleFor("t:r62")).toMatchObject({ kind: "fold", summary: { segment: "2", expanded: false } });
+    expect(runtime.isExpanded("agent-1", "2")).toBe(false);
+    expect(runtime.roleFor("t:r90").kind).toBe("hide");
+  });
+
   it("keeps an existing summary on its row while a prepend supplies the segment start", async () => {
     const { clock, timeline, runtime, project } = setup();
     const keys = Array.from({ length: 10 }, (_, index) => `t:s${index + 1}`);

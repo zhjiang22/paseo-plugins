@@ -64,8 +64,11 @@ export interface FoldOptions {
   present?: (key: string) => boolean;
   /** Whether the index leaves older history before its first row. */
   hasOlder?: boolean;
-  /** Keys currently projected as a summary, kept as anchors while collapsed. */
-  anchored?: (key: string) => boolean;
+  /**
+   * The summary a key was last projected as (`drawnSummary` of its role signature); undefined when it was not projected as
+   * one. A collapsed summary stays on its row, and a segment whose first row moved keeps the choice made under its old ID.
+   */
+  anchored?: (key: string) => DrawnSummary | undefined;
   /**
    * 0.6.0-local.3: what the client decided for a repeat notice it projected (true: folded into its row, which needs that
    * row's result the index may not have); undefined = the index's `foreground`.
@@ -193,6 +196,16 @@ export function roleSignature(role: FoldRole): string {
   const fails = s.fails.map((fail) => `${fail.key}:${fail.exit ?? ""}`).join(",");
   return `f|${s.segment}|${s.mode}|${s.expanded ? 1 : 0}|${s.steps}|${s.hidden}|${s.failed}|${s.canceled}|${s.durationMs ?? ""}|${s.endedAt ?? ""}|${s.counts.map(([look, n]) => `${look}${n}`).join(",")}`
     + `|${s.files}|${s.added}|${s.removed}|${s.uncounted}|${changed}|${fails}|${s.turn ?? ""}|${s.lastOfTurn ? 1 : 0}`;
+}
+
+/** What a row projected as a summary showed: its segment ID (the segment's first row when it was planned), state and steps. */
+export type DrawnSummary = { segment: string; expanded: boolean; steps: number };
+
+/** The summary a role signature (`roleSignature`) stands for; undefined for any other role. */
+export function drawnSummary(signature: string | undefined): DrawnSummary | undefined {
+  if (!signature || !signature.startsWith("f|")) return undefined;
+  const [, segment, , expanded, steps] = signature.split("|", 5);
+  return segment === undefined || steps === undefined ? undefined : { segment, expanded: expanded === "1", steps: Number(steps) };
 }
 
 interface Step {
@@ -379,7 +392,7 @@ function findLastStep(steps: readonly Step[], match: (step: Step) => boolean): S
 }
 
 function findAnchor(steps: readonly Step[], visible: (step: Step) => boolean, anchored?: FoldOptions["anchored"]): Step | undefined {
-  return (anchored && findLastStep(steps, (step) => visible(step) && anchored(step.key))) ?? steps.find(visible);
+  return (anchored && findLastStep(steps, (step) => visible(step) && anchored(step.key) !== undefined)) ?? steps.find(visible);
 }
 
 function isWaiting(step: Step, options: FoldOptions): boolean {
@@ -411,9 +424,12 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
     if (!options.enabled || foldable.length === 0) continue;
     let userExpanded = options.expanded?.(id);
     if (userExpanded === undefined && options.anchored && options.expanded) {
+      // An older page moved the segment's first row, and with it its ID: the choice the user made follows the summary
+      // projected under the old ID. That ID is not the summary row's seq when the summary was on a later row.
       findLastStep(foldable, (step) => {
-        if (step.ambiguous || !options.anchored!(step.key)) return false;
-        userExpanded = options.expanded!(String(step.row.seq));
+        const previous = step.ambiguous ? undefined : options.anchored!(step.key)?.segment;
+        if (previous === undefined || previous === id) return false;
+        userExpanded = options.expanded!(previous);
         return userExpanded !== undefined;
       });
       if (userExpanded !== undefined) info.inheritedExpansion = userExpanded;

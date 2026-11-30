@@ -1,4 +1,4 @@
-import { planFolds, roleSignature, SHOW, type FoldPlan, type FoldRole, type IndexRow, type StepStatus } from "../shared/fold";
+import { drawnSummary, planFolds, roleSignature, SHOW, type FoldPlan, type FoldRole, type IndexRow, type StepStatus } from "../shared/fold";
 import { estimateStarts } from "../shared/timing";
 import { indexRowFromWire, type FoldIndexInput, type FoldIndexOutput, type WireTurn, type WireTurnTokens } from "../shared/fold-index";
 import { promptPin, samePin, type PromptPin } from "../shared/prompt-pin";
@@ -666,7 +666,7 @@ export function createFoldRuntime(): FoldRuntime {
           expanded: (segment) => expandedState.get(agent.agentId)?.get(expandKey(agent, segment)),
           present: (key) => seen.has(key),
           hasOlder: agent.hasOlder,
-          anchored: (key) => Boolean(applied.get(key)?.startsWith("f|")),
+          anchored: (key) => drawnSummary(applied.get(key)),
           noticeMerged: (key) => noticeMerged.get(key),
           contested: (key) => contested.has(key),
           turnStart: (turn) => agent.turnStarts.get(turn) ?? null,
@@ -900,9 +900,9 @@ export function createFoldRuntime(): FoldRuntime {
       // A summary row keeps its Agent acquired, so the Agent is known; there is nothing to plan without one.
       const agent = agents.get(agentId);
       if (!agent) return;
-      // During a batched prepend update the visible summary can still send its previous ID.
-      const prefix = `f|${segment}|`;
-      const target = agent.plan?.segments.find((entry) => entry.keys.some((key) => applied.get(key)?.startsWith(prefix)));
+      // An older page can move a segment's first row (its ID) before Paseo projects the summary again: a click on the
+      // summary still showing the old ID goes to the segment its row is in now.
+      const target = agent.plan?.segments.find((entry) => entry.keys.some((key) => drawnSummary(applied.get(key))?.segment === segment));
       writeExpanded(agent, target?.id ?? segment, expanded);
       if (agent.loaded) recompute(agent, "now");
     },

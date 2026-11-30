@@ -646,6 +646,19 @@ describe("0.11.0: 思考行尾随窗口", () => {
     expect(out).not.toContain("第 1 步");
   });
 
+  it("windows untitled paragraphs by lines as one block, without step labels", () => {
+    const paragraphs = Array.from({ length: 12 }, (_, index) => `第${index + 1}段`);
+    const nodes = draw(paragraphs.join("\n\n"), ready({ thoughtTailFollow: true, thoughtTailLines: 5 }));
+    const out = outputOf(nodes);
+    // One block, so the window holds the last 5 lines: 第10段, a blank line, 第11段, a blank line, 第12段.
+    expect(out).toContain("第12段");
+    expect(out).toContain("第10段");
+    expect(out).not.toContain("第9段");
+    expect(out).not.toContain("第1段");
+    expect(out).not.toMatch(/第 \d+ 步/);
+    expect(expandButton(nodes)).toBeDefined();
+  });
+
   it("marks the newest global step active while streaming, never an older windowed one", () => {
     const paragraphs = Array.from({ length: 12 }, (_, index) => `**标题${index + 1}**\n\n第${index + 1}步的内容`);
     const drawAt = (phase: "streaming" | "complete", settings: unknown) => withSettings(settings, () => render({ type: ui.ReasoningText, props: { text: paragraphs.join("\n\n"), phase, theme: fullTheme, palette: palette(), styles: styles() } }));

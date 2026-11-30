@@ -8,6 +8,7 @@ import {
   editDiffContentSize,
   effectiveUnifiedDiff,
   fileIconForPath,
+  tailLinesOf,
   formatReasoningText,
   hasEditDiffContent,
   languageForFilePath,
@@ -389,6 +390,11 @@ describe("colorful activity presentation", () => {
       "Random Number Agent 3 · pi/plexus/gpt-5.6-luna",
     );
     expect(paseoToolLabel("mcp__github__create_issue")).toBeNull();
+    // Paseo 0.17's watched pull request tools show the URL, as Paseo's own row does.
+    const watched = { url: "https://github.com/acme/app/pull/42" };
+    expect(paseoToolSummary("mcp__paseo__subscribe_change_request", watched)).toBe(watched.url);
+    expect(paseoToolSummary("mcp__paseo__unsubscribe_change_request", watched)).toBe(watched.url);
+    expect(paseoToolLabel("mcp__paseo__list_hosts")).toBe("List Hosts");
     expect(
       resolveToolCallPresentation({
         name: "mcp_paseo_create_agent",
@@ -1756,5 +1762,18 @@ describe("reasoning step titles (local patch)", () => {
     expect(splitStepTitle("**只有标题**")).toEqual({ title: "只有标题", body: "" });
     expect(splitStepTitle("没有标题的一段。")).toEqual({ title: null, body: "没有标题的一段。" });
     expect(splitStepTitle("**a** b")).toEqual({ title: null, body: "**a** b" });
+  });
+});
+
+describe("tailLinesOf", () => {
+  it("returns the text whole when it fits the window", () => {
+    expect(tailLinesOf("a\nb\nc", 5)).toBe("a\nb\nc");
+    expect(tailLinesOf("", 5)).toBe("");
+    expect(tailLinesOf("a\nb", 2)).toBe("a\nb");
+  });
+
+  it("returns exactly the last n lines when it does not fit", () => {
+    expect(tailLinesOf(["l1", "l2", "l3", "l4", "l5"].join("\n"), 2)).toBe("l4\nl5");
+    expect(tailLinesOf(["l1", "l2", "l3"].join("\n"), 3)).toBe("l1\nl2\nl3");
   });
 });

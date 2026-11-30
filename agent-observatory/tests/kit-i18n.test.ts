@@ -156,6 +156,22 @@ function fakeServer(initial = "auto"): FakeServer {
   };
 }
 
+/** Reads a JSON file until `ready` accepts it, for files a service writes in the background. Returns the last value read on timeout. */
+async function waitForJson(path: string, ready: (value: any) => boolean, timeoutMs = 5000): Promise<any> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let value: any;
+    try {
+      value = JSON.parse(await readFile(path, "utf8"));
+    } catch {
+      value = undefined;
+    }
+    if (value !== undefined && ready(value)) return value;
+    if (Date.now() >= deadline) return value;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 async function readCatalog(server: FakeServer, device: string): Promise<{ language: string; hash: string; catalog: any }> {
   const first = await server.call("i18n.catalog", { device, part: 0 });
   let text = first.text;
@@ -165,7 +181,7 @@ async function readCatalog(server: FakeServer, device: string): Promise<{ langua
 
 test("the locale service serves the chosen language, the user's files and keeps the folder ready", async (context) => {
   const home = await mkdtemp(join(tmpdir(), "kit-i18n-"));
-  context.after(() => rm(home, { recursive: true, force: true }));
+  context.after(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }));
   const server = fakeServer();
   const service = createLocaleService(server.context, { pluginId: "demo", home, builtins: { "zh-CN": [zhPlugin, kitZh as Catalog], en: [enPlugin, kitEn as Catalog] } });
   await service.ready;
@@ -218,7 +234,8 @@ test("the locale service serves the chosen language, the user's files and keeps 
   await server.setLanguage("en");
   assert.equal(service.language(), "en");
   assert.equal(t("kitUi.search"), "Search");
-  const state = JSON.parse(await readFile(join(home, "plugin-data", "demo", "i18n-state.json"), "utf8"));
+  // The service saves the choice in the background; wait for the file rather than a fixed pause.
+  const state = await waitForJson(join(home, "plugin-data", "demo", "i18n-state.json"), (value) => value?.setting === "en");
   assert.deepEqual(state, { device: "ko-KR", setting: "en" });
 
   // A link in the folder is never followed, a broken file is listed with its problem.
@@ -237,7 +254,7 @@ test("the locale service serves the chosen language, the user's files and keeps 
 
 test("a large catalog travels in several parts", async (context) => {
   const home = await mkdtemp(join(tmpdir(), "kit-i18n-"));
-  context.after(() => rm(home, { recursive: true, force: true }));
+  context.after(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }));
   const many: Record<string, string> = {};
   for (let index = 0; index < 4000; index++) many[`m${index}`] = `第 ${index} 条消息，用来把目录撑到超过一个分片的大小：{count}`;
   const manyEn: Record<string, string> = {};
@@ -256,7 +273,7 @@ test("a large catalog travels in several parts", async (context) => {
 
 test("a boot-only request gets the boot text alone, in the chosen language", async (context) => {
   const home = await mkdtemp(join(tmpdir(), "kit-i18n-"));
-  context.after(() => rm(home, { recursive: true, force: true }));
+  context.after(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }));
   const server = fakeServer("zh-CN");
   const service = createLocaleService(server.context, { pluginId: "demo", home, builtins: { "zh-CN": [zhPlugin, kitZh as Catalog], en: [enPlugin, kitEn as Catalog] } });
   await service.ready;

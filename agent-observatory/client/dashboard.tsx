@@ -1,6 +1,7 @@
 import { t } from "../shared/text";
 import { LanguageSettings } from "./language-settings";
 import { AlertSettingsSections } from "./alert-settings";
+import { DisplaySettingsSection } from "./display-settings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View, type FlatList as NativeFlatList } from "react-native";
 import { usePaseo, type PluginSurfaceProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
@@ -41,7 +42,7 @@ import { StatsBoard, type SessionScopeTarget } from "./stats-board";
 import { StatsBreakdown, type BreakdownDimension } from "./stats-breakdown";
 import { StatsCompare } from "./stats-compare";
 import { TokenBoard } from "./token-board";
-import { tokenTotal } from "../shared/tokens";
+import { sessionOutputRates, tokenTotal } from "../shared/tokens";
 import { ViewTabs, type ViewTab } from "./view-tabs";
 import { Swimlane } from "./swimlane";
 import { SessionList, countRunningDescendants, groupTitles, type SessionItem } from "./session-list";
@@ -66,9 +67,13 @@ const noSnoozes: CompletionSnooze[] = [];
 let returningAt = 0;
 // Search text stays on this device for this app session. Synced, it followed people to other devices and emptied the list there.
 const sessionQueries = new Map<string, string>();
+// 显示后台工作区 per host as last read, so a page opened again reads the right directory before its settings arrive.
+const backgroundShown = new Map<string, boolean>();
 
 export function DashboardSurface(props: DashboardProps) {
-  const data = useObservatory({ includeArchived: props.archiveMode === true });
+  const [backgroundWorkspaces, setBackgroundWorkspaces] = useState(() => backgroundShown.get(props.host.id) ?? false);
+  const data = useObservatory({ includeArchived: props.archiveMode === true, backgroundWorkspaces });
+  const showBackground = useCallback((value: boolean) => { backgroundShown.set(props.host.id, value); setBackgroundWorkspaces(value); }, [props.host.id]);
   const [observing, setObserving] = useState(false);
   const telemetry = useTelemetry(props.host.id);
   // Observation analytics (明细 → 观测) is only read while it is on screen.
@@ -81,7 +86,7 @@ export function DashboardSurface(props: DashboardProps) {
   // ended may leave subagents working (后台执行中); the 看板 counts (read only while shown) follow too.
   // A turn's start or end also changes its 每轮小结 (out of date, then 更新中).
   useAgentActivity(() => { for (const queryKey of [telemetryQueryKey(props.host.id), readReceiptQueryKey, backgroundQueryKey(props.host.id), liveExtrasQueryKey(props.host.id), recapsQueryKey(props.host.id), ["agent-observatory", props.host.id, "stats"]]) void cache.invalidateQueries({ queryKey }); });
-  return <DashboardView key={props.host.id} {...props} readReceipts={readReceipts.data?.receipts} archiveOrigins={readReceipts.data?.archiveOrigins} readReceiptError={readReceipts.error?.message ?? readReceipts.data?.error ?? undefined} analytics={analytics.data} analyticsLoading={analytics.isPending} analyticsError={analytics.error?.message} data={data} telemetry={telemetry.data} telemetryError={telemetry.error?.message} background={background.data} onAnalyticsVisible={setObserving} onRefresh={() => { void data.refresh(); void telemetry.refetch(); if (observing) void analytics.refetch(); void readReceipts.refetch(); void cache.invalidateQueries({ queryKey: backgroundQueryKey(props.host.id) }); }} />;
+  return <DashboardView key={props.host.id} {...props} readReceipts={readReceipts.data?.receipts} archiveOrigins={readReceipts.data?.archiveOrigins} readReceiptError={readReceipts.error?.message ?? readReceipts.data?.error ?? undefined} analytics={analytics.data} analyticsLoading={analytics.isPending} analyticsError={analytics.error?.message} data={data} telemetry={telemetry.data} telemetryError={telemetry.error?.message} background={background.data} onAnalyticsVisible={setObserving} onBackgroundWorkspaces={showBackground} onRefresh={() => { void data.refresh(); void telemetry.refetch(); if (observing) void analytics.refetch(); void readReceipts.refetch(); void cache.invalidateQueries({ queryKey: backgroundQueryKey(props.host.id) }); }} />;
 }
 export function ArchivedSurface(props: DashboardProps) { return <DashboardSurface {...props} archiveMode />; }
 export function WorkspaceDashboard(props: PluginWorkspacePanelProps & ScheduleLink) { return <DashboardSurface {...props} />; }
@@ -90,10 +95,11 @@ const projectKey = (agent: AgentRecord) => agent.projectId || agent.projectRootP
 const checkoutKey = (agent: AgentRecord) => agent.worktreePath || agent.checkoutKind;
 const finished = (agent: AgentRecord) => ["completed", "closed", "canceled"].includes(agent.status);
 
-export function DashboardView({ theme, layout, host, navigation, workspaceId, initialAgentId, params, data, telemetry, telemetryError, background, analytics, analyticsLoading, analyticsError, readReceipts, archiveOrigins, readReceiptError, archiveMode = false, onOpenArchive, onOpenOverview, onOpenSchedules, onRefresh, onAnalyticsVisible }: DashboardProps & {
+export function DashboardView({ theme, layout, host, navigation, workspaceId, initialAgentId, params, data, telemetry, telemetryError, background, analytics, analyticsLoading, analyticsError, readReceipts, archiveOrigins, readReceiptError, archiveMode = false, onOpenArchive, onOpenOverview, onOpenSchedules, onRefresh, onAnalyticsVisible, onBackgroundWorkspaces }: DashboardProps & {
   data: ObservatoryData; readReceipts?: ReadReceipt[]; archiveOrigins?: Array<{agentId:string;archivedAt:string;lastUserMessageAt:string|null}>; readReceiptError?: string; analytics?: AnalyticsSnapshot; analyticsLoading?: boolean; analyticsError?: string; telemetry?: TelemetrySnapshot; telemetryError?: string;
   /** Provider subagents still working after their parent's turn (后台执行中). */ background?: BackgroundState;
   onRefresh: () => void; onAnalyticsVisible?: (visible: boolean) => void;
+  /** The host setting 显示后台工作区, once read: which directory `data` should come from. */ onBackgroundWorkspaces?: (shown: boolean) => void;
 }) {
   const { colors } = theme;
   const { compact, width: surfaceWidth, onLayout } = useCompactLayout(layout.compact);
@@ -153,7 +159,8 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
   const liveExtras = useLiveExtras(host.id, liveWanted);
   // Heartbeats that will wake an Agent: 「22:35 唤醒」 on its row and a card in its detail (opus-B8).
   const heartbeats = useHeartbeats(host.id, tab === "agents" || tab === "activity" || !!selectedId), checkHeartbeats = useHeartbeatCheck(host.id);
-  const rates = useMemo(() => new Map((rowLive.data?.agents ?? []).flatMap(agent => agent.agentId && agent.outputPerSec > 0 ? [[agent.agentId, agent.outputPerSec] as const] : [])), [rowLive.data]);
+  // A whole-turn row's rate is an arrival rate, never shown as the row's tok/s pill.
+  const rates = useMemo(() => sessionOutputRates(rowLive.data?.agents ?? []), [rowLive.data]);
   useEffect(() => { setWorkspace(workspaceId ?? "all"); }, [workspaceId]);
   useEffect(() => { onAnalyticsVisible?.(observing); }, [observing, onAnalyticsVisible]);
   const syncedView: ViewPreferences = useMemo(() => ({ query: "", status, readFilter, workspace, project, checkout, provider, range, sessionScope, view, sort, expanded: [...expanded], scrollOffset: 0, focus }), [status, readFilter, workspace, project, checkout, provider, range, sessionScope, view, sort, expanded, focus]);
@@ -195,6 +202,9 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
   const snoozedAt = useCallback((agent: AgentRecord) => isCompletionSnoozed(agent, snoozes, filterNow), [snoozes, filterNow]);
   // Host-wide settings (shared with the sidebar badge): child Agents' results count only when asked to (opus-F15).
   const settings = preferences.snapshot?.settings ?? defaultObservatorySettings;
+  // 显示后台工作区, host-wide like the badge's: once the settings are read, the page reads the directory they ask for.
+  const settingsKnown = !!preferences.snapshot, backgroundWorkspaces = settings.backgroundWorkspaces === true;
+  useEffect(() => { if (settingsKnown) onBackgroundWorkspaces?.(backgroundWorkspaces); }, [settingsKnown, backgroundWorkspaces, onBackgroundWorkspaces]);
   const attentionOf = useCallback((agent: AgentRecord) => needsAttention(agent, snoozedAt(agent), { childCompletions: settings.childCompletions }), [snoozedAt, settings.childCompletions]);
   // 待回复 counts the Agents waiting on your answer to a question; 待审批 the ones waiting on a permission or plan (opus-F12).
   const liveTally = useCallback((list: readonly AgentRecord[]) => { let attention = 0, approvals = 0, running = 0, unread = 0, snoozed = 0, idle = 0; for (const agent of list) { if (attentionOf(agent)) attention++; const waiting = agent.archivedAt ? null : waitingKind(agent); if (waiting && waiting !== "question") approvals++; if (matchesStatus(agent.status, "running")) running++; if (!agent.archivedAt && (waiting === "question" || (agent.status === "idle" && !agent.pendingPermissionCount))) idle++; if (isUnreadCompletion(agent)) { if (heldBySnooze(agent, snoozedAt(agent))) snoozed++; else unread++; } } return { attention, approvals, running, unread, snoozed, idle }; }, [attentionOf, snoozedAt]);
@@ -225,6 +235,8 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
   const selected = selectedId ? agents.find(agent => agent.id === selectedId) : undefined;
   const eventAgents = useMemo(() => scoped.filter(agent => matchesAgentStatus(agent, status) && (readFilter === "all" || completionReadState(agent) === readFilter) && (focus === "all" || attentionOf(agent))), [scoped, status, readFilter, focus, attentionOf]);
   const scopeIds = useMemo(() => new Set(eventAgents.map(agent => agent.id)), [eventAgents]);
+  // Provider subagents only: a Paseo child's work shows on the child's own lane, never double-counted on the parent.
+  const subs = useMemo(() => { const map = new Map<string, string>(); for (const entry of background?.agents ?? []) if (entry.running > 0 && entry.since) map.set(entry.agentId, entry.since); return map; }, [background]);
   const eventSince = range === "all" ? -Infinity : filterNow - (range === "24h" ? 1 : range === "7d" ? 7 : 30) * 86400_000;
   const events = useMemo(() => (telemetry?.events ?? []).filter(event => scopeIds.has(event.agentId) && Date.parse(event.at) >= eventSince), [telemetry, scopeIds, eventSince]);
   // Clearing filters cannot reveal deleted/archived Agents or leave a workspace-scoped page and its time range.
@@ -434,8 +446,8 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
         : tab === "activity" ? <>
           {hiddenEvents ? <View style={{ paddingHorizontal: space.md, paddingTop: space.md }}><Banner theme={theme} tone="neutral" icon="Filter"
             message={t("coreDashboard.hiddenByFilters", { value1: hiddenEvents })} action={{ label: t("coreDashboard.clearFilters"), onPress: resetFilters }} /></View> : null}
-          {!compact ? <Swimlane theme={theme} events={events} agents={eventAgents} now={now} compact={false} onSelect={selectAgent} inset={space.lg} /> : null}
-          <SplitView theme={theme} compact={compact} showDetail={false} list={<ActivityFeed events={events} theme={theme} telemetry={telemetry} onSelect={selectAgent} now={now} selectedId={selectedId} agents={eventAgents} swimlane={compact} />} detail={detail} />
+          {!compact ? <Swimlane theme={theme} events={events} agents={eventAgents} now={now} compact={false} onSelect={selectAgent} inset={space.lg} subs={subs} /> : null}
+          <SplitView theme={theme} compact={compact} showDetail={false} list={<ActivityFeed events={events} theme={theme} telemetry={telemetry} onSelect={selectAgent} now={now} selectedId={selectedId} agents={eventAgents} swimlane={compact} subs={subs} />} detail={detail} />
         </>
         : tab === "board" ? <StatsBoard {...statsProps} live={known ? boardCounts : undefined} quota={<QuotaChip theme={theme} quota={quota.data} onPress={() => setTab("tokens")} />} onOpenScope={showScope} onOpenAgent={openFromView} onOpenBreakdown={() => { setDimension("models"); setTab("analytics"); }}
           tokens={tokens.data?.daily.length ? { today: tokenTotal(tokens.data.daily.at(-1)!), onOpen: () => setTab("tokens") } : undefined} />
@@ -461,6 +473,15 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
         <Switch theme={theme} label={t("coreDashboard.countCompletedSubagentsAsNeedingAttention")} value={settings.childCompletions} disabled={!preferences.ready}
           onChange={value => { void preferences.mutate({ settings: { childCompletions: value } }).catch(() => toast.error(t("coreDashboard.settingsWereNotSavedTryAgain"))); }} />
       </View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.md }}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{t("coreDashboard.showAgentsInBackgroundWorkspaces")}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("coreDashboard.offByDefaultLikePaseoBackgroundWorkspaces")}</Text>
+        </View>
+        <Switch theme={theme} label={t("coreDashboard.showAgentsInBackgroundWorkspaces")} value={backgroundWorkspaces} disabled={!preferences.ready}
+          onChange={value => { void preferences.mutate({ settings: { backgroundWorkspaces: value } }).catch(() => toast.error(t("coreDashboard.settingsWereNotSavedTryAgain"))); }} />
+      </View>
+      <DisplaySettingsSection />
       <AlertSettingsSections theme={theme} />
     </Sheet>
     <ProjectSheet theme={theme} open={sheet === "project"} onClose={() => setSheet(null)} projects={projects} total={ranged.length} value={project} onChange={value => { setProject(value); setWorkspace(workspaceDefault); setCheckout("all"); }} />

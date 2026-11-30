@@ -1,6 +1,48 @@
 # Changelog
 
-## Unreleased
+## 2.21.0 · 2026-11-28
+
+**Russian** (#19, by @Hitreno)
+- A built-in Russian catalog (`shared/locales/ru.json`, plugin and shared-kit strings): Language offers Русский, and a device set to Russian uses it while Language follows the system. Missing strings fall back to English.
+
+**Mark an agent answered, or type or dictate a reply** (#22, by @Karusmeister)
+- An agent awaiting your reply (待回复) can be marked answered (标记为已答复) without sending it anything: it leaves 待回复 and offers no quick replies. 标记为待回复 in the ··· menu undoes it. The mark names the reply you saw: if the agent has replied since, nothing changes and you are asked to read the latest reply; a newer reply that asks puts it back. It is stored as `replyAnsweredAt` in the plugin's telemetry and set through the new RPC `observatory.reply.answered`.
+- 输入回复 (beside 打开会话 on wide screens, in the bottom bar on phones, where 标记已读 moves to the menu) and 输入或口述回复 under the latest reply open a reply sheet, empty and focused, that says how to dictate with the system's dictation. The answer goes out through the send ledger like 发给这个 Agent (now, after this turn, or scheduled), listed as the user's own reply; an unsent answer stays while the sheet is closed and opened again, and is cleared once it went out or was queued, or for another agent.
+- The reply sheet opens on wide layouts as on phones; English, Chinese and Russian strings.
+
+**Tests** (#23)
+- The dsh today-key test pins the clock just before and at UTC and local midnight in the local zone and one zone on each side of UTC, so it no longer depends on the machine's zone or the time of day. UI tests follow behaviour that was already there: a closed session's row says 未载入 (since 2.18.1), a finished parent waits for its working sub-agent, and background-only swimlanes count provider subagents only.
+
+**Paseo 0.18 compatibility (0.17 and earlier still supported)**
+- No code change was needed. The 0.18.1 plugin compiler reads a host module's exports one name at a time, when used, instead of copying them all up front (#11011, the iOS crash when a plugin enumerates `react-native`); the resident bundle differs only in that helper, the UI chunk comes from the plugin's own build script, and the code never enumerates `react-native`.
+- Checked and unaffected: sub-agent display and final replies (#10887, #10864, #9013; a stopped Claude background sub-agent reopens as canceled, which the observatory already shows), rewind epochs (#8794 fixes the app; the observatory's own timeline reads already restart on a new epoch or a reset), Mark as read on a workspace clearing terminals (#11040; the observatory clears one agent's attention), Archive on finish for schedules (0.17.5 only adds CLI and MCP switches), and Settings split into This device and Host (plugin settings stay under Host → Plugins).
+- Checked on isolated Paseo 0.18.1 and 0.17.3 daemons with scripted turns of fake ACP, Claude, Pi and Codex agents (permissions, background tasks, a sub-agent, a heartbeat): hooks fire and the read RPCs answer with the same shapes on both; the #22 mark round-trips on a real host (mark, stale reply, undo); the web UI on desktop and phone has no page or plugin errors and shows 输入回复 and 标记为已答复 for an agent awaiting a reply.
+
+**Known issue** (#27)
+- AI analysis needs a runner whose provider accepts a structured-output schema. Runners on providers that Paseo runs as plugins fail at once with "Provider does not support prompt.output_schema": ACP providers added by plugins, and Paseo's own Antigravity, Goose and, since Paseo 0.17.4, Hermes. The built-in Grok runner and runners on Claude, Codex, OpenCode, Pi or a custom `extends: "acp"` provider are not affected. A fix is planned.
+
+## 2.20.0 · 2026-11-22
+
+**Agents in background workspaces can be shown (Paseo Bots chats)** (#17, for issue #16)
+- Paseo 0.12 added background workspaces, which it keeps out of the sidebar and out of `agents.list` unless a request asks for `includeBackground`; Paseo Bots 0.3 keeps every chat in one, so its new chats never reached the session list, 需要处理 or the sidebar badge. A host setting in ··· → 观测设置, 「显示后台工作区里的 Agent」, lists them on every page of the host (archive included) and counts them in 需要处理 and the badge. It is off by default, as in Paseo, and only then does the observatory ask for `includeBackground`: with it off every request is exactly the one before. Needs Paseo 0.12 or newer.
+- Paseo 0.16 background agents — helpers that report to the agent that made them, never to the user — stay out even with the setting on. 同步到侧栏标签 never labels or pins a background workspace.
+
+**The running session's progress bar can be turned off** (#18, by @arkylin)
+- A new switch, 显示 → 执行中的会话顶部进度条 (Display → Running session progress bar), in the board's 观测设置 sheet and on the plugin's settings screen, on by default. Off drops the thin bar that sweeps across the top of a running session's detail; the status pill, the timer and its 2 px space stay. It is the host setting `display` (`$PASEO_HOME/plugin-settings/agent-observatory/display.json`), so every device shows the same.
+
+**Paseo 0.17 compatibility (0.16 and earlier still supported)**
+- No code change was needed. Paseo 0.17 queues messages from one agent to another by default, but only sends that name an agent sender; quick replies, 发给这个 Agent and scheduled sends are plugin sends without one, so interrupt and steer work as before.
+- Checked on isolated Paseo 0.17.3 and 0.16.0 daemons with scripted turns of fake ACP, Claude, Pi and Codex agents (permissions, background tasks, a sub-agent, a heartbeat) and the web UI on desktop and phone: hooks fire, the read RPCs answer with the same shapes on both, and there are no page or plugin errors.
+
+## 2.19.0 · 2026-11-16
+
+**Paseo 0.16 compatibility (0.11.1 and later still supported)**
+- Paseo 0.16 removed `timeline` from the turn-end hook payload type; the daemon keeps sending `[]` until 2027-05-31 and then omits it. The observatory now reads the field through the shared kit's `hookTimeline()`: a missing or malformed field reads as empty and the turn is read back from the agent's timeline as before, so reply detection, statistics and AI reviews keep working once Paseo stops sending it.
+- The send-ledger RPC handler is typed for 0.16's overloaded `handle` (types only, same behaviour).
+- Verified on isolated Paseo 0.16.0 and 0.15.4 daemons with scripted turns, the 0.16 web UI (no page or plugin errors), and type checks against the 0.15.4 and 0.16.0 SDKs.
+
+**实时流速 shows whole-turn harnesses too**
+- The live-rate card only counted sessions whose calls carry response times — CodeBuddy, Grok, Gemini, the Cline family, Hermes and dsh were invisible there while their Agents worked, because their rows log only an end time. Their sessions now appear among the live rows with the ten-minute output, the call count, the last activity and a token-arrival rate labelled 到达/s (the trailing two minutes of completed steps — never a single step read as an instant burst). The card's now-rate counts their output as it arrives in its trailing minute; the chart's timed series, axis and peak stay timing-true, with whole-turn steps drawn as dimmed arrival pulses behind the bars (clipped at the axis; the picked minute shows their arrival rate). The session list's tok/s pills stay timing-only.
 
 **Provider 用量 falls back to the session's own harness**
 - A session the observatory cannot link to an Agent — run directly in a terminal, its Agent since deleted — used to land in the one 未关联会话 row, however clearly its log named the tool. Unmatched sessions now fall back to a provider row named by their log source (omp, claude, codex, …), so a configured harness's whole consumption shows in its own row; every source names its own row, and only sessions beyond the 5,000-session detail window keep the unmatched row; an Agent link or a provider root's own claim still wins over the fallback. On a machine where oh-my-pi is the daily driver this moves about two thirds of the recorded tokens from 未关联 into the omp row.

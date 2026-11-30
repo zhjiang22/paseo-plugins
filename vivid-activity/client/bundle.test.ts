@@ -84,7 +84,20 @@ describe("client mobile bundle compatibility", () => {
     // 0.8.0: 360 → 368 KiB for what every collapsed summary shows (the change stat with its uncounted changes, the turn's
     // tokens and their store) and exact-only diff counts on rows; the running animations and the expanded change list
     // wait in the fx chunk. 0.9.0: 368 → 372 KiB for the code font setting every row reads (shared/typography.ts).
-    expect(Buffer.byteLength(bundle)).toBeLessThanOrEqual(372 * 1024);
+    // 0.11.0: 372 → 373 KiB for the strength setting reaching the fold rows (the quiet predicate, hover state and the
+    // strength read) and the settings screen's own ScrollView. 373 → 374 KiB for the failures expansion mode (the
+    // resolver branch, the failed flag at the call sites) and the wrap-diff/command-colors settings reads; the command
+    // coloring itself lives in the fx chunk, not here. 374 → 375 KiB for the thought tail-follow window (the schema
+    // scalars and the windowed render in ReasoningText). 380 → 384 KiB for the optional timestamps (measured on the
+    // merge with 0.11.0: 388 293 → 392 639 bytes): the turn-end renderer (client/turn-time.tsx) with its payload schema
+    // and formatter (shared/turn-time.ts), about 2.5 KiB, and the foldTime reads and stamp slots of the rows, the fold
+    // summary and the settings schema, about 1.7 KiB. 384 → 389 KiB for the cross-plugin reasoning body slot
+    // (392 663 → 398 293 bytes, +5 630 bytes): the slot registry (client/reasoning-slot.ts, about 2.6 KiB), the
+    // expanded-only ReasoningBody subscriber and ES5 ErrorBoundary (client/activity.tsx, about 2.4 KiB), and the host
+    // lifecycle registration in index.client.tsx (about 0.5 KiB). 389 → 390 KiB for Paseo 0.17 (398 293 → 399 059
+    // bytes, +766 bytes): the watched pull request's update row as a segment boundary and the labels and icons of the
+    // three new Paseo tools (shared/fold-index.ts, shared/presentation.ts, shared/vivid-model.ts).
+    expect(Buffer.byteLength(bundle)).toBeLessThanOrEqual(390 * 1024);
     expect(bundle).toContain("function ChangeStat");
     expect(bundle).toContain("function TurnTokens");
     expect(bundle).not.toMatch(/function (?:RunningLoader|LoaderFrame|FoldChanges|sparkleStops|shiftStops)\b/);
@@ -107,8 +120,14 @@ describe("client mobile bundle compatibility", () => {
     const bundle = await compileClientBundle(path.resolve(__dirname, "../fx-chunk.client.tsx"));
     expect(bundle).toContain("function RunningLoader");
     expect(bundle).toContain("function FoldChanges");
+    expect(bundle).toContain("function CommandTokens");
     expect(bundle).not.toMatch(/\b(?:createFoldRuntime|foldRuntime|startTakeover|ColorfulToolCall|DetailBody|ActivitySettings)\b/);
-    expect(Buffer.byteLength(bundle)).toBeLessThanOrEqual(72 * 1024);
+    // 0.8.0: 72 KiB for the animations and the change list. 0.11.0: 128 KiB — Command colors (client/command-tokens.tsx)
+    // pulls in the shared highlight module (Prism core and the language grammars; the shell grammar itself is the small
+    // local one in client/highlight.ts). The chunk still downloads only when one of its features is actually used
+    // (client/fx.ts useFx(enabled)). Measured without esbuild's "// <module path>" lines: they are relative to where the
+    // test runs, so a checkout whose node_modules is a link elsewhere (export-oss --verify) adds about 700 bytes of path.
+    expect(Buffer.byteLength(bundle.replace(/^\/\/ \S+\.(?:[cm]?[jt]sx?|json)$/gm, ""))).toBeLessThanOrEqual(128 * 1024);
   });
 
   it("keeps the chunk independent of the eager fold and takeover state", async () => {

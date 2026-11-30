@@ -4,12 +4,12 @@ import { t } from "./shared/text";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createProcessBridge, registerProviderSubagents } from "./server/provider-subagents";
 import { TelemetryStore } from "./server/telemetry";
-import { getTelemetry } from "./shared/telemetry";
+import { getTelemetry, setReplyAnswered } from "./shared/telemetry";
 import { getAnalytics } from "./shared/analytics";
 import { createAnalyticsEnrichment } from "./server/analytics-enrichment";
 import { registerInsights } from "./server/insights";
 import { isInsightAgent } from "./server/insight-runner-lifecycle";
-import type { PaseoApi } from "./server/paseo-types";
+import type { AgentTimelineItem, PaseoApi } from "./server/paseo-types";
 import { registerHistory } from "./server/history";
 import { registerResults } from "./server/results";
 import { registerPreferences } from "./server/preferences";
@@ -35,11 +35,13 @@ import { resolvePaseoHome } from "./server/paseo-home";
 import { createInterruptGrace } from "./server/interrupts";
 import { registerQuota } from "./server/quota";
 import { lifecycleHub, turnRead } from "./server/lifecycle-hub";
+import { hookTimeline } from "./server/turn-timeline";
 import { DeviceZone } from "./server/device-zone";
 import { scheduleInsightSweeps } from "./server/grok-runner";
 import { registerProfiles } from "./server/profiles";
 import { registerClientChunks } from "./server/ui-chunk";
 import { alertSettings, defaultAlertSettings, type AlertSettings } from "./shared/alerts";
+import { displaySettings } from "./shared/display-settings";
 import { bridgeLabelHost, registerSidebarLabels, SidebarLabels } from "./server/sidebar-labels";
 import { registerCacheClock } from "./server/cache-clock";
 import { providerBasesReader } from "./server/provider-bases";
@@ -75,6 +77,8 @@ export default function contribute(host: PluginServerContext) {
   // 提醒 (2.17): the chime, the sidebar labels; one host setting of their own, read by the badge's summary and the label sync.
   let alerts: AlertSettings = defaultAlertSettings;
   const alertStore = server.registerSettings(alertSettings);
+  // Display switches (the running turn's progress bar): the client reads and saves the `display` host setting.
+  server.registerSettings(displaySettings);
   // The UI chunk the resident client fetches on first use (shared/ui-chunk.ts): in parts, each reply under 128 KiB.
   registerClientChunks(server);
   // One bridge to the host session for every raw request (subagents, restore, clear attention, schedules).
@@ -173,14 +177,16 @@ export default function contribute(host: PluginServerContext) {
   const removers = [
     server.on("agent.created", ({ agent }, { paseo }) => { live(agent); observeWork(paseo, agent, () => telemetry.record({ type: "created", agent })); }),
     server.on("agent.turn_started", ({ agent, turnId }, { paseo }) => { live(agent); attention.turnStarted(agent.id); schedules.nudge(agent.id); observeWork(paseo, agent, () => telemetry.record({ type: "turn_started", agent, turnId })); }),
-    server.on("agent.turn_ended", ({ agent, turnId, outcome, timeline }, { paseo }) => {
+    server.on("agent.turn_ended", (ended, { paseo }) => {
+      // The conversation the hub read for this turn (Paseo 0.16 no longer types the hook's own `timeline`).
+      const { agent, turnId, outcome } = ended, timeline = hookTimeline<TimelineItem>(ended);
       // A message queued for the end of this turn goes out shortly, before the ledger's next poll.
       deferred.notify(agent.id, paseo);
       // Decided at once: the grace after 拒绝并中断 must not run out while the insight-label lookup below is slow.
       const kind = outcomeOf(agent.id, turnId, outcome);
       live(agent); attention.turnEnded(agent.id); schedules.nudge(agent.id);
       observeWork(paseo, agent, async () => {
-        const items = timeline as unknown as TimelineItem[];
+        const items = timeline;
         // Only whether the final reply asks the user, and why the turn stopped (a limit, nothing, mid-way), are kept; never text.
         // The one sentence a quick reply would answer stays in memory for the popover, which shows it above the buttons.
         const stop = turnStop({ outcome: kind, error: outcome.kind === "failed" ? outcome.error.message : null, items, now: Date.now(), hostZone: zones.current() ?? undefined });
@@ -214,7 +220,7 @@ export default function contribute(host: PluginServerContext) {
     statsRemovers.push(
       server.on("agent.turn_started", ({ agent }, { paseo }) => observeWork(paseo, agent, () => stats.record({ type: "turn_started", agentId: agent.id }))),
       server.on("agent.turn_ended", (event, { paseo }) => {
-        const { agent, turnId, outcome, timeline } = event, kind = outcomeOf(agent.id, turnId, outcome);
+        const { agent, turnId, outcome } = event, timeline = hookTimeline<AgentTimelineItem>(event), kind = outcomeOf(agent.id, turnId, outcome);
         // 0.13: the hub read the end of the conversation (lifecycle-hub.ts); rows keep their keys from read to read.
         const read = turnRead(event);
         observeWork(paseo, agent, () => stats.record({ type: "turn_ended", agentId: agent.id, outcome: kind, timeline,
@@ -228,6 +234,12 @@ export default function contribute(host: PluginServerContext) {
   registerSendLedger(server, deferred);
   server.handle(getStats, (input, { paseo }) => { zones.note(input.timeZone); void background.tracker.attach(paseo); tokens.discover(paseo); return stats.read(input, paseo); });
   server.handle(getTelemetry, (input, { paseo }) => { void background.tracker.attach(paseo); tokens.discover(paseo); void replyCheck.refresh(paseo); return telemetry.read(input); });
+  // 已答复 / 待回复: take an Agent off 待回复 without sending it anything, or put it back.
+  server.handle(setReplyAnswered, async ({ agentId, replyAt, answered }) => {
+    const result = await telemetry.setReplyAnswered(agentId, replyAt, answered);
+    const message = result.status === "stale" ? t("serverTelemetry.replyAnsweredStale") : answered ? t("serverTelemetry.replyMarkedAnswered") : t("serverTelemetry.replyMarkedAwaiting");
+    return { ...result, message };
+  });
   server.handle(getAnalytics, (input, { paseo }) => { zones.note(input.timeZone); analytics.refreshRecent(paseo); return telemetry.analyticsRead(input); });
   return async () => {
     locales.dispose();

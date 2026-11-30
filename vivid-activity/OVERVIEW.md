@@ -1,45 +1,45 @@
-Vivid Activity redraws an agent's thinking and tool-call rows in the chat as compact, color-coded activity rows. Every kind of step has its own color and icon, from violet thinking and blue reads to green edits and orange commands. Every row also shows its state: a blue spinner while it runs (or a sparkle, orb or dot grid), an amber pulse while it waits for your approval or your answer, red when it fails (with the exit code for commands), and a short green flash when it finishes.
+Vivid Activity redraws an agent's thinking and tool-call rows as compact activity rows with a color and icon per kind of step, from violet thinking and blue reads to green edits and orange commands. Each row shows its state: a running animation (a blue spinner by default), an amber pulse while awaiting your approval or answer, red when it fails (with a command's exit code), and a short green flash when it finishes.
 
-A finished run of thinking and tool steps folds into one summary row with the number of steps, a count per kind, failures, the total time and what it changed, such as `3 files +12 −4` with a five-block diffstat; tap it to list each file and failed command, then the steps. While the agent is still working, only the running, waiting and failed steps and the two most recent ones stay visible. Under the last summary of a turn you watched, the turn's input, cached and output tokens appear. Every row shows its step's time, counting up live while it runs. In a long turn, your question stays pinned above the newest stretch of activity.
+A finished run of steps folds into one summary row (step count, count per kind, failures, total time and what changed, such as `3 files +12 −4` with a five-block diffstat); tap it to list each file and failed command, then the steps. While the agent works, only running, waiting and failed steps and the two latest stay visible. Rows show each step's time, counting up while it runs. A watched turn's last summary adds its input, cached and output tokens, and in a long turn your question stays pinned above the newest activity.
 
 Based on Colorful Agent Activity by Matt Cowger; the change summary adapts code from paseo-chat-polish by Hieu Le.
 
 ## What the rows show
 
-Expanding a row shows highlighted commands with output and exit code, file reads with line numbers, colored diffs, previews of images the agent read, and dedicated views for Paseo's tools and GitHub and Exa results. Command output hides terminal escape codes but keeps its colors. Background-task notices from Claude Code and notices from Pi extensions become short localized rows colored by outcome. Times in schedule details use your device's time zone. Plan cards, task lists, permission prompts and other plugins' cards (such as Bots proposals) are left alone and end a fold.
+Expanded rows show highlighted commands with output (escape codes hidden, colors kept) and exit code, numbered file reads, colored diffs, previews of images the agent read, and views for Paseo's tools and GitHub and Exa results. Claude Code background-task and Pi extension notices become short localized rows colored by outcome. Schedule details use your device's time zone. Plan cards, task lists, permission prompts, Paseo's messages to the agent (from other agents, heartbeats and watched pull requests) and other plugins' cards (such as Bots proposals) are left alone and end a fold.
 
 ## Settings
 
-No setup is needed. Requires Paseo 0.11.1 or later. Open the Vivid Activity settings page:
+No setup needed; requires Paseo 0.11.1 or later. The settings page (Settings → Plugins, its sidebar row or the Command Center) previews sample rows live. Settings live on the daemon, apply to every device and survive upgrades.
 
-- Language: the device language by default, English, Simplified Chinese, or your own translation in `~/.paseo/plugin-data/vivid-activity/locales/`.
-- Takeover: all rows (default), thinking rows only, or off.
-- Fold finished thinking and tool steps: on by default.
-- Row density: compact (default, 4 px gaps) or standard (10 px).
-- Pin this turn's question: on by default.
-- Palette: vivid (default), follow the theme accent, soft, or high contrast.
-- Running animation: spinner (default), sparkle, orb, or a dot grid as a snake or a twinkle, with live previews.
-- Code font: family (web, desktop), size, line spacing.
-- Expansion for each kind of row: always, newest only, or collapsed.
-
-Settings live on the daemon and apply to every connected device. Agent output, prompts and paths keep their original text.
+- Language: device language (default), English, Simplified Chinese or your own translation in `~/.paseo/plugin-data/vivid-activity/locales/`. Agent output, prompts and paths keep their original text.
+- Takeover: all rows (default), thinking rows only, or off. Folding finished steps and pinning the turn's question are on by default.
+- Look: row density, palette, running animation and code font.
+- Strength: full (default), 65%, 45% or 30%. Finished rows and fold summaries dim to it until hovered or expanded (rows also on focus), unless there is nothing to expand.
+- Command colors on a row title's shell command: when open (default) or always. Long diff lines scroll sideways unless line wrapping is on (off by default).
+- Thinking rows can follow the output live (off by default) in a 5–500 line window (default 20); Expand all still shows everything.
+- Follow new output (on by default, per area: command output, worktree and sub-agent logs, task lists, browser) keeps a running row's open details on the latest 20 lines of output; finished rows open at the top.
+- Expansion per kind of row: always, newest only, failed only or collapsed. A fold summary with failures starts expanded.
 
 ## Data and permissions
 
-- To fold and time rows, the plugin's server part reads the timeline of the agent you are viewing inside the daemon and sends the app a compact index: each row's position, end time, kind, status and category, tool call and turn ids, text lengths, a short hash of thinking text, lines added and removed with a short hash of each file's path, failed commands' exit codes, and the token figures of turns you watched. No text, path, command or tool output is part of it. For the pinned question it sends that message's text.
-- Token figures come from the agent record Paseo keeps. To read them by provider, the server part reads the daemon's `config.json`, keeping only each custom provider's `extends`, and while a Codex-based turn runs it subscribes inside the daemon to running agents' updates to add up every request.
-- To preview an image the agent read, it reads only a regular file of at most 3 MB inside that agent's working directory or the system temp directory, resolving links first. A file that is not an image is not read past its first 32 bytes.
-- For Paseo's create agent row, the server part sends three short rows from the new agent's last 8 timeline entries while the app is in front and the row on screen, asking another connected host for an agent running there; a closed or archived agent is read only when you press Show activity, since reading loads it.
-- While a running row is on screen and the app is in front, it subscribes to running agents' updates, so a row turns amber when approval is requested.
-- It makes no network requests of its own, starts no processes and reads no credentials; it writes only language templates and state in its plugin data folder. Of the environment it uses PASEO_HOME and HOME for that folder and the daemon config, and TMPDIR and HOME for image checks.
-- Installing from Git runs a preparation step that installs two packages from the public npm registry, pinned by the lockfile: Paseo's protocol package and Prism for highlighting.
+To fold and time rows, the server part reads the viewed agent's timeline inside the daemon and sends the app a compact index: each row's position, end time, kind, status and category, tool call and turn ids, text lengths, a short hash of thinking text, lines added and removed with a short hash of each file path, failed commands' exit codes, and watched turns' token figures. It holds no text, path, command or tool output; the pinned question's text is sent separately.
+
+Token figures come from Paseo's agent record, read per provider using only each custom provider's `extends` from the daemon's `config.json`; during a Codex-based turn it subscribes inside the daemon to running agents' updates to add up every request.
+
+Image previews read only regular files of at most 3 MB, links resolved, in the agent's working directory, the system temp directory or the Paseo worktree root (`$PASEO_HOME/worktrees`, otherwise `~/.paseo/worktrees`; ignored if it contains the home directory). A non-image file is not read past its first 32 bytes.
+
+Paseo's create agent row, on screen with the app in front, shows three short rows from the new agent's last 8 entries, asking another connected host for an agent running there; a closed or archived agent is read only on Show activity, since reading loads it. A running row on screen with the app in front subscribes to running agents' updates, turning amber when approval is requested.
+
+When an installed companion plugin registers a thinking-row renderer, that renderer receives the row's thinking text, agent ID and timestamp.
+
+It makes no network requests itself, starts no processes, reads no credentials and writes only language templates and state in its plugin data folder. Environment: PASEO_HOME and HOME (that folder, the daemon config, the worktree root), TMPDIR and HOME (the temp-directory check). A Git install's preparation step installs two lockfile-pinned packages from the public npm registry: Paseo's protocol package and Prism for highlighting.
 
 ## Known limits
 
-- Paseo gives each timeline row to the first plugin, in id order, that returns a result: plugins that also redraw these rows, such as Beautiful Chat or Colorful Agent Activity, take them, so use only one.
-- While tool rows are taken over, Paseo's summary mode no longer groups tool calls, file paths cannot be tapped open, and on phones tool details expand in the row; set takeover to thinking rows only or off to get these back.
-- Paseo records only when each step ended, so a row's time starts at the previous step's end.
-- Only exact line counts are shown. Writes, deletions, cut-short diffs and Codex patches (Paseo keeps only their first file) count as changes without line counts.
-- Turn tokens show only for Claude-, Codex- and ACP-based providers and turns watched while they ran, and not after a plugin reload or daemon restart.
-- Folded and expanded rows are remembered for this session only.
-- A sub-agent's own chat view is not folded or timed.
+- Paseo gives each timeline row to the first plugin, in id order, that returns a result, so plugins that also redraw these rows, such as Beautiful Chat or Colorful Agent Activity, take them: use only one.
+- While tool rows are taken over, Paseo's summary mode stops grouping tool calls, file paths cannot be tapped open, and phones expand tool details in the row; take over thinking rows only, or nothing, to restore these.
+- A row's time starts at the previous step's end, as Paseo records only when steps end.
+- Only exact line counts are shown; writes, deletions, cut-short diffs and Codex patches (Paseo keeps only their first file) count without them.
+- Turn tokens show only for Claude-, Codex- and ACP-based providers and turns watched while running, and not after a plugin reload or daemon restart.
+- Folded and expanded rows are remembered for this session only; a sub-agent's own chat view is not folded or timed.

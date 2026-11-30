@@ -12,7 +12,7 @@ import ko from "../shared/locales/ko.json";
 import kitZh from "../shared/locales/kit/zh-CN.json";
 import kitEn from "../shared/locales/kit/en.json";
 import { auditCatalogs, findMessageIds, findUntranslated } from "../server/i18n-audit";
-import { assembleCatalog, bindTranslator, catalogIds, createTranslator, currentLanguage, type Catalog } from "../shared/i18n";
+import { assembleCatalog, bindTranslator, catalogIds, createTranslator, currentLanguage, lookup, placeholdersOf, type Catalog } from "../shared/i18n";
 import { t } from "../shared/text";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { createLocaleService } from "../server/i18n-server";
@@ -25,8 +25,19 @@ const dynamicPrefixes: readonly string[] = [];
 
 test("all built-in messages have matching IDs and placeholders and English has no CJK", () => {
   assert.deepEqual(auditCatalogs({ zh, en }), []);
-  assert.deepEqual(auditCatalogs({ zh: assembleCatalog([zh, kitZh]), en: assembleCatalog([en, kitEn]), others: { ko } }), []);
-  assert.deepEqual(catalogIds(ko).sort(), catalogIds(assembleCatalog([en, kitEn])).sort());
+});
+
+test("every other built-in language has every message, with the placeholders English has", () => {
+  // The Language screen lists a built-in language as complete (coverage 1): a missing message would show in English.
+  const english = assembleCatalog([en, kitEn]), ids = catalogIds(english).sort();
+  const others = Object.entries(BUILTIN_CATALOGS).filter(([code]) => code !== "zh-CN" && code !== "en").map(([code, layers]) => [code, assembleCatalog(layers)] as const);
+  assert.deepEqual(others.map(([code]) => code).sort(), ["ko", "ru"]);
+  assert.deepEqual(auditCatalogs({ zh: assembleCatalog([zh, kitZh]), en: english, others: Object.fromEntries(others) }), []);
+  for (const [code, catalog] of others) {
+    assert.deepEqual(catalogIds(catalog).sort(), ids, `${code} lacks or adds messages`);
+    // auditCatalogs only rejects a placeholder English lacks; a dropped one loses its value.
+    assert.deepEqual(ids.filter(id => placeholdersOf(lookup(catalog, id)!).join() !== placeholdersOf(lookup(english, id)!).join()), [], `${code} placeholders differ from English`);
+  }
 });
 
 test("text the interface matches on keeps matching in every built-in language", () => {

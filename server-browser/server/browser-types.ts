@@ -11,6 +11,7 @@ export interface BrowserCDPSession { on?(event:string,listener:(value:any)=>void
 export interface BrowserPage {
   on(event:'close',listener:()=>void):unknown;
   on(event:'dialog',listener:(dialog:BrowserDialog)=>void):unknown;
+  on(event:'dialogclosed',listener:(dialog:BrowserDialog)=>void):unknown;
   on(event:'framenavigated',listener:(frame:BrowserFrame)=>void):unknown;
   on(event:'framedetached',listener:(frame:BrowserFrame)=>void):unknown;
   on(event:'response',listener:(response:BrowserResponse)=>void):unknown;
@@ -42,5 +43,6 @@ export interface BrowserContext {
   setDefaultTimeout(timeout:number):void;
   setDefaultNavigationTimeout(timeout:number):void;
   on(event:'page',listener:(page:BrowserPage)=>void):unknown;
+  on(event:'dialog',listener:(dialog:BrowserDialog)=>void):unknown;
 }
 export interface BrowserConnection { contexts():BrowserContext[]; close():Promise<void>; version?():string }

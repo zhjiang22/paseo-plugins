@@ -25,6 +25,7 @@ import { browserProxy, browserSandboxMode, chromiumArguments, chromiumEnvironmen
 import { BUDGETS, withTimeout, type Budgets } from './budgets';
 import { normalizeNavigationUrl, restorableUrl, withoutCredentials } from './navigation';
 import { ensurePrivateDirectory, readPrivateJson } from './private-files';
+import { watchDialogs, type DialogWatch, type WatchedDialog } from './dialog-watch';
 
 export { normalizeNavigationUrl } from './navigation';
 type PlaywrightRuntime={chromium:{connectOverCDP(endpoint:string,options?:{timeout?:number}):Promise<Browser>;executablePath():string}};
@@ -60,7 +61,9 @@ type LiveSession={
  starting?:Promise<void>;loading?:Promise<void>;tail:Promise<void>;persistTail:Promise<void>;loaded:boolean;desiredRunning:boolean;settings:BrowserSettings;savedTabs:SavedTab[];
  frameTask?:Promise<BrowserFrameResult['frame']>;resizing?:Promise<void>;lastFrame?:NonNullable<BrowserFrameResult['frame']>;frameKey?:string;frameTabId?:string;
  leases:Map<string,Lease>;controlPending:boolean;manualOps:number;stopping:boolean;generation:number;epoch:number;health:BrowserHealth|null;uptimeStart:number|null;
- token:Buffer|null;sandbox:SandboxState|null;viewRevision:string;devicePreset:BrowserDevicePreset|'custom';deviceWidth:number;deviceHeight:number;pageCdp:Map<string,BrowserCDPSession>;viewers:Map<string,number>;dialog:BrowserDialog|null;dialogHandle?:PageDialog;pendingDialogs:Map<string,{snapshot:BrowserDialog;handle:PageDialog}>;dialogWaiters:Set<()=>void>;agentAvailability?:BrowserSession['agentAvailability'];
+ token:Buffer|null;sandbox:SandboxState|null;viewRevision:string;devicePreset:BrowserDevicePreset|'custom';deviceWidth:number;deviceHeight:number;pageCdp:Map<string,BrowserCDPSession>;viewers:Map<string,number>;dialog:BrowserDialog|null;dialogHandle?:PageDialog;pendingDialogs:Map<string,{snapshot:BrowserDialog;handle:PageDialog;watched?:boolean}>;dialogWaiters:Set<()=>void>;agentAvailability?:BrowserSession['agentAvailability'];
+ /** dialogWatch: see dialog-watch.ts. watchedDialogs: the dialog it last saw open in each target; watched pending dialogs came from it. */
+ dialogWatch?:DialogWatch;watchedDialogs:Map<string,WatchedDialog>;
  /**
   * inputEpoch: bumped by everything that ends a viewer's live input stream (Agent turns, dialogs, tab changes, a new document
   * in any frame, another viewer's input). inputStream: who sent live input last, and its last batch. inputSeqs: the last
@@ -77,6 +80,8 @@ export type BrowserDiagnostics={session:BrowserSession;checks:{name:string;statu
 const DEFAULT_SETTINGS:BrowserSettings={autoRecover:true,maxTabs:20,maxArtifactMB:256,artifactMaxAgeHours:48};
 const FRAME_QUALITY:Record<BrowserFrameQuality,{quality:number;cache:number}>={smooth:{quality:35,cache:180},balanced:{quality:55,cache:450},sharp:{quality:80,cache:900}};
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+/** How long a dialog seen by the dialog watch waits for Playwright's own report, and at most for pages still being tracked, before the watch's is shown (watchedDialogOpened). */
+const WATCHED_DIALOG_MS=1000,WATCHED_DIALOG_TRACKING_MS=5000;
 const safeId=(id:string)=>{if(!/^[A-Za-z0-9_-]{1,120}$/.test(id))throw new Error(t('serverError.invalidWorkspace'));return id;};
 /** A message without page addresses: any `scheme://…` (query, fragment and redirect target included) becomes [网页地址]. */
 export const withoutAddresses=(error:unknown)=>(error instanceof Error?error.message:String(error??'')).replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi,()=>t('serverError.redactedAddress'))||t('serverError.operationFailed');
@@ -141,7 +146,7 @@ export class BrowserManager{
  private artifactDir(workspaceId:string):string{return path.join(this.dataRoot,safeId(workspaceId),'artifacts');}
  private session(workspaceId:string,allowRetired=false):LiveSession{
   safeId(workspaceId);if(this.retired.has(workspaceId)&&!allowRetired)throw new Error(t('serverError.workspaceArchived'));let session=this.sessions.get(workspaceId);
-  if(!session){session={workspaceId,status:'idle',mode:'manual',width:1120,height:720,agentId:null,error:null,pages:new Map(),pageState:new Map(),pendingPages:new Map(),trackTail:Promise.resolve(),activeId:null,tail:Promise.resolve(),persistTail:Promise.resolve(),loaded:false,desiredRunning:false,settings:{...DEFAULT_SETTINGS},savedTabs:[],leases:new Map(),controlPending:false,manualOps:0,stopping:false,generation:0,epoch:0,health:null,uptimeStart:null,token:null,sandbox:null,viewRevision:randomUUID(),devicePreset:'custom',deviceWidth:1120,deviceHeight:720,pageCdp:new Map(),viewers:new Map(),dialog:null,pendingDialogs:new Map(),dialogWaiters:new Set(),inputEpoch:0,inputStream:null,inputSeqs:new Map(),inputSeqFloor:0,browserVersion:'',label:null,activity:new BrowserActivityLog(),recoveryCount:0,lastRecoveredAt:null,lastFailure:null,recoveryAttempts:[],artifactBytes:0,artifactCount:0,cleanedArtifacts:0};this.sessions.set(workspaceId,session);}return session;
+  if(!session){session={workspaceId,status:'idle',mode:'manual',width:1120,height:720,agentId:null,error:null,pages:new Map(),pageState:new Map(),pendingPages:new Map(),trackTail:Promise.resolve(),activeId:null,tail:Promise.resolve(),persistTail:Promise.resolve(),loaded:false,desiredRunning:false,settings:{...DEFAULT_SETTINGS},savedTabs:[],leases:new Map(),controlPending:false,manualOps:0,stopping:false,generation:0,epoch:0,health:null,uptimeStart:null,token:null,sandbox:null,viewRevision:randomUUID(),devicePreset:'custom',deviceWidth:1120,deviceHeight:720,pageCdp:new Map(),viewers:new Map(),dialog:null,pendingDialogs:new Map(),dialogWaiters:new Set(),watchedDialogs:new Map(),inputEpoch:0,inputStream:null,inputSeqs:new Map(),inputSeqFloor:0,browserVersion:'',label:null,activity:new BrowserActivityLog(),recoveryCount:0,lastRecoveredAt:null,lastFailure:null,recoveryAttempts:[],artifactBytes:0,artifactCount:0,cleanedArtifacts:0};this.sessions.set(workspaceId,session);}return session;
  }
  private activityPage(session:LiveSession,tabId:string|null):ActivityPage{
   const page=tabId?session.pages.get(tabId):undefined,info=tabId?session.pageState.get(tabId):undefined;
@@ -382,6 +387,13 @@ export class BrowserManager{
   const generation=session.generation,context=session.context;let trackedId:string|undefined;const earlyDialogs:PageDialog[]=[];let dialogOpened:()=>void=()=>{};const pendingDialog=new Promise<void>(resolve=>{dialogOpened=resolve;});
   // Register synchronously: a popup can open a dialog before its CDP target id has finished resolving.
   page.on('dialog',dialog=>{if(generation!==session.generation||session.stopping)return;if(trackedId)this.recordDialog(session,trackedId,dialog);else earlyDialogs.push(dialog);dialogOpened();});
+  // Another client can answer it before then, or before this page's own CDP session would hear it close; Playwright reports the
+  // close either way, and a dialog that is gone must not wait in the panel.
+  page.on('dialogclosed',dialog=>{
+   if(generation!==session.generation)return;const early=earlyDialogs.indexOf(dialog);if(early>=0)earlyDialogs.splice(early,1);
+   const count=session.pendingDialogs.size;for(const [id,pending] of session.pendingDialogs)if(pending.handle===dialog)session.pendingDialogs.delete(id);
+   if(session.pendingDialogs.size!==count){this.advanceDialog(session);this.endInputStream(session);}
+  });
   const operation=session.trackTail.then(async()=>{
    if(!context||context!==session.context||generation!==session.generation||page.isClosed()||session.stopping)throw new Error(t('serverError.pageExpired'));
    if(session.pages.size>=session.settings.maxTabs){await page.close().catch(()=>{});session.error=t('serverError.maxTabsPopup',{count:session.settings.maxTabs});throw new Error(session.error);}
@@ -485,7 +497,7 @@ export class BrowserManager{
   let launchError:string|null=null,startupLog='',listening=false;
   child.stderr?.on('data',chunk=>{if(!listening)startupLog=(startupLog+chunk.toString()).slice(-3000);});
   child.on('error',error=>{launchError=safeFailure(error);});
-  child.on('exit',()=>{if(!listening||session.child!==child||generation!==session.generation)return;const unexpectedly=!session.stopping&&!this.disposed;session.activity.failRunning();session.child=undefined;session.browser=undefined;session.context=undefined;session.pages.clear();session.pageState.clear();session.pageCdp.clear();session.pendingDialogs.clear();session.dialog=null;session.dialogHandle=undefined;session.pendingPages.clear();session.trackTail=Promise.resolve();session.activeId=null;session.lastFrame=undefined;session.leases.clear();session.health=null;session.uptimeStart=null;if(unexpectedly){session.status='error';session.lastFailure=launchError??t('runtime.processExited');session.error=session.lastFailure;void this.persist(session).catch(()=>{});if(!session.starting)this.scheduleRecovery(session);}});
+  child.on('exit',()=>{if(!listening||session.child!==child||generation!==session.generation)return;const unexpectedly=!session.stopping&&!this.disposed;session.activity.failRunning();session.child=undefined;session.browser=undefined;session.context=undefined;session.pages.clear();session.pageState.clear();session.pageCdp.clear();session.pendingDialogs.clear();session.dialog=null;session.dialogHandle=undefined;session.dialogWatch?.close();session.dialogWatch=undefined;session.watchedDialogs.clear();session.pendingPages.clear();session.trackTail=Promise.resolve();session.activeId=null;session.lastFrame=undefined;session.leases.clear();session.health=null;session.uptimeStart=null;if(unexpectedly){session.status='error';session.lastFailure=launchError??t('runtime.processExited');session.error=session.lastFailure;void this.persist(session).catch(()=>{});if(!session.starting)this.scheduleRecovery(session);}});
   const deadline=Date.now()+20000;
   while(Date.now()<deadline){
    if(launchError)throw new Error(launchError);if(stopped())throw new Error(t('runtime.startStopped'));
@@ -529,6 +541,13 @@ export class BrowserManager{
    // Connect over the WebSocket from DevToolsActivePort: given the http:// endpoint, Playwright fetches /json/version through
    // http_proxy unless no_proxy lists 127.0.0.1, and with NODE_USE_ENV_PROXY=1 Node rejects that request outright.
    const browser=await this.playwright().chromium.connectOverCDP(`ws://127.0.0.1:${launched.port}${launched.browserPath}`,{timeout:15000});if(stopped()){await withTimeout(browser.close().catch(()=>{}),3000,()=>undefined);return;}session.browser=browser;session.browserVersion=typeof browser.version==='function'?browser.version():'';const context=browser.contexts()[0];if(!context)throw new Error(t('runtime.persistentSessionMissing'));session.context=context;context.setDefaultTimeout(15000);context.setDefaultNavigationTimeout(30000);
+   // Another CDP client (Playwright MCP in agent mode) can let a popup run before this connection has attached to it. Playwright
+   // may then handle the popup's immediate dialog before there is a listener for the page (trackPage's) and dismiss it for lack
+   // of one; this listener keeps it open. trackPage records it, or the dialog watch does while Playwright has not reported the
+   // page; the watch also shows a dialog Playwright misses altogether.
+   context.on('dialog',()=>{});
+   const watch=await watchDialogs(`ws://127.0.0.1:${launched.port}${launched.browserPath}`,{opened:dialog=>this.watchedDialogOpened(session,generation,dialog),closed:targetId=>{if(generation===session.generation)this.watchedDialogClosed(session,targetId);}});
+   if(stopped()){watch?.close();return;}session.dialogWatch?.close();session.dialogWatch=watch??undefined;
    context.on('page',page=>{if(generation===session.generation)void this.trackPage(session,page).catch(()=>{});});await this.syncPages(session);
    let activeId:string|null=null;
    for(let index=0;index<savedTabs.length;index++){
@@ -874,7 +893,32 @@ export class BrowserManager{
   if(fallback)return {name,status:'warning',detail:t('diagnostics.sandboxFallback',{reason:fallback})};
   return {name,status:'ok',detail:mode==='on'?t('diagnostics.sandboxForced'):t('diagnostics.sandboxAuto')};
  }
- private recordDialog(session:LiveSession,tabId:string,handle:PageDialog):void{const snapshot:BrowserDialog={id:randomUUID(),tabId,type:handle.type(),message:handle.message().slice(0,10000),defaultValue:handle.defaultValue().slice(0,10000),openedAt:Date.now()};session.pendingDialogs.set(snapshot.id,{snapshot,handle});this.advanceDialog(session);this.endInputStream(session);for(const notify of session.dialogWaiters)notify();}
+ private recordDialog(session:LiveSession,tabId:string,handle:PageDialog,watched=false):void{
+  // Playwright's own report of a tab's dialog replaces one shown from the dialog watch: a tab has one dialog open at a time.
+  if(!watched)for(const [id,pending] of session.pendingDialogs)if(pending.watched&&pending.snapshot.tabId===tabId)session.pendingDialogs.delete(id);
+  const snapshot:BrowserDialog={id:randomUUID(),tabId,type:handle.type(),message:handle.message().slice(0,10000),defaultValue:handle.defaultValue().slice(0,10000),openedAt:Date.now()};session.pendingDialogs.set(snapshot.id,{snapshot,handle,watched});this.advanceDialog(session);this.endInputStream(session);for(const notify of session.dialogWaiters)notify();
+ }
+ /**
+  * A dialog the dialog watch saw open. Playwright reports the dialogs of every page it has reported itself (trackPage keeps one
+  * that opens while the page is being tracked), and reports a page whose dialog it missed only once that dialog is gone
+  * (dialog-watch.ts). So when, after WATCHED_DIALOG_MS and once the pages Playwright has reported are tracked, the dialog is
+  * still open, its page is not one of the tabs and no dialog of it is waiting, it is shown from the watch, which answers it.
+  */
+ private watchedDialogOpened(session:LiveSession,generation:number,dialog:WatchedDialog):void{
+  if(generation!==session.generation||session.stopping)return;session.watchedDialogs.set(dialog.targetId,dialog);
+  const timer=setTimeout(()=>void (async()=>{
+   if(session.pendingPages.size)await withTimeout(session.trackTail,WATCHED_DIALOG_TRACKING_MS,()=>undefined);
+   if(generation!==session.generation||session.stopping||session.watchedDialogs.get(dialog.targetId)!==dialog||session.pages.has(dialog.targetId))return;
+   if([...session.pendingDialogs.values()].some(pending=>pending.snapshot.tabId===dialog.targetId))return;
+   this.recordDialog(session,dialog.targetId,{type:()=>dialog.type,message:()=>dialog.message,defaultValue:()=>dialog.defaultValue,accept:promptText=>dialog.respond(true,promptText),dismiss:()=>dialog.respond(false)},true);
+  })(),WATCHED_DIALOG_MS);timer.unref?.();
+ }
+ /** Answered (here or by another client) or its page is gone: a dialog shown from the watch for that target goes. */
+ private watchedDialogClosed(session:LiveSession,targetId:string):void{
+  session.watchedDialogs.delete(targetId);const count=session.pendingDialogs.size;
+  for(const [id,pending] of session.pendingDialogs)if(pending.watched&&pending.snapshot.tabId===targetId)session.pendingDialogs.delete(id);
+  if(session.pendingDialogs.size!==count){this.advanceDialog(session);this.endInputStream(session);}
+ }
  private advanceDialog(session:LiveSession):void{const pending=session.pendingDialogs.values().next().value;session.dialog=pending?.snapshot??null;session.dialogHandle=pending?.handle;}
  private clearPageDialogs(session:LiveSession,tabId:string):void{for(const [id,pending]of session.pendingDialogs)if(pending.snapshot.tabId===tabId)session.pendingDialogs.delete(id);this.advanceDialog(session);this.endInputStream(session);}
  private async handleDialog(session:LiveSession,dialogId:string,accept:boolean,promptText?:string,source:BrowserActivity['source']='manual'):Promise<BrowserSession>{
@@ -892,7 +936,7 @@ export class BrowserManager{
   // Disconnecting must not wait on a page that stopped answering; the process is ended below either way.
   if(session.browser)await withTimeout(session.browser.close().catch(()=>{}),3000,()=>undefined);
   if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await Promise.race([new Promise<void>(resolve=>child.once('exit',()=>resolve())),sleep(3000)]);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}
-  session.browser=undefined;session.context=undefined;session.child=undefined;session.pages.clear();session.pageState.clear();session.pageCdp.clear();session.pendingDialogs.clear();session.dialog=null;session.dialogHandle=undefined;session.pendingPages.clear();session.trackTail=Promise.resolve();session.activeId=null;session.lastFrame=undefined;session.status='idle';session.error=null;session.health=null;session.uptimeStart=null;await unlink(this.metadataPath(session.workspaceId)).catch(()=>{});if(persistenceError)throw persistenceError;
+  session.browser=undefined;session.context=undefined;session.child=undefined;session.pages.clear();session.pageState.clear();session.pageCdp.clear();session.pendingDialogs.clear();session.dialog=null;session.dialogHandle=undefined;session.dialogWatch?.close();session.dialogWatch=undefined;session.watchedDialogs.clear();session.pendingPages.clear();session.trackTail=Promise.resolve();session.activeId=null;session.lastFrame=undefined;session.status='idle';session.error=null;session.health=null;session.uptimeStart=null;await unlink(this.metadataPath(session.workspaceId)).catch(()=>{});if(persistenceError)throw persistenceError;
  }
  /** Retire independently of manual/Agent mode: an archived workspace can no longer own a running browser. */
  async retireWorkspace(workspaceId:string):Promise<void>{

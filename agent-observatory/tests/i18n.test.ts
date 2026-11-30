@@ -43,6 +43,26 @@ test("text the interface matches on keeps matching in every built-in language", 
   }
 });
 
+test("bridge errors reworded for a resume or a read state swap whole words in every built-in language", () => {
+  // server/resume.ts and server/read-state.ts replace the subtask wording of a bridge error (serverProviderSubagents) with their own.
+  const pairs = [["serverResume.m017", "serverResume.m018"], ["serverResume.m021", "serverResume.m022"], ["serverResume.m026", "serverResume.m027"], ["serverResume.m030", "serverResume.m031"],
+    ["serverResume.m036", "serverResume.m037"], ["serverResume.m044", "serverResume.m045"], ["serverReadState.m031", "serverReadState.m032"]] as const;
+  // Scripts that separate words; a match glued to a letter of its own script is part of a longer word ("подзадача" in "подзадачами").
+  const script = (char: string | undefined) => char ? ["Latin", "Cyrillic", "Hangul"].find(name => new RegExp(`\\p{Script=${name}}`, "u").test(char)) : undefined;
+  for (const [code, layers] of Object.entries(BUILTIN_CATALOGS)) {
+    const say = createTranslator(code, layers).t;
+    const errors = ["m001", "m002", "m003", "m004", "m005", "m006"].map(name => say(`serverProviderSubagents.${name}`));
+    for (const [from, to] of pairs) {
+      const words = say(from);
+      assert.ok(words.trim() && say(to).trim(), `${code}: ${from} and ${to} must not be empty`);
+      for (const error of errors) for (let at = error.indexOf(words); at >= 0; at = error.indexOf(words, at + words.length)) {
+        const before = script(error[at - 1]), after = script(error[at + words.length]);
+        assert.ok(!(before && before === script(words[0])) && !(after && after === script(words.at(-1))), `${code}: ${from} "${words}" is part of a longer word in "${error}"`);
+      }
+    }
+  }
+});
+
 test("all remaining CJK source literals document their data role", () => {
   assert.deepEqual(findUntranslated(root), []);
 });

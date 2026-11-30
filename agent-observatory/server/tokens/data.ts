@@ -21,7 +21,8 @@ export interface TokenData {
   projectHours: Map<string, ProjectHour>; sessions: Map<string, SessionMeta>; recordHours: Map<number, RecordHour>;
   recent: Map<string, LedgerCall>; mutable: Map<string, LedgerCall>; earliestAt: number | null; latestAt: number | null;
   /**
-   * Codex subagent threads (`session_meta.source.subagent`): child thread id → parent thread id. Calls keep their own
+   * Codex subagent threads (`session_meta.source.subagent`) and dsh subagent sessions (header `origin: "subagent"`): child id →
+   * parent id. Calls keep their own
    * thread's session id (their dedupe keys and stored buckets never change); reads attribute a child to its root
    * session, which also covers threads counted before the parent was known.
    */
@@ -41,9 +42,12 @@ export function noteThread(data: TokenData, child: string, parent: string): bool
   while (data.threads.size > MAX_THREADS) data.threads.delete(data.threads.keys().next().value!);
   return true;
 }
-/** The session a call belongs to for attribution: a Codex subagent thread's top-level parent (a few hops, cycle-safe). */
+/**
+ * The session a call belongs to for attribution: a Codex subagent thread's, or a dsh subagent session's, top-level parent (a few
+ * hops, cycle-safe).
+ */
 export function rootSession(data: Pick<TokenData, "threads">, source: TokenSource, sessionId: string): string {
-  if (source !== "codex" || !data.threads.size) return sessionId;
+  if ((source !== "codex" && source !== "dsh") || !data.threads.size) return sessionId;
   let id = sessionId;
   for (let hop = 0; hop < 8; hop++) {
     const parent = data.threads.get(id);

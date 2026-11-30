@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { open, realpath, stat } from "node:fs/promises";
+import { open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { MAX_TOKEN_ROOTS, type TokenSource } from "../../shared/tokens";
@@ -9,7 +9,7 @@ import type { LogRoot } from "./types";
  * Where provider session logs live. The defaults cover Claude Code, Codex, Grok CLI, Pi and oh-my-pi as installed; custom Paseo
  * providers built on them (`extends: "claude" | "codex" | "pi" | "omp"`, or `extends: "acp"` running the `grok` CLI) can move
  * their logs with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `GROK_HOME` / `PI_CODING_AGENT_SESSION_DIR` /
- * `PI_CODING_AGENT_DIR` / `PI_CONFIG_DIR`, set in the provider's `env`, on its command line or in its launcher script. All are read here
+ * `PI_CODING_AGENT_DIR` / `PI_CONFIG_DIR` (dsh: `DSH_HOME`), set in the provider's `env`, on its command line or in its launcher script. All are read here
  * without running anything, in the order the provider's process gets them (codex-obs-roots-F1): the daemon's own
  * environment, the provider's `env` over it (the spawn's starting environment), then `env NAME=…` or an inline script on
  * the command line, then the launcher's assignments, each replacing what came before. Values count only as literal paths;
@@ -45,10 +45,11 @@ const CONFIG_ENV: Record<TokenSource, ReadonlyArray<{ name: string; folders: rea
   cline: [],
   roo: [],
   kilo: [],
-  // Hermes / MiMoCode / dsh keep their databases at fixed paths with no moving variable.
+  // Hermes / MiMoCode keep their databases at fixed paths with no moving variable, as does dsh's cost ledger.
   hermes: [],
   mimo: [],
-  dsh: [],
+  // dsh's session logs (./dsh-log) are under its home, which `DSH_HOME` moves; every dsh profile shares them (`dshProfileRoots`).
+  dsh: [{ name: "DSH_HOME", folders: ["sessions"], standard: home => join(home, ".dsh") }],
 };
 /** Directories one variable may name when the text cannot tell which assignment wins (the latest ones are kept). */
 const MAX_CANDIDATES = 3;
@@ -98,6 +99,16 @@ function clineFamilyRoots(home: string): LogRoot[] {
   return roots;
 }
 const ompAgentDir = (home: string, env: RootContext["env"]): string => env.PI_CODING_AGENT_DIR || join(home, env.PI_CONFIG_DIR || ".omp", "agent");
+/** `~`, `~/…` and `~\…` at the start expand to the home directory, as dsh expands its paths (`expandHomePath`). */
+const expandTilde = (path: string, home: string): string => path === "~" ? home : /^~[\\/]/.test(path) ? join(home, path.slice(2)) : path;
+/**
+ * dsh's home as dsh resolves it (`@deepseek-ai/dsh-home-paths`): `$DSH_HOME` unless it is blank, else `~/.dsh`. A value that
+ * is not an absolute path after `~` expands depends on the directory dsh starts in; the standard home is used then.
+ */
+export function dshHome(home: string, env: RootContext["env"]): string {
+  const value = env.DSH_HOME?.trim() ? expandTilde(env.DSH_HOME, home) : "";
+  return value && isAbsolute(value) ? resolve(value) : join(home, ".dsh");
+}
 
 /** The roots checked on every host: the daemon's own environment, then the standard locations. */
 export function defaultRoots(context: Pick<RootContext, "home" | "env"> = { home: homedir(), env: process.env }): LogRoot[] {
@@ -137,6 +148,9 @@ export function defaultRoots(context: Pick<RootContext, "home" | "env"> = { home
     { source: "hermes", path: join(home, ".hermes") },
     { source: "mimo", path: join(home, ".local", "share", "mimocode") },
     { source: "dsh", path: join(home, ".dsh", "storages", "cost-meter") },
+    // dsh's session logs, which every published dsh writes (#25): in `$DSH_HOME`, then the standard home.
+    { source: "dsh", path: join(dshHome(home, env), "sessions") },
+    { source: "dsh", path: join(home, ".dsh", "sessions") },
     { source: "kimi", path: join(env.KIMI_CODE_HOME || join(home, ".kimi-code"), "sessions") },
     { source: "kimi", path: join(home, ".kimi-code", "sessions") },
     { source: "zcode", path: join(env.ZCODE_HOME || join(home, ".zcode"), "cli", "db") },
@@ -241,7 +255,9 @@ function commandPrograms(command: unknown): string[] {
   return words.filter((word): word is string => !!word);
 }
 /** An ACP provider's CLI by its command's name: `grok`, `grok-cli`, a renamed `grok-…` binary or script. */
-const ACP_COMMANDS: ReadonlyArray<[RegExp, TokenSource]> = [[/^kimi(?:$|[-_.])/i, "kimi"], [/^zcode(?:$|[-_.])/i, "zcode"], [/^grok(?:$|[-_.])/i, "grok"], [/^pi(?:$|[-_.])/, "pi"], [/^omp(?:$|[-_.])/, "omp"]];
+const ACP_COMMANDS: ReadonlyArray<[RegExp, TokenSource]> = [[/^kimi(?:$|[-_.])/i, "kimi"], [/^zcode(?:$|[-_.])/i, "zcode"], [/^grok(?:$|[-_.])/i, "grok"], [/^pi(?:$|[-_.])/, "pi"], [/^omp(?:$|[-_.])/, "omp"],
+  // `dsh --profile acp` (and a Windows `dsh.cmd`).
+  [/^dsh(?:$|[-_.])/i, "dsh"]];
 /**
  * The log format a provider writes: its own id or the built-in it extends (`claude`, `codex`, `pi`, `omp`); for an ACP
  * provider (`extends: "acp"`) the CLI its command runs (2.14), past `env`, assignments and interpreters (`commandPrograms`).
@@ -541,6 +557,77 @@ export async function providerRoots(providers: Readonly<Record<string, unknown>>
       const sessions = await piSettingsSessionDir(directory, { ...context, readText: read });
       if (sessions) add(sessions, "settings");
       else if (value.via !== "daemon") add(join(directory, agent.folders[0]!), value.via);
+    }
+  }
+  return found;
+}
+
+/** Profiles read per dsh home (the newest dsh hosts a handful). */
+const MAX_DSH_PROFILES = 32;
+const DSH_PATCH_FILE = "cordis.patch.yml";
+/**
+ * A literal path in a dsh patch file's `root:` value: a plain or quoted YAML scalar (`~` expands), or `!!js dshHomePath('a', …)`
+ * with string arguments, which names a folder in the dsh home. Anything else is computed when dsh starts and is not followed.
+ */
+function dshRootValue(raw: string, dshHomeDir: string, home: string): string | null {
+  let value = raw.trim();
+  const tagged = /^!!js\s+(.*)$/.exec(value);
+  if (tagged) value = tagged[1]!.trim();
+  const quote = value[0];
+  if (quote === "'" || quote === "\"") {
+    const end = value.indexOf(quote, 1);
+    if (end < 0 || value.slice(end + 1).trim() && !value.slice(end + 1).trim().startsWith("#")) return null;
+    value = value.slice(1, end);
+    if (quote === "\"") value = value.replace(/\\([\\"])/g, "$1");
+  } else value = value.replace(/\s+#.*$/, "");
+  if (tagged) {
+    const call = /^dshHomePath\(((?:\s*(?:'[^'\\]*'|"[^"\\]*")\s*,?)*)\)$/.exec(value);
+    if (!call) return null;
+    const parts = [...call[1]!.matchAll(/'([^']*)'|"([^"]*)"/g)].map(match => match[1] ?? match[2]!);
+    return resolve(join(dshHomeDir, ...parts));
+  }
+  const path = expandTilde(value, home);
+  return path && !/[$`\n]/.test(path) && isAbsolute(path) ? resolve(path) : null;
+}
+/**
+ * The `root` a dsh patch file gives the `session-persistence-jsonl` row (where that dsh keeps its session logs), read as text:
+ * the row starts at `id: session-persistence-jsonl` and ends at the first line indented less than its keys; a `root:` nested
+ * deeper (under its `config:`) is the folder.
+ */
+export function dshPatchSessionRoots(text: string, dshHomeDir: string, home: string): string[] {
+  const roots: string[] = [], lines = text.split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
+    if (!/^\s*(?:-\s+)?id:\s*(["']?)session-persistence-jsonl\1\s*(?:#.*)?$/.test(line)) continue;
+    const keys = line.indexOf("id:");
+    for (const next of lines.slice(index + 1)) {
+      const indent = next.search(/\S/);
+      if (indent < 0 || next.trimStart().startsWith("#")) continue;
+      if (indent < keys) break;
+      const root = indent > keys ? /^\s*root:(?:\s+(.*))?$/.exec(next) : null;
+      const path = root?.[1] ? dshRootValue(root[1], dshHomeDir, home) : null;
+      if (path && !roots.includes(path)) roots.push(path);
+    }
+  }
+  return roots;
+}
+/**
+ * Session folders moved by dsh profiles. Every profile (`$DSH_HOME/profiles/<name>`, the npm CLI's `dsh --profile <name>` and
+ * Desktop's own) writes its sessions to the home's `sessions` folder, which the default roots cover, unless a patch layer gives
+ * the `session-persistence-jsonl` row another `root`: the profile's `cordis.patch.yml`, or the home's own one, which applies to
+ * every profile. Each of those files (at most MAX_DSH_PROFILES profiles per home, in `$DSH_HOME` and `~/.dsh`) is read as text
+ * (64 KB at most, never run), and only a literal root is followed (`dshPatchSessionRoots`).
+ */
+export async function dshProfileRoots(context: RootContext): Promise<LogRoot[]> {
+  const read = context.readText ?? readLauncherText, found: LogRoot[] = [];
+  for (const home of new Set([dshHome(context.home, context.env), join(context.home, ".dsh")])) {
+    let profiles: string[] = [];
+    try {
+      profiles = (await readdir(join(home, "profiles"), { withFileTypes: true }))
+        .filter(entry => entry.isDirectory() && !entry.name.startsWith(".")).map(entry => entry.name).sort().slice(0, MAX_DSH_PROFILES);
+    } catch { /* no profiles */ }
+    for (const path of [join(home, DSH_PATCH_FILE), ...profiles.map(name => join(home, "profiles", name, DSH_PATCH_FILE))]) {
+      const text = await read(path);
+      for (const root of text ? dshPatchSessionRoots(text, home, context.home) : []) if (!found.some(other => resolve(other.path) === root)) found.push({ source: "dsh", path: root });
     }
   }
   return found;

@@ -271,6 +271,8 @@
 
 来源：PR #5 作者 Chengxin-Xu 对 #4 中 dsh 账本实现的评审意见（已获实证校验）。当前 dsh 源读 `cost-meter/ledger.json`（日级聚合，已结束日 × 会话 × 路由模型）；若需要**逐次调用粒度与实时速率**，应改读/增读 v4 会话日志，规格如下。
 
+> 状态（2026-11-29，#25）：已实现，见 `agent-observatory/docs/dsh-session-tokens.md`。已发布的 dsh（npm `@deepseek-ai/dsh` 0.1.7–0.2.3、桌面版）都不写 `cost-meter/ledger.json`，会话日志是唯一的本地用量记录。9.3 的 `plugin:` 封装解包未做。9.4 的互斥按会话实现，没有按日期划界：同一会话只从先计到它的一方计入，账本先读。
+
 ### 9.1 数据源
 
 `$DSH_HOME/sessions`（默认 `~/.dsh/sessions`）下的 `session.v4.jsonl.zstd` / `session.v4.jsonl`。v4 记录含 session id、cwd、模型、时间与 usage：可在新记录落盘后更新当天统计，有有效起止时间时可计算调用速率。日级账本保留为**历史 fallback**（见 9.4 互斥规则）。

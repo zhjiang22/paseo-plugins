@@ -24,8 +24,20 @@ export interface ParserState {
   threadId?: string; parentThread?: string | null;
   /** dsh: the local+UTC day stamp this ledger state last parsed (`dshDayStamp`); a calendar change forces the rollover re-read. */
   day?: string;
+  /** dsh session log (./dsh-log): its header and the usage fold's open slot; absent until the header is read. */
+  dshLog?: DshLogState;
   /** ZCode SQLite part cursor and database/WAL identity; no message content. */
   zcode?: { row: number; signature: string; anchor?: string };
+}
+/**
+ * What a dsh session log's reader keeps between reads. `ok`: the header is a format-4 header (any other leaves the file
+ * uncounted). `createdAt`, `seeded` and `cut`: a forked session (`isSeeded`) starts with a copy of its source's history up to a
+ * tagged `session/end-seed` marker, all of it older than the fork itself. `slot`: the turn, step and retry the last usage
+ * sample belonged to; a later sample of the same attempt replaces it (see ./dsh-log).
+ */
+export interface DshLogState {
+  ok: boolean; createdAt: number; seeded: boolean; cut: boolean; subagent: boolean;
+  slot: { turn: number; step: number; retry: number } | null;
 }
 export interface LogRoot {
   source: TokenSource; path: string;

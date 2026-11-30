@@ -1,4 +1,4 @@
-Agent Observatory는 Host의 모든 Paseo Agent와 Subagent를 한눈에 살펴볼 수 있는 대시보드입니다. 각 세션은 최신 결과, 타임라인, 하위 작업, 진단, 실행 리캡 순으로 열립니다. 사이드바에 확인 필요한 항목 수와 한 줄 이유를 표시하며, 인라인 승인 및 빠른 답장, 읽지 않음 대기열, 사용량 통계, 로컬 Token 집계(Claude Code, Codex, Grok CLI, Pi, Kimi Code, ZCode 등), 모든 예약 실행 내역, 선택적 AI 분석과 턴 요약을 제공합니다. 또한 알림음, 확인 필요 항목용 Workspace 라벨, Prompt Cache 카운트다운, 예약 전송 알림 기능도 선택적으로 켤 수 있습니다.
+Agent Observatory는 Host의 모든 Paseo Agent와 Subagent를 한눈에 살펴볼 수 있는 대시보드입니다. 각 세션은 최신 결과, 타임라인, 하위 작업, 진단, 실행 리캡 순으로 열립니다. 사이드바에 확인 필요한 항목 수와 한 줄 이유를 표시하며, 인라인 승인 및 빠른 답장, 읽지 않음 대기열, 사용량 통계, 로컬 Token 집계(Claude Code, Codex, Grok CLI, Pi, Kimi Code, ZCode, DeepSeek Harness 등), 모든 예약 실행 내역, 선택적 AI 분석과 턴 요약을 제공합니다. 또한 알림음, 확인 필요 항목용 Workspace 라벨, Prompt Cache 카운트다운, 예약 전송 알림 기능도 선택적으로 켤 수 있습니다.
 
 제공 화면: Agent Observatory, 보관된 세션, 예약 실행 페이지와 Workspace/Agent 패널, Command Center 항목, `/observe` 슬래시 명령. 클라이언트는 연결 시 작은 스텁만 먼저 불러오고, 나머지 UI는 처음 열 때 로드합니다.
 
@@ -13,8 +13,8 @@ Paseo 0.11.1 이상이 필요합니다. AI 분석과 턴 요약 기능을 사용
 ## 읽는 데이터
 
 - Daemon에서 읽는 정보: Agent 이벤트, 알림 상태, Agent 목록(보관됨 포함, 백그라운드 Workspace의 Agent는 "백그라운드 Workspace의 Agent 표시"를 켠 경우에만), 열어 본 Agent의 대기 중 권한 요청, Profile 및 Provider, Quota 창(`providers.listUsage()`, 화면에 표시할 때만 조회), 열어 본 세션의 타임라인. 백그라운드에서는 이미 로드된 Agent만 읽습니다.
-- Token 로그: `$CLAUDE_CONFIG_DIR/projects`(기본 `~/.claude/projects`), `~/.config/claude/projects`, `$CODEX_HOME/sessions` 및 `archived_sessions`(기본 `~/.codex`), 각 Grok CLI 세션의 `usage.json`만 단독 조회, Pi 세션(기본 `~/.pi/agent/sessions`), `$KIMI_CODE_HOME/sessions`(기본 `~/.kimi-code/sessions`)의 Kimi Code wire 로그, `$ZCODE_HOME/cli/db`(기본 `~/.zcode/cli/db`)의 읽기 전용 ZCode SQLite DB 및 WAL(심볼릭 링크는 따라가지 않음). ZCode ACP ID는 `v2/acp-lazy-sessions.json`을 통해 매핑합니다. 카운터, 모델명, 작업 디렉터리, 세션 ID만 보관하며 Prompt나 출력 원문은 저장하지 않습니다.
-- 위 Provider를 확장한 커스텀 Provider: Provider의 `env`, 명령줄 또는 런처 스크립트(텍스트로 최대 64 KB만 읽으며 실행하지 않음)에 명시된 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `KIMI_CODE_HOME`, `ZCODE_HOME`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CODING_AGENT_DIR` 및 Pi의 `sessionDir` 설정.
+- Token 로그: `$CLAUDE_CONFIG_DIR/projects`(기본 `~/.claude/projects`), `~/.config/claude/projects`, `$CODEX_HOME/sessions` 및 `archived_sessions`(기본 `~/.codex`), 각 Grok CLI 세션의 `usage.json`만 단독 조회, Pi 세션(기본 `~/.pi/agent/sessions`), `$KIMI_CODE_HOME/sessions`(기본 `~/.kimi-code/sessions`)의 Kimi Code wire 로그, `$ZCODE_HOME/cli/db`(기본 `~/.zcode/cli/db`)의 읽기 전용 ZCode SQLite DB 및 WAL, `$DSH_HOME/sessions`(기본 `~/.dsh/sessions`, Zstandard 프레임은 메모리에서 압축 해제)의 DeepSeek Harness 세션 로그와 비용 장부(심볼릭 링크는 따라가지 않음). ZCode ACP ID는 `v2/acp-lazy-sessions.json`을 통해 매핑합니다. 카운터, 모델명, 작업 디렉터리, 세션 ID만 보관하며 Prompt나 출력 원문은 저장하지 않습니다.
+- 위 Provider를 확장한 커스텀 Provider: Provider의 `env`, 명령줄 또는 런처 스크립트(텍스트로 최대 64 KB만 읽으며 실행하지 않음)에 명시된 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `KIMI_CODE_HOME`, `ZCODE_HOME`, `DSH_HOME`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CODING_AGENT_DIR`, Pi의 `sessionDir` 설정, 그리고 DeepSeek Harness 프로필(`$DSH_HOME/profiles/*`)의 `cordis.patch.yml`에 명시된 세션 폴더(텍스트로만 읽음).
 - 재개 확인을 위해 해당 Agent의 Claude Code, Codex 또는 Pi 로그에서 실행 ID 일치 여부만 대조(저장하지 않음)하며, Prompt Cache 카운트다운은 Claude 기반 세션 로그에서 마지막 Cache 쓰기 시각과 TTL을 읽습니다.
 - 예약 실행: `$PASEO_HOME/schedules/*.json`, `projects/workspaces.json`, Daemon이 더 이상 나열하지 않는 Agent 기록. 이 파일들은 절대 수정하지 않습니다.
 - Daemon 설정의 Provider 목록(턴 도중 메시지 전달 가능 여부 및 Quota 공유 여부 판별).

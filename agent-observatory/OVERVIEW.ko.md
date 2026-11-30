@@ -8,11 +8,11 @@ Paseo 0.11.1 이상이 필요합니다. AI 분석과 턴 요약 기능을 사용
 
 ## 언어
 
-영어, 중국어(간체), 한국어가 기본 내장되어 있습니다. **설정 → 플러그인 → Agent Observatory → 언어**에서 별도로 지정하지 않으면 기기 언어를 따르며, 누락된 항목은 영어로 표시됩니다. `~/.paseo/plugin-data/agent-observatory/locales/`에 번역한 템플릿 복사본을 넣으면 사용자 정의 언어도 추가할 수 있습니다. AI 분석과 턴 요약도 선택한 언어로 작성됩니다.
+영어, 중국어(간체), 러시아어, 한국어가 기본 내장되어 있습니다. **설정 → 플러그인 → Agent Observatory → 언어**에서 별도로 지정하지 않으면 기기 언어를 따르며, 누락된 항목은 영어로 표시됩니다. `~/.paseo/plugin-data/agent-observatory/locales/`에 번역한 템플릿 복사본을 넣으면 사용자 정의 언어도 추가할 수 있습니다. AI 분석과 턴 요약도 선택한 언어로 작성됩니다.
 
 ## 읽는 데이터
 
-- Daemon에서 읽는 정보: Agent 이벤트, 알림 상태, Agent 목록(보관됨 포함), 열어 본 Agent의 대기 중 권한 요청, Profile 및 Provider, Quota 창(`providers.listUsage()`, 화면에 표시할 때만 조회), 열어 본 세션의 타임라인. 백그라운드에서는 이미 로드된 Agent만 읽습니다.
+- Daemon에서 읽는 정보: Agent 이벤트, 알림 상태, Agent 목록(보관됨 포함, 백그라운드 Workspace의 Agent는 "백그라운드 Workspace의 Agent 표시"를 켠 경우에만), 열어 본 Agent의 대기 중 권한 요청, Profile 및 Provider, Quota 창(`providers.listUsage()`, 화면에 표시할 때만 조회), 열어 본 세션의 타임라인. 백그라운드에서는 이미 로드된 Agent만 읽습니다.
 - Token 로그: `$CLAUDE_CONFIG_DIR/projects`(기본 `~/.claude/projects`), `~/.config/claude/projects`, `$CODEX_HOME/sessions` 및 `archived_sessions`(기본 `~/.codex`), 각 Grok CLI 세션의 `usage.json`만 단독 조회, Pi 세션(기본 `~/.pi/agent/sessions`), `$KIMI_CODE_HOME/sessions`(기본 `~/.kimi-code/sessions`)의 Kimi Code wire 로그, `$ZCODE_HOME/cli/db`(기본 `~/.zcode/cli/db`)의 읽기 전용 ZCode SQLite DB 및 WAL(심볼릭 링크는 따라가지 않음). ZCode ACP ID는 `v2/acp-lazy-sessions.json`을 통해 매핑합니다. 카운터, 모델명, 작업 디렉터리, 세션 ID만 보관하며 Prompt나 출력 원문은 저장하지 않습니다.
 - 위 Provider를 확장한 커스텀 Provider: Provider의 `env`, 명령줄 또는 런처 스크립트(텍스트로 최대 64 KB만 읽으며 실행하지 않음)에 명시된 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `KIMI_CODE_HOME`, `ZCODE_HOME`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CODING_AGENT_DIR` 및 Pi의 `sessionDir` 설정.
 - 재개 확인을 위해 해당 Agent의 Claude Code, Codex 또는 Pi 로그에서 실행 ID 일치 여부만 대조(저장하지 않음)하며, Prompt Cache 카운트다운은 Claude 기반 세션 로그에서 마지막 Cache 쓰기 시각과 TTL을 읽습니다.
@@ -33,7 +33,7 @@ Paseo 0.11.1 이상이 필요합니다. AI 분석과 턴 요약 기능을 사용
 
 - 결과·질문·오류를 읽음으로 표시, Agent 보관(일괄 보관은 2단계 확인 필요), Workspace 또는 보관된 세션 복원
 - 권한 요청을 Provider가 제공한 옵션 그대로 건별 응답(일괄 승인이나 자동 승인은 하지 않음)
-- 빠른 답장, AI 제안 또는 분석 발견 항목을 Agent로 전송: 지원되는 Provider는 실행 중인 턴에 바로 전달하고, 그렇지 않으면 중단 확인 후 전송하거나 턴 종료 후 전송하도록 대기열에 등록(재시도 시 최대 1회만 전달)
+- 빠른 답장(버튼에 적힌 문구 그대로), AI 제안 또는 분석 발견 항목을 Agent로 전송: 지원되는 Provider는 실행 중인 턴에 바로 전달하고, 그렇지 않으면 중단 확인 후 전송하거나 턴 종료 후 전송하도록 대기열에 등록(재시도 시 최대 1회만 전달)
 - 사용자가 확인한 시각에 일회성 Heartbeat를 예약해 Quota 초기화 후 Agent 재개(전달이 입증되지 않으면 재전송하지 않으며, 플러그인이 만든 재개 Heartbeat만 삭제)
 - 멈춘 Agent를 다른 Profile로 인계하거나 제안 항목에서 새 Agent 시작
 - 지정한 시각에 예약 메시지 전송

@@ -4,7 +4,7 @@ import type { PaseoApi, PaseoAgent, PaseoAgentCreateOptions, PaseoAgentHandle, P
 import { z } from "zod";
 import { GROK_DEFAULT_EFFORT, GROK_DEFAULT_MODEL, grokRunnerLabel, type InsightJob, type InsightModelOption, type InsightRunner, type InsightRunnerInfo, type InsightRunnerOption, type InsightRunners } from "../shared/insights";
 import { findGrokBinary } from "./grok-runner";
-import { redactSecrets } from "./insight-analysis";
+import { InsightReportError, redactSecrets } from "./insight-analysis";
 import { defaultModelOf, providerModelId } from "../shared/provider-model";
 
 export const BUILTIN_INSIGHT_RUNNER: InsightRunnerInfo = { kind: "grok", label: "Grok 4.7 · xhigh", provider: null, model: GROK_DEFAULT_MODEL, thinkingOptionId: GROK_DEFAULT_EFFORT, modeId: null, sessionAgentId: null };
@@ -237,14 +237,39 @@ function snapshotUsage(snapshot: PaseoAgent | null): InsightJob["usage"] {
   const usage = snapshot?.lastUsage;
   return usage ? { inputTokens: usageNumber(usage.inputTokens), outputTokens: usageNumber(usage.outputTokens), costUsd: usageNumber(usage.totalCostUsd) } : null;
 }
+/**
+ * Paseo's refusal of an output schema: the provider did not negotiate `prompt.output_schema`, as no provider built on the plugin
+ * SDK's ACP adapter does (#27). Provider and Agent snapshots do not tell beforehand. Paseo 0.12+ fails the helper's first turn
+ * with it, before the model sees the prompt; 0.11 rejects the create request itself.
+ */
+export function refusesOutputSchema(error: unknown): boolean {
+  return /\bprompt\.output_schema\b/.test(error instanceof Error ? error.message : typeof error === "string" ? error : "");
+}
+/** Per daemon connection, the providers that refused a schema: their helpers start with the plain JSON request. */
+const plainJsonProviders = new WeakMap<PaseoApi, Set<string>>();
+/** The request for a provider that cannot enforce the schema: the same prompt, then the JSON Schema its reply must match, in words. */
+export function plainJsonPrompt(prompt: string, schema: z.ZodType): string {
+  return `${prompt}\n\n${t("serverInsightRunner.m039", { schema: JSON.stringify(z.toJSONSchema(schema)) })}`;
+}
 
-/** Owns precisely one temporary handle, including its single structured-output retry. */
+/**
+ * Owns its temporary handle, including the single structured-output retry. A provider that refuses the output schema is asked for
+ * plain JSON instead, on the same helper (or a new one when Paseo 0.11 rejected the create request), and `parse` validates the reply.
+ */
 export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T>): Promise<PaseoStructuredResult<T>> {
   const { paseo, plan, parent, signal } = options;
   if (plan.info.kind === "grok" || plan.info.kind === "auto" || !plan.info.provider) throw new Error(t("serverInsightRunner.m022"));
   // Never create a helper whose mode is not pinned to a verified restricted one: without a mode it would inherit the analysed Agent's.
   if (!plan.info.modeId || (plan.access !== "read" && plan.access !== "ask")) throw new Error(UNVERIFIED_MODE_ERROR);
   if (signal.aborted) throw new Error(t("serverInsightRunner.m023"));
+  const provider = plan.info.provider;
+  let structured = !plainJsonProviders.get(paseo)?.has(provider);
+  /** From now on this provider is asked for plain JSON; returns this run's request in that form. */
+  const plainJson = () => {
+    structured = false;
+    plainJsonProviders.set(paseo, (plainJsonProviders.get(paseo) ?? new Set<string>()).add(provider));
+    return plainJsonPrompt(options.prompt, options.schema);
+  };
   const now = options.now ?? Date.now, timeoutMs = options.timeoutMs ?? 20 * 60_000, deadline = now() + timeoutMs, timers = options.timers ?? defaultTimers;
   let handle: PaseoAgentHandle | undefined, terminated: Error | undefined, denials = 0;
   let rejectStop!: (error: Error) => void;
@@ -280,29 +305,43 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
     const config: PaseoAgentCreateOptions["config"] = { provider: providerModelId(plan.info.provider, plan.info.model),
       modeId: plan.info.modeId, ...(plan.info.thinkingOptionId ? { thinkingOptionId: plan.info.thinkingOptionId } : {}), featureValues: filterInsightFeatures(plan.featureValues),
       ...(plan.providerOptions ? { options: plan.providerOptions as NonNullable<PaseoAgentCreateOptions["config"]["options"]> } : {}), systemPrompt: options.systemPrompt };
-    const common = { config, title: (options.title ?? t("serverInsightRunner.m033", { value1: parent.title })).slice(0, 60), prompt: options.prompt, outputSchema: z.toJSONSchema(options.schema), labels: { "observatory.role": "insight", "observatory.job": options.jobId } };
-    let creation: Promise<PaseoAgentHandle>;
-    if (parent.archived) {
-      if (!parent.workspaceId) throw new Error(WORKSPACE_ERROR);
-      creation = paseo.workspaces.ref(parent.workspaceId).agents.create(common).catch(() => { throw new Error(WORKSPACE_ERROR); });
-    } else if (parent.workspaceId && parent.id) {
-      // In the analysed Agent's workspace, labelled as its sub-agent (2.18). Not with `parent`: on Paseo 0.13 a parent-created
-      // Agent's first prompt arrives wrapped as another Agent's message with XML entities, so the helper reads `&lt;` for `<`.
-      creation = paseo.workspaces.ref(parent.workspaceId).agents.create({ ...common, labels: { ...common.labels, "paseo.parent-agent-id": parent.id } });
-    } else {
-      if (!parent.id || !parent.cwd) throw new Error(WORKSPACE_ERROR);
-      creation = paseo.agents.create({ ...common, cwd: parent.cwd, parent: parent.id });
+    const title = (options.title ?? t("serverInsightRunner.m033", { value1: parent.title })).slice(0, 60), labels = { "observatory.role": "insight", "observatory.job": options.jobId };
+    const start = (prompt: string, outputSchema?: PaseoAgentCreateOptions["outputSchema"]) => {
+      const common = { config, title, prompt, ...(outputSchema ? { outputSchema } : {}), labels };
+      let creation: Promise<PaseoAgentHandle>;
+      if (parent.archived) {
+        if (!parent.workspaceId) throw new Error(WORKSPACE_ERROR);
+        creation = paseo.workspaces.ref(parent.workspaceId).agents.create(common).catch(error => { throw refusesOutputSchema(error) ? error : new Error(WORKSPACE_ERROR); });
+      } else if (parent.workspaceId && parent.id) {
+        // In the analysed Agent's workspace, labelled as its sub-agent (2.18). Not with `parent`: on Paseo 0.13 a parent-created
+        // Agent's first prompt arrives wrapped as another Agent's message with XML entities, so the helper reads `&lt;` for `<`.
+        creation = paseo.workspaces.ref(parent.workspaceId).agents.create({ ...common, labels: { ...common.labels, "paseo.parent-agent-id": parent.id } });
+      } else {
+        if (!parent.id || !parent.cwd) throw new Error(WORKSPACE_ERROR);
+        creation = paseo.agents.create({ ...common, cwd: parent.cwd, parent: parent.id });
+      }
+      // Creation may complete after cancellation. The resulting handle still belongs to us.
+      void creation.then(async created => { if (terminated && !handle) await archive(created); }).catch(() => {});
+      return guarded(creation);
+    };
+    try { handle = structured ? await start(options.prompt, z.toJSONSchema(options.schema)) : await start(plainJsonPrompt(options.prompt, options.schema)); }
+    catch (error) {
+      // Paseo 0.11 rejects the create request (the helper it registered is left to the startup cleanup): create one without a schema.
+      if (!structured || terminated || !refusesOutputSchema(error)) throw error;
+      handle = await start(plainJson());
     }
-    // Creation may complete after cancellation. The resulting handle still belongs to us.
-    void creation.then(async created => { if (terminated && !handle) await archive(created); }).catch(() => {});
-    handle = await guarded(creation);
     const runner = { ...plan.info, sessionAgentId: handle.id };
     await options.onSession?.(runner);
-    let result = await wait();
+    let first = await guarded(handle.waitForFinish(remaining()));
+    // Paseo 0.12+ keeps the helper and fails only its first turn, which never reached the model: ask the same helper for plain JSON.
+    if (structured && first.status === "error" && refusesOutputSchema(first.error ?? first.final?.lastError)) first = await guarded(handle.run(plainJson(), { timeoutMs: remaining() }));
+    let result = await wait(first);
     for (let attempt = 0; attempt < 2; attempt++) {
       try { remaining(); const value = options.parse(result.lastMessage ?? ""); return { value, usage: snapshotUsage(result.final ?? handle.current()), runner }; }
       catch (error) {
-        if (terminated || signal.aborted || attempt) throw error;
+        if (terminated || signal.aborted) throw error;
+        // Plain JSON is the provider's own text, not a reply the schema bound: say so, so the user can pick another runner.
+        if (attempt) throw structured ? error : new InsightReportError(t("serverInsightRunner.m040", { value1: safeError(error, 600) }), error instanceof InsightReportError ? error.usage : null);
         await options.onRetry?.();
         const retry = t("serverInsightRunner.m034", { value1: safeError(error, 600) });
         result = await wait(await guarded(handle.run(retry, { timeoutMs: remaining() })));

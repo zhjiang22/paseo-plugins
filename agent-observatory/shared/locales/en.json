@@ -2361,7 +2361,9 @@
     "m035": "The analysis report still failed validation after retry",
     "m036": "Old analysis session cleanup timed out. It will be retried on the next load",
     "m037": "Could not clean up old analysis sessions: the session list cursor did not advance",
-    "m038": "Could not archive analysis session {id}: {value2}"
+    "m038": "Could not archive analysis session {id}: {value2}",
+    "m039": "Reply with exactly one JSON object and nothing else: no Markdown code fence and no text before or after it. It must validate against this JSON Schema: {schema}",
+    "m040": "This provider does not support structured output (prompt.output_schema), so the report was requested as JSON in the reply text, and the reply still failed validation after one retry. Try again or choose another analysis runner. Validation details: {value1}"
   },
   "serverInsightStorage": {
     "m001": "Some reference excerpts were compressed to fit storage limits. Open the original timeline to verify them.",

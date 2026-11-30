@@ -935,9 +935,9 @@ describe("colorful activity presentation", () => {
 });
 
 describe("reasoning steps and header metadata", () => {
-  it("splits steps on blank-line runs and drops empties", () => {
+  it("keeps untitled prose as one block and drops empties", () => {
     expect(splitReasoningSteps("first\n\nsecond\n   \n\nthird"))
-      .toEqual(["first", "second", "third"]);
+      .toEqual(["first\n\nsecond\n\nthird"]);
     expect(splitReasoningSteps("  solo  ")).toEqual(["solo"]);
     expect(splitReasoningSteps("")).toEqual([]);
     expect(splitReasoningSteps("\n\n   \n")).toEqual([]);
@@ -967,8 +967,7 @@ describe("reasoning steps and header metadata", () => {
 
   it("does not treat prose containing bold spans as a summary line", () => {
     expect(splitReasoningSteps("**Important** text with **emphasis**\n\nDetail")).toEqual([
-      "**Important** text with **emphasis**",
-      "Detail",
+      "**Important** text with **emphasis**\n\nDetail",
     ]);
   });
 

@@ -3422,8 +3422,8 @@ export function formatReasoningText(text: string): string {
 /**
  * Split reasoning prose into steps on blank-line runs, mirroring how a reader
  * scans paragraphs. Bold-only summary paragraphs stay grouped with the next
- * detail paragraph. Single-paragraph text yields one step so short thoughts
- * render without step chrome.
+ * detail paragraph. Text without any bold summary title (e.g. Claude thinking)
+ * yields one step, so plain prose renders without "Step N" chrome.
  */
 function isBoldSummaryParagraph(paragraph: string | undefined): boolean {
   return paragraph !== undefined && /^\*\*[^*\n]+(?:\*[^*\n]+)*\*\*$/.test(paragraph);
@@ -3452,7 +3452,7 @@ export function splitReasoningSteps(text: string): string[] {
     }
   }
 
-  return steps;
+  return steps.length < 2 || paragraphs.some(isBoldSummaryParagraph) ? steps : [paragraphs.join("\n\n")];
 }
 
 /** 本地补丁：一步思考的标题（开头单独成段的 **粗体**）和正文；没有标题时 title 为 null。 */

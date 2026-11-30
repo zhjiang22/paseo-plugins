@@ -4,8 +4,8 @@
 # America/Los_Angeles, because tests that depend on the time zone have slipped in before. Plugins
 # whose package.json has a test:ui script also run their Playwright UI tests in a job of their own.
 #
-# Node 22 satisfies the plugins' "engines" (claude-theme and ferry need >=22.6); the others
-# typecheck against @types/node 22, and project-notes bundles for node22.
+# Node 22 meets the plugins' "engines" (claude-theme and ferry need >=22.6), and project-notes
+# bundles its CLI for node22.
 name: CI
 
 on:

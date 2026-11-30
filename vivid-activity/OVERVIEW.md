@@ -1,4 +1,4 @@
-Vivid Activity redraws an agent's thinking and tool-call rows as compact activity rows with a color and icon per kind of step, from violet thinking and blue reads to green edits and orange commands. Each row shows its state: a running animation (a blue spinner by default), an amber pulse while it waits for your approval or answer, red when it fails (with a command's exit code), and a short green flash when it finishes.
+Vivid Activity redraws an agent's thinking and tool-call rows as compact activity rows with a color and icon per kind of step, from violet thinking and blue reads to green edits and orange commands. Each row shows its state: a running animation (a blue spinner by default), an amber pulse while awaiting your approval or answer, red when it fails (with a command's exit code), and a short green flash when it finishes.
 
 A finished run of steps folds into one summary row (step count, count per kind, failures, total time and what changed, such as `3 files +12 −4` with a five-block diffstat); tap it to list each file and failed command, then the steps. While the agent works, only running, waiting and failed steps and the two latest stay visible. Rows show each step's time, counting up while it runs. A watched turn's last summary adds its input, cached and output tokens, and in a long turn your question stays pinned above the newest activity.
 
@@ -10,7 +10,7 @@ Expanded rows show highlighted commands with output (escape codes hidden, colors
 
 ## Settings
 
-No setup needed; requires Paseo 0.11.1 or later. The settings page (Settings → Plugins, the Vivid Activity row in the sidebar, or the Command Center) previews sample rows live. Settings live on the daemon, apply to every device and carry over from earlier versions.
+No setup needed; requires Paseo 0.11.1 or later. The settings page (Settings → Plugins, its sidebar row or the Command Center) previews sample rows live. Settings live on the daemon, apply to every device and survive upgrades.
 
 - Language: device language (default), English, Simplified Chinese or your own translation in `~/.paseo/plugin-data/vivid-activity/locales/`. Agent output, prompts and paths keep their original text.
 - Takeover: all rows (default), thinking rows only, or off. Folding finished steps and pinning the turn's question are on by default.
@@ -18,7 +18,7 @@ No setup needed; requires Paseo 0.11.1 or later. The settings page (Settings →
 - Strength: full (default), 65%, 45% or 30%. Finished rows and fold summaries dim to it until hovered or expanded (rows also on focus), unless there is nothing to expand.
 - Command colors on a row title's shell command: when open (default) or always. Long diff lines scroll sideways unless line wrapping is on (off by default).
 - Thinking rows can follow the output live (off by default) in a 5–500 line window (default 20); Expand all still shows everything.
-- Follow new output (on by default, per area: command output, worktree and sub-agent logs, task lists, browser) keeps a running row's open details at the newest output, showing the latest 20 lines; finished rows open at the top.
+- Follow new output (on by default, per area: command output, worktree and sub-agent logs, task lists, browser) keeps a running row's open details on the latest 20 lines of output; finished rows open at the top.
 - Expansion per kind of row: always, newest only, failed only or collapsed. A fold summary with failures starts expanded.
 
 ## Data and permissions
@@ -27,11 +27,13 @@ To fold and time rows, the server part reads the viewed agent's timeline inside 
 
 Token figures come from Paseo's agent record, read per provider using only each custom provider's `extends` from the daemon's `config.json`; during a Codex-based turn it subscribes inside the daemon to running agents' updates to add up every request.
 
-Image previews read only regular files of at most 3 MB, links resolved, in the agent's working directory, the system temp directory or the Paseo worktree root (`$PASEO_HOME/worktrees`, otherwise `~/.paseo/worktrees`; ignored if it contains the home directory). A file that is not an image is not read past its first 32 bytes.
+Image previews read only regular files of at most 3 MB, links resolved, in the agent's working directory, the system temp directory or the Paseo worktree root (`$PASEO_HOME/worktrees`, otherwise `~/.paseo/worktrees`; ignored if it contains the home directory). A non-image file is not read past its first 32 bytes.
 
-Paseo's create agent row, on screen with the app in front, shows three short rows from the new agent's last 8 timeline entries, asking another connected host for an agent running there; a closed or archived agent is read only on Show activity, since reading loads it. A running row on screen with the app in front subscribes to running agents' updates, turning amber when approval is requested.
+Paseo's create agent row, on screen with the app in front, shows three short rows from the new agent's last 8 entries, asking another connected host for an agent running there; a closed or archived agent is read only on Show activity, since reading loads it. A running row on screen with the app in front subscribes to running agents' updates, turning amber when approval is requested.
 
-It makes no network requests of its own, starts no processes, reads no credentials and writes only language templates and state in its plugin data folder. Environment: PASEO_HOME and HOME (that folder, the daemon config, the worktree root), TMPDIR and HOME (the temp-directory check). A Git install's preparation step installs two lockfile-pinned packages from the public npm registry: Paseo's protocol package and Prism for highlighting.
+When an installed companion plugin registers a thinking-row renderer, that renderer receives the row's thinking text, agent ID and timestamp.
+
+It makes no network requests itself, starts no processes, reads no credentials and writes only language templates and state in its plugin data folder. Environment: PASEO_HOME and HOME (that folder, the daemon config, the worktree root), TMPDIR and HOME (the temp-directory check). A Git install's preparation step installs two lockfile-pinned packages from the public npm registry: Paseo's protocol package and Prism for highlighting.
 
 ## Known limits
 

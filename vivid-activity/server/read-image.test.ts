@@ -173,7 +173,20 @@ describe("defaultTempRoots", () => {
 });
 
 describe("defaultWorktreeRoots", () => {
-  it("uses $PASEO_HOME/worktrees, or ~/.paseo/worktrees, and ignores a root that holds the home directory", () => {
+  // `paseoHome` defaults to process.env.PASEO_HOME, and an explicit undefined takes that default too: these cases run
+  // without the caller's PASEO_HOME (a sandboxed test run sets one).
+  const withoutPaseoHome = (run: () => void) => {
+    const saved = process.env.PASEO_HOME;
+    delete process.env.PASEO_HOME;
+    try {
+      run();
+    } finally {
+      if (saved === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = saved;
+    }
+  };
+
+  it("uses $PASEO_HOME/worktrees, or ~/.paseo/worktrees, and ignores a root that holds the home directory", () => withoutPaseoHome(() => {
     expect(defaultWorktreeRoots("/home/user", undefined)).toEqual(["/home/user/.paseo/worktrees"]);
     expect(defaultWorktreeRoots("/home/user", "")).toEqual(["/home/user/.paseo/worktrees"]);
     expect(defaultWorktreeRoots("/home/user", "/var/paseo")).toEqual(["/var/paseo/worktrees"]);
@@ -182,16 +195,16 @@ describe("defaultWorktreeRoots", () => {
     expect(defaultWorktreeRoots("/srv/paseo/worktrees/box", "/srv/paseo")).toEqual([]);
     expect(defaultWorktreeRoots("/srv/paseo/worktrees", "/srv/paseo")).toEqual([]);
     expect(defaultWorktreeRoots("/srv/paseo/worktrees/box", "/srv/paseo/other/..")).toEqual([]);
-  });
+  }));
 
-  it("expands a leading ~ and trims PASEO_HOME, as the Paseo daemon and the daemon config read do", () => {
+  it("expands a leading ~ and trims PASEO_HOME, as the Paseo daemon and the daemon config read do", () => withoutPaseoHome(() => {
     expect(defaultWorktreeRoots("/home/user", "~/paseo-dev")).toEqual(["/home/user/paseo-dev/worktrees"]);
     expect(defaultWorktreeRoots("/home/user", "~")).toEqual(["/home/user/worktrees"]);
     expect(defaultWorktreeRoots("/home/user", " /var/paseo ")).toEqual(["/var/paseo/worktrees"]);
     for (const value of [undefined, "", "/var/paseo", "~", "~/paseo-dev", "relative/paseo", " /var/paseo/ "]) {
       expect(defaultWorktreeRoots("/home/user", value)).toEqual([join(daemonHome({ PASEO_HOME: value }, "/home/user"), "worktrees")]);
     }
-  });
+  }));
 });
 
 describe("previewAgentId", () => {

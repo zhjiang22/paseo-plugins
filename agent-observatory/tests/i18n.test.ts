@@ -29,6 +29,20 @@ test("all built-in messages have matching IDs and placeholders and English has n
   assert.deepEqual(catalogIds(ko).sort(), catalogIds(assembleCatalog([en, kitEn])).sort());
 });
 
+test("text the interface matches on keeps matching in every built-in language", () => {
+  for (const [code, layers] of Object.entries(BUILTIN_CATALOGS)) {
+    const say = createTranslator(code, layers).t;
+    // client/session-list.tsx: a repeated-failure signal is the red pill when it starts with secondarySessionList.failed.
+    const failed = say("secondarySessionList.failed");
+    assert.ok(say("coreDashboard.failedTimes", { value1: 3 }).startsWith(failed), `${code}: coreDashboard.failedTimes must start with secondarySessionList.failed`);
+    assert.ok(!say("coreDashboard.noRecentUpdates").startsWith(failed), `${code}: coreDashboard.noRecentUpdates must not`);
+    // client/handover-sheet.tsx: the toast is a warning when its note starts with coreHandoverSheet.message.
+    const warning = say("coreHandoverSheet.message");
+    assert.ok(say("coreHandoverSheet.couldNotCancelTheOriginalSessionS").startsWith(warning), `${code}: the failed cancel must start with coreHandoverSheet.message`);
+    assert.ok(!say("coreHandoverSheet.theOriginalSessionSContinuationWasCanceled").startsWith(warning), `${code}: the canceled note must not`);
+  }
+});
+
 test("all remaining CJK source literals document their data role", () => {
   assert.deepEqual(findUntranslated(root), []);
 });

@@ -412,7 +412,7 @@
     "workspace": "Workspace",
     "message": "{value1} ({value2})",
     "noRecentUpdates": "최근 업데이트 없음",
-    "failedTimes": "{value1}회 실패",
+    "failedTimes": "실패 {value1}회",
     "syncFailed": "동기화 실패",
     "connecting": "연결 중",
     "syncing": "동기화 중",

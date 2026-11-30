@@ -4,8 +4,8 @@ import type { PaseoApi, PaseoAgent, PaseoAgentHandle, PaseoAgentRunResult, Paseo
 import type { AgentMode } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 import { listInsightModels, listInsightRunners } from "../shared/insights";
-import { extractInsightJson } from "../server/insight-analysis";
-import { BUILTIN_INSIGHT_RUNNER, INSIGHT_PERMISSION_MESSAGE, InsightRunnerRegistry, NO_RUNNER_ERROR, cleanupInsightAgents, filterInsightFeatures, insightAnalysisMode, isInsightAgent, runPaseoStructured, type InsightRunnerPlan, type PaseoStructuredRunOptions } from "../server/insight-runner";
+import { InsightReportError, extractInsightJson } from "../server/insight-analysis";
+import { BUILTIN_INSIGHT_RUNNER, INSIGHT_PERMISSION_MESSAGE, InsightRunnerRegistry, NO_RUNNER_ERROR, cleanupInsightAgents, filterInsightFeatures, insightAnalysisMode, isInsightAgent, plainJsonPrompt, refusesOutputSchema, runPaseoStructured, type InsightRunnerPlan, type PaseoStructuredRunOptions } from "../server/insight-runner";
 
 const mode = (id: string, extra: Record<string, unknown> = {}): AgentMode => ({ id, label: id, ...extra });
 const entry = (provider: string, extra: Record<string, unknown> = {}) => ({ provider, label: provider, status: "ready", enabled: true, modes: [mode("ask")], models: [], ...extra });
@@ -245,6 +245,61 @@ test("Paseo runner permits only one schema retry", async () => {
 
 test("Paseo runner archives on provider error and provider timeout", async () => {
   for (const status of ["error", "timeout"] as const) { const f = runFixture([result(status, { error: "provider failed" })]); await assert.rejects(runPaseoStructured(f.options), status === "error" ? /Paseo 分析失败/ : /Paseo 分析超时/); assert.equal(f.retry.length, 0); assert.equal(f.archived(), 1); }
+});
+
+// What Paseo says when a provider did not negotiate prompt.output_schema, such as every ACP-adapter provider (#27).
+const REFUSED = "Provider does not support prompt.output_schema";
+const refused = () => result("error", { error: REFUSED, final: snapshot({ lastError: REFUSED }), lastMessage: null });
+const createdIn = (f: ReturnType<typeof runFixture>, index: number) => (f.workspaceCreated[index] as { options: PaseoAgentCreateOptions }).options;
+
+test("only Paseo's refusal of prompt.output_schema counts as a provider without structured output", () => {
+  assert.equal(refusesOutputSchema(new Error(REFUSED)), true); assert.equal(refusesOutputSchema(REFUSED), true);
+  assert.equal(refusesOutputSchema(new Error("Provider does not support prompt.image")), false); assert.equal(refusesOutputSchema("provider failed"), false);
+  assert.equal(refusesOutputSchema(null), false); assert.equal(refusesOutputSchema(undefined), false);
+  const prompt = plainJsonPrompt("证据", outputSchema);
+  assert.ok(prompt.startsWith("证据\n\n")); assert.ok(prompt.endsWith(JSON.stringify(z.toJSONSchema(outputSchema)))); assert.match(prompt, /只回复一个 JSON 对象/);
+});
+
+test("a provider that refuses the output schema is asked for plain JSON on the same helper, then remembered per connection (#27)", async () => {
+  const f = runFixture([refused(), result("idle", { lastMessage: '{"summary":"纯文本 JSON"}' })]);
+  let retries = 0; const sessions: string[] = [];
+  const output = await runPaseoStructured({ ...f.options, onRetry: () => { retries++; }, onSession: info => { sessions.push(info.sessionAgentId!); } });
+  assert.equal(output.value.summary, "纯文本 JSON"); assert.equal(output.runner.sessionAgentId, "helper"); assert.deepEqual(sessions, ["helper"]);
+  // The first request carried the schema; the same helper then got the prompt with the schema in words, not a validation retry.
+  assert.equal(f.workspaceCreated.length, 1); assert.deepEqual(createdIn(f, 0).outputSchema, z.toJSONSchema(outputSchema)); assert.equal(createdIn(f, 0).prompt, "证据");
+  assert.deepEqual(f.retry, [plainJsonPrompt("证据", outputSchema)]); assert.equal(retries, 0); assert.equal(f.archived(), 1);
+  // The next helper for this provider on this connection starts with the plain request and no schema.
+  assert.equal((await runPaseoStructured({ ...f.options, jobId: "job-2" })).value.summary, "有效观察");
+  assert.equal("outputSchema" in createdIn(f, 1), false); assert.equal(createdIn(f, 1).prompt, plainJsonPrompt("证据", outputSchema)); assert.equal(f.retry.length, 1);
+  // Other providers, and the same provider on another connection, still get the schema.
+  await runPaseoStructured({ ...f.options, plan: { ...plan, info: { ...plan.info, provider: "codex" } } }); assert.deepEqual(createdIn(f, 2).outputSchema, z.toJSONSchema(outputSchema));
+  const other = runFixture(); await runPaseoStructured(other.options); assert.deepEqual(createdIn(other, 0).outputSchema, z.toJSONSchema(outputSchema)); assert.equal(createdIn(other, 0).prompt, "证据");
+});
+
+test("on Paseo 0.11, whose create request itself refuses the schema, a new helper is asked for plain JSON (#27)", async () => {
+  for (const archived of [false, true]) {
+    const f = runFixture(), requests: PaseoAgentCreateOptions[] = [];
+    const create = async (options: PaseoAgentCreateOptions) => { requests.push(options); if (options.outputSchema) throw new Error(REFUSED); return f.handle; };
+    f.paseo.agents.create = create; f.paseo.workspaces.ref = (() => ({ agents: { create } })) as unknown as PaseoApi["workspaces"]["ref"];
+    // An archived parent's workspace path passes the refusal on rather than reporting that the workspace is unusable.
+    const output = await runPaseoStructured({ ...f.options, parent: { ...f.options.parent, archived, workspaceId: archived ? "workspace" : null } });
+    assert.equal(output.value.summary, "有效观察"); assert.equal(requests.length, 2); assert.ok(requests[0].outputSchema);
+    assert.equal("outputSchema" in requests[1], false); assert.equal(requests[1].prompt, plainJsonPrompt("证据", outputSchema)); assert.equal(f.retry.length, 0); assert.equal(f.archived(), 1);
+  }
+});
+
+test("a plain JSON reply that fails validation again after the retry names the missing structured output (#27)", async () => {
+  const f = runFixture([refused(), result("idle", { lastMessage: "{}" }), result("idle", { lastMessage: "不是 JSON" })]);
+  await assert.rejects(runPaseoStructured(f.options), (error: Error) => error instanceof InsightReportError && /不支持结构化输出（prompt\.output_schema）/.test(error.message) && /校验说明：/.test(error.message));
+  assert.equal(f.retry.length, 2); assert.equal(f.retry[0], plainJsonPrompt("证据", outputSchema)); assert.match(f.retry[1], /只输出符合 schema 的 JSON/); assert.equal(f.archived(), 1);
+  // With a schema the provider enforced, the validation error is passed on as it is.
+  const g = runFixture([result("idle", { lastMessage: "{}" }), result("idle", { lastMessage: "{}" })]);
+  await assert.rejects(runPaseoStructured(g.options), (error: Error) => !/结构化输出/.test(error.message));
+});
+
+test("a refusal of the plain JSON request is a provider error, not another fallback (#27)", async () => {
+  const f = runFixture([refused(), refused()]);
+  await assert.rejects(runPaseoStructured(f.options), /Paseo 分析失败：Provider does not support prompt\.output_schema/); assert.equal(f.retry.length, 1); assert.equal(f.archived(), 1);
 });
 
 test("Paseo runner aborts a pending wait immediately and archives", async () => {

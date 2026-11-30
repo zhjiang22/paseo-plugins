@@ -146,6 +146,33 @@ test("configured Paseo report runs without Grok and records resolved runner plus
     assert.equal((await f.manager.list()).runnerLabel, "Reader"); assert.equal((await f.manager.list()).available, true);
   } finally { await f.close(); }
 });
+test("a report pinned to an ACP provider without structured output asks its helper for plain JSON instead of failing (#27)", async () => {
+  // A provider a plugin adds through the SDK's ACP adapter (no `extends`, which would shadow it with Paseo's own ACP client). Paseo
+  // 0.18 creates the helper and fails its first turn: the adapter negotiated no prompt.output_schema.
+  const refusal = "Provider does not support prompt.output_schema", creations: any[] = [], prompts: string[] = []; let archives = 0;
+  const handle = (schema: boolean) => { let refuse = schema; return { id: `acp-${creations.length}`, current: () => null,
+    waitForFinish: async () => refuse ? (refuse = false, { status: "error", error: refusal, lastMessage: null, final: { lastError: refusal } }) : { status: "idle", lastMessage: JSON.stringify(report), final: null },
+    run: async (text: string) => { prompts.push(text); return { status: "idle", lastMessage: JSON.stringify(report), final: null }; },
+    archive: async () => { archives++; return { archivedAt: at }; } }; };
+  const api = {
+    config: { get: async () => ({ config: { providers: { commandcode: { enabled: true } }, agentProfiles: [{ id: "cc", name: "Command Code", provider: "commandcode", model: "m" }] } }) },
+    providers: { snapshot: async () => ({ entries: [{ provider: "commandcode", enabled: true, status: "available", label: "Command Code", modes: [{ id: "default" }, { id: "plan" }], models: [{ id: "m", label: "Model", isDefault: true }] }] }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }), ref: (id: string) => ({ refresh: async () => ({ agent: { id, cwd: "/repo", workspaceId: "workspace", title: id, archivedAt: null } }) }) },
+    workspaces: { ref: (id: string) => ({ agents: { create: async (input: any) => { creations.push({ ...input, workspaceId: id }); return handle(!!input.outputSchema); } } }) },
+  } as unknown as PaseoApi;
+  const f = await fixture({ findBinary: async () => null });
+  try {
+    await f.manager.configure({ runner: { kind: "profile", profileId: "cc" } });
+    const done = await waitReport(f.manager, (await f.manager.start(api, "target")).id);
+    assert.equal(done.error, null); assert.equal(done.report?.summary, report.summary); assert.equal(done.runner?.sessionAgentId, "acp-1"); assert.equal(archives, 1);
+    assert.equal(creations.length, 1); assert.ok(creations[0].outputSchema); assert.equal(creations[0].config.modeId, "plan"); assert.equal(creations[0].config.provider, "commandcode/m");
+    // The same helper got the whole request again, with the schema in words after the evidence.
+    assert.equal(prompts.length, 1); assert.ok(prompts[0].startsWith(creations[0].prompt)); assert.match(prompts[0], /<\/trajectory_data>\n\n只回复一个 JSON 对象[^]*JSON Schema：\{/);
+    // The next report on this provider starts with that request and no schema, so no turn is refused.
+    const next = await waitReport(f.manager, (await f.manager.start(api, "other")).id);
+    assert.equal(next.error, null); assert.equal(creations.length, 2); assert.equal(creations[1].outputSchema, undefined); assert.match(creations[1].prompt, /只回复一个 JSON 对象/); assert.equal(prompts.length, 1); assert.equal(archives, 2);
+  } finally { await f.close(); }
+});
 test("Paseo suggestions use the newest source's existing workspace when its parent is archived", async () => {
   const fake = fakeProvider({ output: JSON.stringify(suggestion), archived: true }); const f = await fixture({ findBinary: async () => null });
   try {

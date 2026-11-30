@@ -50,7 +50,7 @@ test("default roots follow the daemon's environment, then the standard locations
     { source: "kilo", path: "/home/user/.vscode-server/data/User/globalStorage/kilocode.kilo-code/tasks" },
     { source: "kilo", path: "/home/user/.vscode-server-insiders/data/User/globalStorage/kilocode.kilo-code/tasks" },
     { source: "hermes", path: "/home/user/.hermes" }, { source: "mimo", path: "/home/user/.local/share/mimocode" },
-    { source: "dsh", path: "/home/user/.dsh/storages/cost-meter" },
+    { source: "dsh", path: "/home/user/.dsh/storages/cost-meter" }, { source: "dsh", path: "/home/user/.dsh/sessions" },
     { source: "kimi", path: "/home/user/.kimi-code/sessions" }, { source: "zcode", path: "/home/user/.zcode/cli/db" }]);
   assert.deepEqual(defaultRoots({ home: HOME, env: { CLAUDE_CONFIG_DIR: "/srv/claude", CODEX_HOME: "/srv/codex", GROK_HOME: "/srv/grok", PI_CODING_AGENT_DIR: "/srv/pi" } }).map(root => root.path),
     ["/srv/claude/projects", "/home/user/.claude/projects", "/home/user/.config/claude/projects", "/srv/codex/sessions", "/srv/codex/archived_sessions",
@@ -78,7 +78,7 @@ test("default roots follow the daemon's environment, then the standard locations
       "/home/user/.config/Windsurf/User/globalStorage/kilocode.kilo-code/tasks",
       "/home/user/.vscode-server/data/User/globalStorage/kilocode.kilo-code/tasks",
       "/home/user/.vscode-server-insiders/data/User/globalStorage/kilocode.kilo-code/tasks",
-      "/home/user/.hermes", "/home/user/.local/share/mimocode", "/home/user/.dsh/storages/cost-meter", "/home/user/.kimi-code/sessions", "/home/user/.zcode/cli/db"],
+      "/home/user/.hermes", "/home/user/.local/share/mimocode", "/home/user/.dsh/storages/cost-meter", "/home/user/.dsh/sessions", "/home/user/.kimi-code/sessions", "/home/user/.zcode/cli/db"],
     "a PI_CODING_AGENT_DIR set for Pi is where oh-my-pi writes too: one root, counted as Pi");
   // Pi's session directory can be named itself; it wins over the agent directory.
   assert.deepEqual(defaultRoots({ home: HOME, env: { PI_CODING_AGENT_DIR: "/srv/pi", PI_CODING_AGENT_SESSION_DIR: "/srv/pi-sessions" } }).filter(root => root.source === "pi").map(root => root.path),
@@ -96,6 +96,12 @@ test("default roots follow the daemon's environment, then the standard locations
   // Gemini CLI and Qwen Code move with their variables, then fall back to their own directory (the log folders stay).
   assert.deepEqual(defaultRoots({ home: HOME, env: { GEMINI_CLI_HOME: "/srv/gem", QWEN_RUNTIME_DIR: "/srv/qw" } }).filter(root => root.source === "gemini" || root.source === "qwen").map(root => root.path),
     ["/srv/gem/tmp", "/home/user/.gemini/tmp", "/srv/qw/projects", "/home/user/.qwen/projects"]);
+  // dsh (#25): its session logs under DSH_HOME, then the standard home; the cost ledger keeps its fixed path. dsh treats a blank
+  // DSH_HOME as unset and expands ~; a relative one depends on where dsh starts, so the standard home is read.
+  const dsh = (env: Record<string, string>) => defaultRoots({ home: HOME, env }).filter(root => root.source === "dsh").map(root => root.path);
+  assert.deepEqual(dsh({ DSH_HOME: "/srv/dsh" }), ["/home/user/.dsh/storages/cost-meter", "/srv/dsh/sessions", "/home/user/.dsh/sessions"]);
+  assert.deepEqual(dsh({ DSH_HOME: "~/dsh-work" }), ["/home/user/.dsh/storages/cost-meter", "/home/user/dsh-work/sessions", "/home/user/.dsh/sessions"]);
+  for (const value of ["", "   ", "relative/dsh"]) assert.deepEqual(dsh({ DSH_HOME: value }), ["/home/user/.dsh/storages/cost-meter", "/home/user/.dsh/sessions"], JSON.stringify(value));
 });
 
 test("only literal absolute paths are accepted; ~ and $HOME expand at the start", () => {
@@ -111,13 +117,13 @@ test("all token sources and their environment roots fit the root budget with roo
     CLAUDE_CONFIG_DIR: "/srv/claude", CODEX_HOME: "/srv/codex", GROK_HOME: "/srv/grok",
     PI_CODING_AGENT_SESSION_DIR: "/srv/pi-sessions", PI_CONFIG_DIR: ".omp-work", XDG_DATA_HOME: "/srv/xdg",
     CODEBUDDY_CONFIG_DIR: "/srv/codebuddy", QODER_CONFIG_DIR: "/srv/qoder", GEMINI_CLI_HOME: "/srv/gemini",
-    QWEN_RUNTIME_DIR: "/srv/qwen", KIMI_CODE_HOME: "/srv/kimi", ZCODE_HOME: "/srv/zcode",
+    QWEN_RUNTIME_DIR: "/srv/qwen", KIMI_CODE_HOME: "/srv/kimi", ZCODE_HOME: "/srv/zcode", DSH_HOME: "/srv/dsh",
   } });
   assert.deepEqual(new Set(roots.map(root => root.source)), new Set(TOKEN_SOURCES));
   assert.equal(new Set(roots.map(root => root.path)).size, roots.length);
-  assert.ok(roots.length <= 50, `the largest standard discovery has ${roots.length} roots`);
+  assert.ok(roots.length <= 51, `the largest standard discovery has ${roots.length} roots`);
   assert.equal(MAX_TOKEN_ROOTS, 64);
-  assert.ok(MAX_TOKEN_ROOTS - roots.length >= 14, "custom providers retain discovery capacity");
+  assert.ok(MAX_TOKEN_ROOTS - roots.length >= 13, "custom providers retain discovery capacity");
 });
 
 test("a provider writes Claude Code, Codex, Pi or Grok CLI logs when it is one of them, extends one or (over ACP) runs one", () => {
@@ -141,6 +147,11 @@ test("a provider writes Claude Code, Codex, Pi or Grok CLI logs when it is one o
   assert.equal(providerSource("grok-team", { extends: "acp", command: ["grok-cli", "agent", "stdio"] }), "grok");
   assert.equal(providerSource("xai", { extends: "acp", command: ["/home/me/bin/grok-wrapper", "agent", "stdio"] }), "grok");
   assert.equal(providerSource("kimi", { extends: "acp", command: ["kimi", "acp"] }), "kimi");
+  // #25: DeepSeek Harness over ACP (`dsh --profile acp`, a Windows `dsh.cmd`), or extended by id.
+  assert.equal(providerSource("dsh-acp", { extends: "acp", command: ["dsh", "--profile", "acp"] }), "dsh");
+  assert.equal(providerSource("deepseek", { extends: "acp", command: ["/home/me/.npm-global/bin/dsh.cmd", "acp"] }), "dsh");
+  assert.equal(providerSource("dsh-work", { extends: "acp", command: ["/usr/bin/env", "DSH_HOME=/srv/dsh", "dsh", "acp"] }), "dsh");
+  assert.equal(providerSource("dshell", { extends: "acp", command: ["dshell"] }), null, "a command merely starting with dsh is not dsh");
   assert.equal(providerSource("pipx-tool", { extends: "acp", command: ["pipx", "run", "x"] }), null, "a command merely starting with pi is not Pi");
   assert.equal(providerSource("grok", { extends: "acp" }), null, "an ACP provider is known by its command, not its id");
 });
@@ -196,6 +207,18 @@ test("custom providers that move their config directory add roots; the launcher'
     { source: "codex", path: "/srv/codex/archived_sessions", provider: "codex-inline", via: "command" },
   ]);
   assert.deepEqual(reads, ["/home/user/bin/claude-team", "/home/user/bin/codex-proxy", "/home/user/bin/launch.py"], "only launchers of Claude / Codex providers are read, each once");
+});
+
+test("a dsh provider that sets DSH_HOME adds that home's session logs; the daemon's own DSH_HOME is a default root already (#25)", async () => {
+  const roots = await providerRoots({
+    "dsh-acp": { extends: "acp", command: ["dsh", "--profile", "acp"], env: { DSH_HOME: "/srv/dsh-acp" } },
+    "dsh-inline": { extends: "acp", command: ["env", "DSH_HOME=~/dsh-inline", "dsh", "acp"] },
+    "dsh-plain": { extends: "acp", command: ["dsh", "--profile", "acp"] },
+  }, { home: HOME, env: { DSH_HOME: "/srv/daemon-dsh" }, readText: async () => null });
+  assert.deepEqual(roots, [
+    { source: "dsh", path: "/srv/dsh-acp/sessions", provider: "dsh-acp", via: "env" },
+    { source: "dsh", path: "/home/user/dsh-inline/sessions", provider: "dsh-inline", via: "command" },
+  ]);
 });
 
 // codex-obs-roots-F1 (review/scratch/codex-obs/provider-precedence.ts): the daemon spawns the command with the provider's env as

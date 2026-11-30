@@ -6,6 +6,8 @@ import { GROK_USAGE_FILE, initialParser, subagentParent } from "./parser";
 import { HERMES_DB_FILE, isHermesDb, readHermesStateDb } from "./hermes-db";
 import { isMimoDb, isOpendencodeDb, MIMO_DB_FILE, OPENCODE_DB_FILE, readOpendencodeDb } from "./opencode-db";
 import { readFirstLine, tailFile } from "./reader";
+import { isDshLedger, isDshLogName } from "./dsh-log";
+import { callKey } from "./values";
 import { defaultRoots, isInsightDirectory, MAX_ROOTS } from "./roots";
 import { DAY, safeError, type Backfill, type CallSink, type Candidate, type LedgerCall, type LogFile, type LogRoot, type ParserState } from "./types";
 import { TOKEN_IMPORT_LIMITS, type TokenImportLimits } from "../../shared/tokens";
@@ -36,12 +38,14 @@ const isTaskMessages = (source: LogRoot["source"], name: string): boolean =>
 /**
  * Which files of a root are logs: Claude Code and Pi write one `.jsonl` per session, Codex `rollout-*.jsonl`. Grok
  * keeps a directory per session and is walked apart (`scanGrok`). Cline / Roo / Kilo write one `ui_messages.json`
- * per task, walked normally.
+ * per task, walked normally. dsh: its cost ledger, and each session's format-4 log (./dsh-log).
  */
 const isLog = (source: LogRoot["source"], name: string): boolean =>
   source === "zcode" ? name === "db.sqlite" : source === "kimi" ? name === "wire.jsonl"
-  : name.endsWith(".jsonl") && (source !== "codex" || name.startsWith("rollout-")) || isTaskMessages(source, name)
-  || (source === "dsh" && name === "ledger.json");
+  : source === "dsh" ? name === "ledger.json" || isDshLogName(name)
+  : name.endsWith(".jsonl") && (source !== "codex" || name.startsWith("rollout-")) || isTaskMessages(source, name);
+/** The dsh ledger is read before the dsh session logs (`dshClaim`); otherwise the order is kept. */
+const ledgerFirst = (a: LogFile, b: LogFile): number => Number(isDshLedger(b)) - Number(isDshLedger(a));
 /** A sub-agent's log (`<session>/subagents/<agent>.jsonl`): its parent session's, never the place a prompt is logged. */
 const subagentLog = (source: LogRoot["source"], path: string): boolean => (source === "claude" || source === "codebuddy") && basename(dirname(path)) === "subagents";
 /** A Grok session group's working directory, from its URL-encoded name; null when the name is not one (a long cwd's slug). */
@@ -130,11 +134,28 @@ export class TokenIngester {
     }
   }
   private changed(): void { this.options.onChange?.(); }
-  private consume(candidate: Candidate, previous: Candidate | null, phase: "original" | "fork" | "all", settled?: Candidate | null, fresh = false): void {
+  /**
+   * dsh keeps the same usage twice where its cost ledger exists (an unpublished build's day totals) beside its session logs, so a
+   * dsh session counts from one of them: the first to count it claims it, and the other's calls for that session are dropped. A
+   * claim is a key in the dedupe index dated by the session's newest call, kept and pruned with the keys of its calls. The ledger
+   * is read first, so the sessions it counted before the logs were read keep coming from it, and its re-reads never add a
+   * session the logs already count; it lists a session only once that session's day is over, so a new session claims its log.
+   * A subagent's log is left to the ledger too when the ledger counts the session that created it, whose row may hold its usage.
+   */
+  private dshClaim(call: LedgerCall, file: LogFile): boolean {
+    const claim = (from: "ledger" | "log", id: string) => callKey([`dsh-${from}-session`, id]), ledger = isDshLedger(file);
+    if (this.seen.has(claim(ledger ? "log" : "ledger", call.sessionId))) return false;
+    if (!ledger && file.state.parentThread && this.seen.has(claim("ledger", file.state.parentThread))) return false;
+    const own = claim(ledger ? "ledger" : "log", call.sessionId);
+    this.seen.set(own, Math.max(this.seen.get(own) ?? call.at, call.at));
+    return true;
+  }
+  private consume(candidate: Candidate, previous: Candidate | null, phase: "original" | "fork" | "all", settled?: Candidate | null, fresh = false, file?: LogFile): void {
     if (settled?.accepted) this.options.onSettle?.(settled.call);
     const call = candidate.call;
     if (call.at < this.now() - 400 * DAY || call.at > this.now() + DAY) return;
     if ((phase === "original" && candidate.forked) || (phase === "fork" && !candidate.forked)) return;
+    if (call.source === "dsh" && file && !this.dshClaim(call, file)) { this.diagnostics.duplicates++; return; }
     if (previous?.accepted && previous.call.key === call.key) {
       candidate.accepted = true;
       if (call.at === previous.call.at && call.start === previous.call.start && call.output === previous.call.output && call.reasoning === previous.call.reasoning &&
@@ -267,7 +288,8 @@ export class TokenIngester {
     // every one has that name: one deleted and another session's written over the same inode is a new file (r3-F3).
     if (!stopped) {
       const gone = new Map<string, LogFile>();
-      for (const [path, file] of this.files) if (!found.has(path) && file.source !== "grok" && file.source !== "kimi" && file.source !== "zcode") gone.set(`${file.source}:${file.dev}:${file.ino}:${basename(path)}`, file);
+      // dsh names every session's log alike (`session.v4.jsonl.zstd`) and never moves one: a reused inode is another session's.
+      for (const [path, file] of this.files) if (!found.has(path) && file.source !== "grok" && file.source !== "kimi" && file.source !== "zcode" && file.source !== "dsh") gone.set(`${file.source}:${file.dev}:${file.ino}:${basename(path)}`, file);
       if (gone.size) candidates = candidates.filter(({ path, root, source, details }) => {
         const key = `${source}:${details.dev}:${details.ino}:${basename(path)}`, file = gone.get(key);
         if (!file) return true;
@@ -298,12 +320,12 @@ export class TokenIngester {
     this.scanned = { startedAt, cut };
     if (!cut) for (const source of new Set(this.roots.map(root => root.source))) if (!this.roots.some(root => root.source === source && root.error !== null)) this.clean.set(source, startedAt);
     this.linked = stopped ? { ids: new Set([...this.linked.ids, ...linked.ids]), sources: new Set([...this.linked.sources, ...linked.sources]) } : linked;
-    added.sort((a, b) => a.mtime - b.mtime || a.path.localeCompare(b.path));
+    added.sort((a, b) => ledgerFirst(a, b) || a.mtime - b.mtime || a.path.localeCompare(b.path));
     return added;
   }
   private async read(file: LogFile, phase: "original" | "fork" | "all", progress = false): Promise<void> {
     const oldState = file.state, fresh = !file.imported && this.freshFiles.has(file.path);
-    const sink: CallSink = (call, previous, _file, settled) => this.consume(call, previous, phase, settled, fresh);
+    const sink: CallSink = (call, previous, from, settled) => this.consume(call, previous, phase, settled, fresh, from);
     const onBytes = (bytes: number) => {
       this.diagnostics.bytesRead += bytes;
       if (progress) this.backfill.bytesDone = Math.min(this.backfill.bytes, this.backfill.bytesDone + bytes);
@@ -355,7 +377,8 @@ export class TokenIngester {
   }
   private noteThread(file: LogFile): void {
     const { threadId, parentThread } = file.state;
-    if (file.source === "codex" && threadId && parentThread) this.options.onThread?.(threadId, parentThread);
+    // A Codex subagent thread, or a dsh subagent's session: the session that spawned it (data.rootSession).
+    if ((file.source === "codex" || file.source === "dsh") && threadId && parentThread) this.options.onThread?.(threadId, parentThread);
   }
   /**
    * Codex rollouts read before 2.13 were parsed without their subagent parent. Their first line (`session_meta`, at most
@@ -404,7 +427,7 @@ export class TokenIngester {
   backfillAll(): Promise<void> {
     const run = this.pending.then(async () => {
       await this.scan();
-      const files = [...this.files.values()].sort((a, b) => a.mtime - b.mtime || a.path.localeCompare(b.path));
+      const files = [...this.files.values()].sort((a, b) => ledgerFirst(a, b) || a.mtime - b.mtime || a.path.localeCompare(b.path));
       this.backfill.files = files.length; this.backfill.filesDone = 0;
       this.backfill.bytes = files.reduce((n, f) => n + f.size, 0);
       this.backfill.bytesDone = files.reduce((n, f) => n + Math.min(f.offset, f.size), 0);

@@ -1,6 +1,7 @@
 import { basename, dirname } from "node:path";
 import type { TokenSource } from "../../shared/tokens";
 import { parseKimiLine } from "./kimi-parser";
+import { dshSessionId, isDshLogName, parseDshLogLine } from "./dsh-log";
 import type { Candidate, CallSink, LedgerCall, LogFile, ParserState } from "./types";
 import { callKey, count, object, text, validStart, type ObjectValue } from "./values";
 export { callKey, validStart } from "./values";
@@ -46,6 +47,8 @@ export function initialParser(path: string, parentSession: string | null, source
   else if (opencodeSession !== null) sessionId = opencodeSession;
   else if (clineSession !== null) sessionId = clineSession;
   else if (source === "pi" || source === "omp") sessionId = piSessionId(name);
+  // dsh: a session log sits in a directory named after its session (the header's id confirms it).
+  else if (source === "dsh" && isDshLogName(basename(path))) sessionId = dshSessionId(path);
   else if (name.startsWith("rollout-")) sessionId = name.match(/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i)?.[1] ?? name;
   else sessionId = name;
   return { sessionId: sessionId.slice(0, 256), cwd: "", model: null, inputAt: null, lastTotal: null, open: null, openInputAt: null,
@@ -374,7 +377,9 @@ export function parseClineDoc(content: string, file: LogFile, sink: CallSink): b
  * before today is final even when it is the ledger's newest entry (intermittent use never rewrites it), so the seen
  * index, not the position, keeps the re-reads from counting days twice. The route key is the model (`route:model`,
  * e.g. `dsh:deepseek-v4`). No per-call timestamps and no working directory — at is the session's own time and the
- * project column stays empty.
+ * project column stays empty. The ledger comes from a dsh build that was never published (no npm release writes it); every
+ * dsh keeps its session logs (./dsh-log), which hold the same usage per call. A session counts from one of the two: the
+ * ingester gives it to whichever counts it first, and reads the ledger first (`dshClaim`).
  */
 /** dsh writes its day keys on this device: a day is open under the local or the UTC calendar until that calendar moves on. */
 export function dshToday(now = new Date()): string {
@@ -413,12 +418,17 @@ export function parseDshLedger(content: string, file: LogFile, sink: CallSink): 
     }
   }
   state.day = dshDayStamp();
+  // Parsed by a reader that records which sessions the ledger counts (ingester `dshClaim`): a ledger state saved before that
+  // is parsed once more, so the sessions it counted keep coming from it and are not counted again from their logs.
+  state.metaSeen = true;
   return true;
 }
 
 /** A cheap discriminator precedes JSON.parse; parsed objects never escape this function. */
 export function parseLine(line: string, file: LogFile, sink: CallSink): void {
   if (file.source === "kimi") { parseKimiLine(line, file, sink); return; }
+  // dsh: a session log written as plain lines (`compression: none`); its Zstandard form is read frame by frame (reader.ts).
+  if (file.source === "dsh") { parseDshLogLine(line, file, sink); return; }
   if (file.source === "pi" || file.source === "omp") { parsePiLine(line, file, sink); return; }
   if (file.source === "qoder") { parseQoderLine(line, file, sink); return; }
   if (file.source === "codebuddy") { parseCodebuddyLine(line, file, sink); return; }

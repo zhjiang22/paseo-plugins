@@ -59,7 +59,8 @@ function freshFile(file: LogFile): LogFile {
 function copy(candidate: Candidate): Candidate { return { forked: candidate.forked, call: { ...candidate.call } }; }
 const databaseReader = (file: LogFile) => isOpendencodeDb(file) || isMimoDb(file) ? readOpendencodeDb : isHermesDb(file) ? readHermesStateDb : null;
 function merge(previous: Candidate, next: Candidate, contiguous = false): Candidate {
-  if (next.call.source === "kimi") return copy(next); // A corrected usage.record replaces the same request sample.
+  // A corrected usage.record replaces the same request sample; so does a dsh attempt's later report (./dsh-log).
+  if (next.call.source === "kimi" || next.call.source === "dsh") return copy(next);
   if (previous.forked !== next.forked) return copy(previous.forked ? next : previous);
   const at = Math.max(previous.call.at, next.call.at);
   return { forked: previous.forked, call: { ...previous.call, at,

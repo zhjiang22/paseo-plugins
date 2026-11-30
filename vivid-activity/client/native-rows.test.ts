@@ -494,6 +494,10 @@ describe("0.11.0: 淡出强度 (strength)", () => {
     // 运行中的段头（「前面 N 步」）代表还在进行的活动：不淡。
     expect(cardStyle(foldRow({ mode: "earlier", durationMs: null }, ready("dim"))).opacity).toBeUndefined();
     expect(cardStyle(foldRow({}, ready("full"))).opacity).toBeUndefined();
+    const earlierWithFails = foldRow({ mode: "earlier", hidden: 5, failed: 3, durationMs: null }, ready("full"));
+    const labelText = earlierWithFails.map(textOf).join(" ");
+    expect(labelText).toContain("前面 5 步");
+    expect(labelText).toContain("失败 3");
   });
 });
 
@@ -779,6 +783,15 @@ describe("0.11.0: 设置预览面板", () => {
     expect(out).toContain("npm ci --omit=dev");
     expect(out).toContain("4 步");
     expect(out).toContain("本轮 输入 12k");
+  });
+
+  it("keeps the failed fold sample collapsed in the preview when foldFailed is on", () => {
+    const autoExpanded = text(draw(ready({ fold: true, foldFailed: false, expansion: { shell: "failures" } })));
+    expect(autoExpanded).toContain("含失败——自动展开");
+    const collapsed = text(draw(ready({ fold: true, foldFailed: true, expansion: { shell: "failures" } })));
+    expect(collapsed).toContain("4 步");
+    expect(collapsed).toContain("失败 1");
+    expect(collapsed).not.toContain("含失败——自动展开");
   });
 
   it("renders the mock turn without negative card margins (the panel has no Paseo spacing to offset, so negatives would overlap rows)", () => {

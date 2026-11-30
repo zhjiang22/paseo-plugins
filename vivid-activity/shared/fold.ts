@@ -52,6 +52,8 @@ export interface FoldOptions {
   scope: "all" | "reasoning";
   /** 「完成后折叠连续的思考与工具行」. Off: everything stays visible (foreground notices still merge). */
   enabled: boolean;
+  /** Fold failed steps with completed ones: running segments fold earlier failures into 「前面 N 步」 and finished failed segments start collapsed. */
+  foldFailed?: boolean;
   /** The Agent's turn is running: the trailing segment is still growing. */
   agentRunning: boolean;
   /** The user's choice for a segment id; undefined = default (collapsed). */
@@ -464,8 +466,8 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
       const failedNotices = foldable.filter((step) => step.notice && step.status === "failed" && visible(step)).length;
       const failed = loaded.filter((step) => step.status === "failed").length + failedNotices;
       // 0.11.0:「失败」段自动展开（此前从未手动开合过，reader 返回 undefined）：失败行与失败清单直接可见。
-      // 用户显式开合（true/false）优先，收起的失败段保持紧凑。
-      const expanded = userExpanded ?? failed > 0;
+      // 用户显式开合（true/false）优先；开启 foldFailed 时失败段也默认保持收起。
+      const expanded = userExpanded ?? (!options.foldFailed && failed > 0);
       // Expanded, the summary heads the steps: on the first projected one (the first one before Paseo projects any).
       // Collapsed, it stays on the row it was projected on (Paseo keeps its reading position on rows it holds); else it goes
       // on the first projected step or, before Paseo projects any, on the last, which Paseo pages in first.
@@ -509,14 +511,16 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
       recent.add(step);
       if (isPresent(step, options)) kept += 1;
     }
-    const earlier = foldable.filter((step) => !recent.has(step) && !step.ambiguous && !live(step) && step.status !== "failed");
+    const earlier = foldable.filter((step) => !recent.has(step) && !step.ambiguous && !live(step) && (options.foldFailed || step.status !== "failed"));
     const earlierSteps = earlier.filter((step) => !step.notice && isPresent(step, options));
     if (earlierSteps.length < minHidden) continue;
-    // 运行中的段头没有失败计数（失败行保持显示，不计入 earlier）：自动展开只看用户显式开合。
+    // 运行中的段头默认保持收起（用户显式开合优先）；开启 foldFailed 时把收进 earlier 的失败数标在摘要上。
     const expanded = userExpanded ?? false;
     const shown = (step: Step) => isPresent(step, options);
     const anchor = (expanded ? undefined : keptAnchor(earlier, shown, options.anchored)) ?? earlier.find(shown);
     if (!anchor) continue;
+    const failedNotices = earlier.filter((step) => step.notice && step.status === "failed" && isPresent(step, options)).length;
+    const failed = earlierSteps.filter((step) => step.status === "failed").length + failedNotices;
     const summary: FoldSummary = {
       segment: id,
       mode: "earlier",
@@ -524,7 +528,7 @@ export function planFolds(rows: readonly IndexRow[], options: FoldOptions): Fold
       steps: countable.filter((step) => isPresent(step, options)).length,
       hidden: earlierSteps.length,
       counts: countLooks(earlierSteps),
-      failed: 0,
+      failed,
       canceled: earlierSteps.filter((step) => step.status === "canceled").length,
       durationMs: null,
       endedAt: null,

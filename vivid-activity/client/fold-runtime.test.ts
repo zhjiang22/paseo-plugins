@@ -528,6 +528,39 @@ describe("fold runtime", () => {
     expect(runtime.roleFor("t:a").kind).toBe("fold");
   });
 
+  it("folds earlier failed steps immediately when foldFailed is toggled on, and restores them when turned off", async () => {
+    const { clock, timeline, runtime, project, nudges } = setup();
+    timeline.append(user);
+    timeline.append(shell("a", "completed"));
+    timeline.append(shell("b", "failed"));
+    timeline.append(shell("c", "completed"));
+    timeline.append(shell("d", "completed"));
+    timeline.append(shell("e", "running"));
+    timeline.setRunning(true);
+    project("t:a", "t:b", "t:c", "t:d", "t:e");
+    runtime.acquire("agent-1");
+    await clock.advance(1_000);
+    project("t:a", "t:b", "t:c", "t:d", "t:e");
+    // Default off: only "a" is eligible (below minHidden=2), so "b" stays visible.
+    expect(runtime.roleFor("t:a")).toEqual(SHOW);
+    expect(runtime.roleFor("t:b")).toEqual(SHOW);
+
+    const before = nudges();
+    runtime.setSettings({ foldFailed: true });
+    await clock.advance(0);
+    const role = runtime.roleFor("t:a");
+    expect(role.kind).toBe("fold");
+    if (role.kind === "fold") expect(role.summary).toMatchObject({ mode: "earlier", hidden: 2, failed: 1, expanded: false });
+    expect(runtime.roleFor("t:b")).toEqual({ kind: "hide" });
+    expect(nudges()).toBe(before + 1);
+
+    project("t:a", "t:b", "t:c", "t:d", "t:e");
+    runtime.setSettings({ foldFailed: false });
+    await clock.advance(0);
+    expect(runtime.roleFor("t:b")).toEqual(SHOW);
+    expect(nudges()).toBe(before + 2);
+  });
+
   it.each([true, false])("protects a contested key shared by two agents (already projected: %s)", async (seen) => {
     const clock = fakeClock();
     const one = fakeTimeline("e1");

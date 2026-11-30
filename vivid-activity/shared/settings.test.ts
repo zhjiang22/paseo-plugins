@@ -38,6 +38,7 @@ describe("activity settings", () => {
     // 0.11.0 的新键取默认值。
     expect(state.values).toMatchObject({
       sidebar: true,
+      foldFailed: false,
       strength: "full",
       commandColors: "expanded",
       thoughtTailFollow: false,
@@ -128,10 +129,11 @@ describe("activity settings", () => {
     expect(activitySettings.schema.safeParse({ density: "huge" }).success).toBe(false);
   });
 
-  it("hands the folding switch and the scope to the fold runtime", () => {
-    expect(foldFromValues({})).toEqual({ enabled: true, scope: "all" });
-    expect(foldFromValues({ fold: false, takeover: "reasoning" })).toEqual({ enabled: false, scope: "reasoning" });
+  it("hands the folding switches and the scope to the fold runtime", () => {
+    expect(foldFromValues({})).toEqual({ enabled: true, foldFailed: false, scope: "all" });
+    expect(foldFromValues({ fold: false, foldFailed: true, takeover: "reasoning" })).toEqual({ enabled: false, foldFailed: true, scope: "reasoning" });
     expect(foldFromValues({ fold: "yes" })).toBeNull();
+    expect(foldFromValues({ foldFailed: "yes" })).toBeNull();
   });
 
   it("keeps finished rows at full strength by default, also for settings stored before 0.11.0", () => {

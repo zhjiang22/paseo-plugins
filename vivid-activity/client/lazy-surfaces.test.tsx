@@ -55,6 +55,20 @@ describe("lazy activity surfaces", () => {
     expect(host.settings.save).toHaveBeenCalledWith(expect.objectContaining({ takeover: "off" }), "revision-1");
   });
 
+  it("saves foldFailed changes, forwards them to the runtime, and disables the switch when folding is off", async () => {
+    let rendered = renderSettings();
+    const foldFailedSwitch = rendered.find((entry) => entry.type === "SettingsSwitch" && entry.props.label === "一并折叠失败步骤")!;
+    expect(foldFailedSwitch.props).toMatchObject({ value: false, disabled: false });
+    foldFailedSwitch.props.onValueChange(true);
+    await settle();
+    expect(host.settings.save).toHaveBeenCalledWith(expect.objectContaining({ foldFailed: true }), "revision-1");
+    expect(actions.onFoldSettings).toHaveBeenCalledWith({ foldFailed: true });
+
+    host.settings.values = { ...host.settings.values, fold: false };
+    rendered = renderSettings();
+    expect(rendered.find((entry) => entry.type === "SettingsSwitch" && entry.props.label === "一并折叠失败步骤")!.props.disabled).toBe(true);
+  });
+
   it("does not apply unsaved settings when a concurrent revision loses", async () => {
     host.settings.save.mockResolvedValue(false);
     const rendered = renderSettings();

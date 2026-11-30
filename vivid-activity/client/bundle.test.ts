@@ -102,8 +102,10 @@ describe("client mobile bundle compatibility", () => {
     // segment-ID handoff across prepended pages (client/fold-runtime.ts, about 2.2 KiB). 394 → 395 KiB for its review
     // fixes (402 686 → 403 782 bytes, +1 096 bytes): reading a projected summary back from its signature, a summary
     // folded ahead that keeps its count while the rest of its segment loads (shared/fold.ts), and the keys of forgotten
-    // Agents that no longer start reads of older pages (client/fold-runtime.ts).
-    expect(Buffer.byteLength(bundle)).toBeLessThanOrEqual(395 * 1024);
+    // Agents that no longer start reads of older pages (client/fold-runtime.ts). 395 → 396 KiB for the optional
+    // foldFailed setting (403 782 → 404 636 bytes, +854 bytes): schema default and foldFromValues (shared/settings.ts),
+    // earlier/done failed folding branches (shared/fold.ts), and runtime wiring (client/fold-runtime.ts).
+    expect(Buffer.byteLength(bundle)).toBeLessThanOrEqual(396 * 1024);
     expect(bundle).toContain("function ChangeStat");
     expect(bundle).toContain("function TurnTokens");
     expect(bundle).not.toMatch(/function (?:RunningLoader|LoaderFrame|FoldChanges|sparkleStops|shiftStops)\b/);

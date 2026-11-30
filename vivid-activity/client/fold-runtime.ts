@@ -197,8 +197,8 @@ function sameChanges(left: IndexRow, right: IndexRow): boolean {
 
 export interface FoldRuntime {
   configure(deps: FoldDeps | null): void;
-  settings(): { enabled: boolean; scope: TakeoverScope };
-  setSettings(next: { enabled?: boolean; scope?: TakeoverScope }): void;
+  settings(): { enabled: boolean; foldFailed: boolean; scope: TakeoverScope };
+  setSettings(next: { enabled?: boolean; foldFailed?: boolean; scope?: TakeoverScope }): void;
   /** Transformer side (synchronous, runs while Paseo projects). */
   roleFor(key: string): FoldRole;
   hasSeen(key: string): boolean;
@@ -243,6 +243,7 @@ export interface FoldRuntime {
 export function createFoldRuntime(): FoldRuntime {
   let deps: FoldDeps | null = null;
   let enabled = true;
+  let foldFailed = false;
   let scope: TakeoverScope = "all";
   const agents = new Map<string, AgentFolds>();
   /** key → agentId → role (several agents may claim one key: forks share history). */
@@ -668,6 +669,7 @@ export function createFoldRuntime(): FoldRuntime {
       ? planFolds(agent.rows, {
           scope: planScope,
           enabled,
+          foldFailed,
           agentRunning: agent.running ?? true,
           expanded: (segment) => expandedState.get(agent.agentId)?.get(expandKey(agent, segment)),
           present: (key) => seen.has(key),
@@ -788,13 +790,15 @@ export function createFoldRuntime(): FoldRuntime {
       deps = next;
     },
     settings() {
-      return { enabled, scope };
+      return { enabled, foldFailed, scope };
     },
     setSettings(next) {
       const nextEnabled = next.enabled ?? enabled;
+      const nextFoldFailed = next.foldFailed ?? foldFailed;
       const nextScope = next.scope ?? scope;
-      if (nextEnabled === enabled && nextScope === scope) return;
+      if (nextEnabled === enabled && nextFoldFailed === foldFailed && nextScope === scope) return;
       enabled = nextEnabled;
+      foldFailed = nextFoldFailed;
       scope = nextScope;
       for (const agent of agents.values()) recompute(agent, "now");
     },

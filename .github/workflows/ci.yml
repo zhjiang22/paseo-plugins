@@ -1,0 +1,167 @@
+# Plugin CI. Every top-level directory with a paseo-plugin.json is a plugin and its own npm project
+# (see the root README), so a new plugin is picked up without editing this file. Each plugin is
+# installed with npm ci, type-checked, and unit-tested twice: in UTC, the runner's zone, and in
+# America/Los_Angeles, because tests that depend on the time zone have slipped in before. Plugins
+# whose package.json has a test:ui script also run their Playwright UI tests in a job of their own.
+#
+# Node 22 meets the plugins' "engines" (claude-theme and ferry need >=22.6), and project-notes
+# bundles its CLI for node22.
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces the run of the previous one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  plugins:
+    name: List plugins
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      plugins: ${{ steps.list.outputs.plugins }}
+      ui: ${{ steps.list.outputs.ui }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: List plugins and UI test jobs
+        id: list
+        run: |
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'EOF'
+          import { existsSync, readdirSync, readFileSync } from "node:fs";
+          const plugins = readdirSync(".").filter((name) => existsSync(`${name}/paseo-plugin.json`)).sort();
+          // Each UI suite drives one browser against one preview server. Agent Observatory's has
+          // five viewport projects of 75 tests each (about 15 minutes in a row), so each project
+          // gets its own job: Playwright shards a single test file by project.
+          const shards = { "agent-observatory": 5 };
+          const ui = plugins
+            .filter((name) => JSON.parse(readFileSync(`${name}/package.json`, "utf8")).scripts?.["test:ui"])
+            .flatMap((plugin) => {
+              const total = shards[plugin] ?? 1;
+              return Array.from({ length: total }, (_, index) => ({
+                plugin,
+                shard: `${index + 1}/${total}`,
+                label: total > 1 ? `${plugin} UI ${index + 1}/${total}` : `${plugin} UI`,
+              }));
+            });
+          console.log(`plugins=${JSON.stringify(plugins)}`);
+          console.log(`ui=${JSON.stringify(ui)}`);
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  test:
+    name: ${{ matrix.plugin }}
+    needs: plugins
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.plugins.outputs.plugins) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.plugin }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.plugin }}/package-lock.json
+
+      - name: Install dependencies
+        id: install
+        run: npm ci
+
+      # The checks below run even when an earlier one failed, so one run shows every failure.
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run typecheck
+
+      # server-browser's unit tests start real Chromium through the host runtime that
+      # scripts/setup-runtime.mjs installs (the locked runtime-deps packages, install scripts off).
+      # That first run exits 1 because no Chromium is on disk yet; the runtime's own Playwright then
+      # installs Chromium and its headless shell with the Ubuntu libraries they need, and --check
+      # confirms the packages and the browser.
+      - name: Set up the server-browser host runtime
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.plugin == 'server-browser' }}
+        run: |
+          runtime="$HOME/.local/share/paseo-server-browser"
+          node scripts/setup-runtime.mjs || test -f "$runtime/node_modules/playwright/cli.js"
+          node "$runtime/node_modules/playwright/cli.js" install --with-deps chromium chromium-headless-shell
+          node scripts/setup-runtime.mjs --check
+
+      - name: Unit tests (UTC)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          TZ: UTC
+        run: npm test
+
+      - name: Unit tests (America/Los_Angeles)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          TZ: America/Los_Angeles
+        run: npm test
+
+  ui:
+    name: ${{ matrix.label }}
+    needs: plugins
+    if: needs.plugins.outputs.ui != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plugins.outputs.ui) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.plugin }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.plugin }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The plugin's own Playwright version, headless shell only (the UI tests run headless).
+      - name: Install Chromium
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: UI tests
+        run: npm run test:ui -- --shard=${{ matrix.shard }}
+
+      - name: Upload Playwright results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-${{ matrix.plugin }}-${{ strategy.job-index }}
+          path: ${{ matrix.plugin }}/test-results/
+          if-no-files-found: ignore
+          retention-days: 7

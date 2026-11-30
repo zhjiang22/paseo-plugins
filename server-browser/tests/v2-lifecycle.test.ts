@@ -21,6 +21,19 @@ async function metadata(manager:BrowserManager, workspaceId:string):Promise<Meta
   return JSON.parse(await readFile(manager.metadataPath(workspaceId), 'utf8')) as Metadata;
 }
 
+// A recovery removes session.json with the old browser and writes the new browser's only after it reports running, so a read
+// right after the state says running can find no file. Wait for the file of the browser that replaced `previous`.
+async function recoveredMetadata(manager:BrowserManager, workspaceId:string, previous:Metadata, timeout=20_000):Promise<Metadata> {
+  const deadline=Date.now()+timeout;
+  let last:Metadata|undefined;
+  while(Date.now()<deadline) {
+    last=await metadata(manager, workspaceId).catch(()=>undefined);
+    if(last && last.epoch!==previous.epoch)return last;
+    await pause(75);
+  }
+  assert.fail(`session.json was not rewritten for the recovered browser: ${JSON.stringify({previousEpoch:previous.epoch, last:last && {epoch:last.epoch, browserPid:last.browserPid}})}`);
+}
+
 async function stateWhen(manager:BrowserManager, workspaceId:string, predicate:(state:BrowserSession)=>boolean, timeout=20_000):Promise<BrowserSession> {
   const deadline=Date.now()+timeout;
   let last:BrowserSession|undefined;
@@ -163,7 +176,11 @@ test('v2 restores saved login, pages and settings after a crash without repeatin
     await protectedPage.getByText('Receipt 1',{exact:true}).waitFor();
     assert.equal(site.counts.commits,1);
     const before=await killOwnBrowser(manager,workspaceId);
-    const recovered=await stateWhen(manager,workspaceId,state=>state.status==='running' && (state.runtime?.recoveryCount??0)>=1);
+    await stateWhen(manager,workspaceId,state=>state.status==='running' && (state.runtime?.recoveryCount??0)>=1);
+    // state() reads each tab before it reads the status, so the poll that first sees the recovery can hold tabs from the middle of
+    // it (the second one still on about:blank, or none active). Recovery reports running only after every saved tab has loaded,
+    // so a state read from here on shows what it restored.
+    const recovered=await manager.state(workspaceId);
     assert.equal(recovered.url,`${site.origin}/private`);
     assert.equal(recovered.title,'Authenticated fixture');
     assert.equal(recovered.mode,'agent');
@@ -174,8 +191,9 @@ test('v2 restores saved login, pages and settings after a crash without repeatin
     assert.equal(recovered.tabs.length,2);
     assert(recovered.tabs.some(tab=>tab.url===`${site.origin}/private` && tab.pinned));
     assert(recovered.tabs.some(tab=>tab.url===`${site.origin}/notes`));
-    assert.notEqual((await metadata(manager,workspaceId)).browserPid,before.browserPid);
-    assert.notEqual((await metadata(manager,workspaceId)).epoch,before.epoch);
+    const after=await recoveredMetadata(manager,workspaceId,before);
+    assert.notEqual(after.browserPid,before.browserPid);
+    assert.notEqual(after.epoch,before.epoch);
     assert.equal(site.counts.logins,1,'A saved authenticated cookie is reused without another login');
     assert.equal(site.counts.commits,1,'Crash recovery never replays the prior POST or button click');
     await client.close().catch(()=>{}); client=undefined;
@@ -217,10 +235,12 @@ test('v2 recovery backs off and stops after its bounded retry budget', {timeout:
     const delays:number[]=[];
     for(let attempt=1;attempt<=3;attempt++) {
       const started=Date.now();
-      await killOwnBrowser(manager,workspaceId);
+      const killed=await killOwnBrowser(manager,workspaceId);
       const recovered=await stateWhen(manager,workspaceId,state=>state.status==='running' && state.runtime?.recoveryCount===attempt,20_000);
       assert.equal(recovered.runtime?.recoveryCount,attempt);
       delays.push(Date.now()-started);
+      // The next kill reads the recovered browser's session.json.
+      await recoveredMetadata(manager,workspaceId,killed);
     }
     assert(delays[0]>=500,'The first recovery is delayed instead of spinning immediately');
     assert(delays[2]>=5_000,'Repeated exits receive a materially longer backoff');

@@ -624,22 +624,30 @@ describe("0.11.0: 思考行尾随窗口", () => {
   });
 
   it("windows whole steps and keeps their original numbers", () => {
-    const paragraphs = Array.from({ length: 12 }, (_, index) => `第${index + 1}步的内容`);
+    // Only text with bold summary titles is split into steps.
+    const paragraphs = Array.from({ length: 12 }, (_, index) => `**标题${index + 1}**\n\n第${index + 1}步的内容`);
     const out = outputOf(draw(paragraphs.join("\n\n"), ready({ thoughtTailFollow: true, thoughtTailLines: 5 })));
-    // 无粗体标题的步骤只显示「第 N 步」标签（ui.step），正文单独渲染。
-    expect(out).toContain("第 8 步");
+    expect(out).toContain("8. 标题8");
     expect(out).toContain("第8步的内容");
-    expect(out).toContain("第 12 步");
+    expect(out).toContain("12. 标题12");
     expect(out).toContain("第12步的内容");
     // 只渲染尾窗 5 步：头部步骤的正文与越界序号都不得出现。
     expect(out).not.toContain("第1步的内容");
     expect(out).not.toContain("第7步的内容");
-    expect(out).not.toContain("第 7 步");
-    expect(out).not.toContain("第 19 步");
+    expect(out).not.toContain("7. 标题7");
+    expect(out).not.toContain("19. ");
+  });
+
+  it("renders untitled paragraphs as one block without step labels", () => {
+    const paragraphs = Array.from({ length: 3 }, (_, index) => `第${index + 1}段`);
+    const out = outputOf(draw(paragraphs.join("\n\n"), ready({})));
+    expect(out).toContain("第1段");
+    expect(out).toContain("第3段");
+    expect(out).not.toContain("第 1 步");
   });
 
   it("marks the newest global step active while streaming, never an older windowed one", () => {
-    const paragraphs = Array.from({ length: 12 }, (_, index) => `第${index + 1}步的内容`);
+    const paragraphs = Array.from({ length: 12 }, (_, index) => `**标题${index + 1}**\n\n第${index + 1}步的内容`);
     const drawAt = (phase: "streaming" | "complete", settings: unknown) => withSettings(settings, () => render({ type: ui.ReasoningText, props: { text: paragraphs.join("\n\n"), phase, theme: fullTheme, palette: palette(), styles: styles() } }));
     // active 步骤 = 空心呼吸点（transparent 底）。
     const subtreeHasActiveDot = (node: Host): boolean => {

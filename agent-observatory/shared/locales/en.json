@@ -3335,5 +3335,22 @@
     "title": "Display",
     "runningBar": "Running session progress bar",
     "runningBarHint": "A thin bar sweeps across the top of a session's detail while it runs. Turning it off leaves the status pill and timer in place."
+  },
+  "coreAllHosts": {
+    "tab": "All hosts",
+    "thisHost": "{host} (this host)",
+    "loading": "Loading",
+    "failed": "Can't read",
+    "connecting": "Connecting",
+    "offline": "Offline",
+    "error": "Connection error",
+    "hostCounts": "{host}: needs you {attention}, running {running}",
+    "hostState": "{host}: {state}",
+    "failedDetail": "{state} ({error})",
+    "row": "{title}, {state}, on {host}",
+    "emptyTitle": "Nothing needs you or is running on your connected hosts",
+    "emptyMessage": "Approvals, questions, errors, unread results and running sessions from every connected host show up here.",
+    "note": "Rows from other hosts show what Paseo reports there and open on their own host. Replies awaiting you, stops, snoozes and token use stay on each host's own board.",
+    "openOnHost": "Open it in Paseo on {host}."
   }
 }

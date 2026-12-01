@@ -50,6 +50,9 @@ import { LiveDot, PhaseLegend, StatusChip, hueColor } from "./status";
 import { FilterSheet, ProjectSheet, RangeSheet, readFilterNames, sessionScopeNames, type FilterState, type SessionScope } from "./filters";
 import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Sheet, Skeleton, Spacer, SplitView, SyncStatus, Toolbar, fontSize, hairline, hueFor, radius, space, useCompactLayout, type MenuAction } from "./kit";
 import { checkoutName, statusNames, Switch, useClock } from "./ui";
+import { AllHostsView, useOtherHosts } from "./all-hosts";
+import { canReachOtherHosts, useHostList } from "./hosts";
+import { buildAllHosts, otherHosts, rowTarget, type HostRow } from "../shared/all-hosts";
 import { tint, tintAlpha } from "./status";
 import type { ScheduleFocus } from "./schedule-focus";
 
@@ -58,8 +61,8 @@ type DashboardProps = PluginSurfaceProps & { workspaceId?: string; initialAgentI
   /** Paseo 0.11 screen params: `agent` selects one Agent, `focus: "attention"` shows 需要处理 (from the sidebar's popover). */ params?: Readonly<Record<string, string>> };
 type ScheduleLink = { onOpenSchedules?: (focus: ScheduleFocus) => void };
 export type ObservatoryData = ReturnType<typeof useObservatory>;
-/** 会话 · 看板 · Token · 明细 (internal value "analytics") · 横评 · 事件 · 分析 */
-export type DashboardTab = "agents" | "board" | "tokens" | "analytics" | "compare" | "activity" | "insights";
+/** 会话 · 所有主机 (only with another host added) · 看板 · Token · 明细 (internal value "analytics") · 横评 · 事件 · 分析 */
+export type DashboardTab = "agents" | "hosts" | "board" | "tokens" | "analytics" | "compare" | "activity" | "insights";
 export type { DashboardRow } from "../shared/dashboard-model";
 const noSnoozes: CompletionSnooze[] = [];
 // Set when the overview opens the archive page or returns from it; only such a return restores the list position.
@@ -138,6 +141,11 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
   const [hubPushed, setHubPushed] = useState(false);
   const [statsRange, setStatsRange] = useState<StatsRange>("30d");
   const [dimension, setDimension] = useState<BreakdownDimension>("models");
+  // 所有主机 (issue #37): offered on the overview once this app has another host. Its other hosts are read only while it shows.
+  const hostList = useHostList();
+  const hostsTab = !archiveMode && !workspaceId && canReachOtherHosts() && otherHosts(hostList, host.id) > 0, hostsShown = hostsTab && tab === "hosts";
+  const otherHostsData = useOtherHosts(hostList, host.id, hostsShown);
+  useEffect(() => { if (tab === "hosts" && !hostsTab) setTab("agents"); }, [tab, hostsTab]);
   const now = useClock(30_000);
   const observing = tab === "analytics" && dimension === "observed";
   // Statistics are read only while 看板 / 明细 / 横评 show them.
@@ -206,6 +214,10 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
   const settingsKnown = !!preferences.snapshot, backgroundWorkspaces = settings.backgroundWorkspaces === true;
   useEffect(() => { if (settingsKnown) onBackgroundWorkspaces?.(backgroundWorkspaces); }, [settingsKnown, backgroundWorkspaces, onBackgroundWorkspaces]);
   const attentionOf = useCallback((agent: AgentRecord) => needsAttention(agent, snoozedAt(agent), { childCompletions: settings.childCompletions }), [snoozedAt, settings.childCompletions]);
+  // This host's rows are the board's own (its 需要处理 rule, snoozes included); other hosts' are what Paseo reports there.
+  const allHosts = useMemo(() => hostsShown ? buildAllHosts({ self: { serverId: host.id, label: host.label }, hosts: hostList, remote: otherHostsData.remote, options: { childCompletions: settings.childCompletions },
+    local: { agents, loading: data.loading, error: data.error, truncated: data.truncated, attention: attentionOf } }) : null,
+  [hostsShown, host.id, host.label, hostList, otherHostsData.remote, settings.childCompletions, agents, data.loading, data.error, data.truncated, attentionOf]);
   // 待回复 counts the Agents waiting on your answer to a question; 待审批 the ones waiting on a permission or plan (opus-F12).
   const liveTally = useCallback((list: readonly AgentRecord[]) => { let attention = 0, approvals = 0, running = 0, unread = 0, snoozed = 0, idle = 0; for (const agent of list) { if (attentionOf(agent)) attention++; const waiting = agent.archivedAt ? null : waitingKind(agent); if (waiting && waiting !== "question") approvals++; if (matchesStatus(agent.status, "running")) running++; if (!agent.archivedAt && (waiting === "question" || (agent.status === "idle" && !agent.pendingPermissionCount))) idle++; if (isUnreadCompletion(agent)) { if (heldBySnooze(agent, snoozedAt(agent))) snoozed++; else unread++; } } return { attention, approvals, running, unread, snoozed, idle }; }, [attentionOf, snoozedAt]);
   const counts = useMemo(() => liveTally(harvestScope), [harvestScope, liveTally]);
@@ -278,6 +290,17 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
   selectRef.current = selectAgent;
   const selectRow = useCallback((agentId: string) => selectRef.current(agentId), []);
   const openFromView = (agentId: string) => { setTab("agents"); selectAgent(agentId); };
+  // A row of 所有主机 opens where it lives: this host's in the detail here, another host's in Paseo on that host, never elsewhere.
+  const openHostRow = (row: HostRow) => {
+    const target = rowTarget(row);
+    if (target.kind === "detail") { openFromView(target.agentId); return; }
+    if (!navigation?.openAgent) { toast.show(t("coreAllHosts.openOnHost", { host: row.hostLabel })); return; }
+    const failed = (error: unknown) => toast.error(t("coreDashboard.couldNotOpenSession", { value1: error instanceof Error ? error.message : t("coreDashboard.tryAgainLater") }));
+    try { Promise.resolve(navigation.openAgent({ agentId: target.agentId, serverId: target.serverId })).catch(failed); } catch (error) { failed(error); }
+  };
+  const openHostRef = useRef(openHostRow);
+  openHostRef.current = openHostRow;
+  const openHost = useCallback((row: HostRow) => openHostRef.current(row), []);
   const nextHarvest = (currentId: string) => { const start = harvestQueue.findIndex(item => item.id === currentId); for (let offset = 1; offset <= harvestQueue.length; offset++) { const index = (Math.max(0, start) + offset) % harvestQueue.length; const item = harvestQueue[index]!; const next = agents.find(agent => agent.id === item.id); if (item.id !== currentId && next && isUnreadCompletion(next) && !stopUnseen(next) && knownCompletionAt(next) === item.token && !isCompletionSnoozed(next, snoozes, Date.now())) { setQueuePosition(index); setSelectedId(item.id); return; } } setSelectedId(null); setHarvestQueue([]); toast.show(t("coreDashboard.allUnreadResultsInThisBatchHave"), { variant: "success" }); };
   // A result or a reply that asks you (待回复): the snooze is tied to it, a newer one shows again (opus-F1).
   const snoozeAgent = async (agent: AgentRecord) => { const token = snoozeToken(agent); if (!token) return; await preferences.mutate({ snooze: { agentId: agent.id, completionAt: token, until: new Date(Date.now() + 3600000).toISOString() } }); toast.show(t("coreDashboard.snoozedFor1HourNewResultsWill")); if (harvestQueue.length) nextHarvest(agent.id); };
@@ -286,7 +309,7 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
     resetFilters(); setRange("all"); setSelectedId(null); setTab("agents");
     if (target === "unread") setReadFilter("unread"); else setStatus(target === "approval" ? "waiting" : target);
   };
-  const refresh = () => { onRefresh(); if (statsTab) void stats.refetch(); if (tokenTab) { void tokens.refetch(); void tokenLive.refetch(); void quota.refetch(); } };
+  const refresh = () => { onRefresh(); if (statsTab) void stats.refetch(); if (tokenTab) { void tokens.refetch(); void tokenLive.refetch(); void quota.refetch(); } if (hostsShown) void otherHostsData.refresh(); };
   const detailQueue = harvestQueue.length ? { index: queuePosition + 1, total: harvestQueue.length } : undefined;
   const detailClosed = () => { setSelectedId(null); setHarvestQueue([]); setEvidenceTarget(null); };
   const openScope = (next: { focus?: "attention"; status?: "running" | "idle"; readFilter?: "unread"; snoozed?: boolean }) => {
@@ -391,6 +414,7 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
   // Each view has its own colours. Phones show the unselected views as coloured icons only.
   const tabs: ViewTab<DashboardTab>[] = [
     { value: "agents", label: t("coreDashboard.sessions2"), icon: "MessagesSquare", colors: ["sky", "blue"], count: !compact && known ? scoped.length : undefined },
+    ...(hostsTab ? [{ value: "hosts" as const, label: t("coreAllHosts.tab"), icon: "Network", colors: ["indigo", "sky"] as const }] : []),
     { value: "board", label: t("coreDashboard.dashboard"), icon: "LayoutDashboard", colors: ["pink", "fuchsia"] },
     { value: "tokens", label: t("coreDashboard.tokens"), icon: "Coins", colors: ["amber", "orange"] },
     { value: "analytics", label: t("coreDashboard.details"), icon: "ChartColumn", colors: ["violet", "indigo"] },
@@ -454,6 +478,7 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
         : tab === "analytics" ? <StatsBreakdown {...statsProps} dimension={dimension} onDimension={setDimension}
           observed={<AnalyticsDashboard theme={theme} hostId={host.id} compact={compact} agents={agents} analytics={analytics} loading={analyticsLoading} error={analyticsError} onSelectAgent={openFromView} onSelectProject={selectProject} />} />
         : tab === "compare" ? <StatsCompare {...statsProps} />
+        : tab === "hosts" ? allHosts ? <AllHostsView theme={theme} view={allHosts} now={now} onOpen={openHost} /> : null
         : tab === "tokens" ? <TokenBoard theme={theme} compact={compact} range={statsRange} onRange={setStatsRange} onRefresh={refresh} tokens={tokens.data} loading={tokens.isPending} error={tokens.error?.message}
           quota={{ data: quota.data, loading: quota.isPending, error: quota.error?.message, onRefresh: () => { void quota.refetch(); } }}
           live={tokenLive.data} liveError={tokenLive.error?.message} liveWindow={liveWindow} onLiveWindow={setLiveWindow} onOpenAgent={openFromView} />

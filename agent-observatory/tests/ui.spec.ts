@@ -2114,3 +2114,107 @@ test.describe("定时运行", () => {
     await noHorizontalOverflow(page);
   });
 });
+
+test.describe("所有主机 (issue #37)", () => {
+  type Hosts = typeof globalThis & { __previewOpenedAgent?: string; __previewOpenedServer?: string | null; __previewHostCalls: Array<{ serverId: string; filter: Record<string, unknown>; subscribe: boolean }>;
+    __previewUpdateHostAgent(serverId: string, agentId: string, changes: object): boolean; __previewSetHostStatus(serverId: string, status: string): void };
+  async function openHosts(page: Page, testInfo: TestInfo, hosts = "several", extra = "") {
+    await page.goto(`${query(testInfo)}&hosts=${hosts}${extra}`);
+    await expect(page.getByRole("button", { name: /^(更多操作|More actions)$/ }).first()).toBeVisible();
+    await page.getByRole("tab", { name: /^(所有主机|All hosts)$/ }).click();
+  }
+  const row = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+  const hostRows = (page: Page, host: string) => page.getByRole("button", { name: new RegExp(`，在 ${host.replace(/[()（）]/g, "\\$&")} 上$`) });
+
+  test("lists what needs you and what runs on every connected host, each row with its host, and says which hosts it cannot read", async ({ page }, testInfo) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    await openHosts(page, testInfo);
+    for (const chip of ["Local development（本机）：需要处理 3，执行中 3", "Build box：需要处理 2，执行中 1", "GPU rig：需要处理 1，执行中 1",
+      "Flaky VM：读取失败（模拟读取失败：daemon 没有响应）", "Laptop：离线", "Staging：连接中"]) await expect(page.getByRole("button", { name: chip, exact: true })).toBeVisible();
+    // 需要处理 from every host, most urgent first, then what runs; each row names its host.
+    for (const name of ["部署预发布环境，待审批，在 Build box 上", "审查数据库迁移，待审批，在 Local development（本机） 上", "评估召回率，异常，在 GPU rig 上",
+      "生成覆盖率报告，未读，在 Build box 上", "训练排序模型，执行中，在 GPU rig 上"]) await expect(row(page, name)).toBeVisible();
+    // The same agent id on this host and on Build box: two sessions, two rows.
+    await expect(row(page, "重构支付服务，执行中，在 Local development（本机） 上")).toBeVisible();
+    await expect(row(page, "构建镜像流水线，执行中，在 Build box 上")).toBeVisible();
+    await expect(page.getByText("需要处理", { exact: true }).first()).toBeVisible();
+    // Not shown: a read result, an archived session, the observatory's own analysis runner, a subagent's result, and anything of the hosts it cannot read.
+    for (const title of ["清理构建缓存", "上周的发布检查", "智能分析：部署预发布环境", "汇总测试日志"]) await expect(page.getByRole("button", { name: new RegExp(`^${title}，`) })).toHaveCount(0);
+    for (const host of ["Flaky VM", "Laptop", "Staging"]) await expect(hostRows(page, host)).toHaveCount(0);
+    // Other hosts are read through Paseo's own filters only (what needs you, what runs) and live updates; never a whole directory, never an offline host.
+    const calls = await page.evaluate(() => (globalThis as Hosts).__previewHostCalls);
+    expect([...new Set(calls.map(call => call.serverId))].sort()).toEqual(["build-box", "flaky-vm", "gpu-rig"]);
+    for (const call of calls) expect(call.subscribe || call.filter.requiresAttention === true || JSON.stringify(call.filter.statuses) === JSON.stringify(["running", "initializing"])).toBe(true);
+    await expect(page.getByText(/^其他主机的会话显示 Paseo 在那台主机上报告的状态/)).toBeVisible();
+    await noHorizontalOverflow(page);
+    await screenshot(page, testInfo, "all-hosts");
+    expect(errors).toEqual([]);
+  });
+
+  test("a row opens where it lives: another host's in Paseo on that host, this host's in the detail here", async ({ page }, testInfo) => {
+    await openHosts(page, testInfo);
+    await row(page, "构建镜像流水线，执行中，在 Build box 上").click();
+    expect(await page.evaluate(() => [(globalThis as Hosts).__previewOpenedAgent, (globalThis as Hosts).__previewOpenedServer])).toEqual(["payment-root", "build-box"]);
+    await row(page, "评估召回率，异常，在 GPU rig 上").click();
+    expect(await page.evaluate(() => [(globalThis as Hosts).__previewOpenedAgent, (globalThis as Hosts).__previewOpenedServer])).toEqual(["gpu-eval", "gpu-rig"]);
+    // This host's session with the same id opens its own detail on the board, without going through Paseo's navigation.
+    await row(page, "重构支付服务，执行中，在 Local development（本机） 上").click();
+    await expect(page.getByTestId("agent-detail")).toBeVisible();
+    await expect(page.getByTestId("agent-detail").getByText("重构支付服务", { exact: true }).first()).toBeVisible();
+    expect(await page.evaluate(() => (globalThis as Hosts).__previewOpenedServer)).toBe("gpu-rig");
+  });
+
+  test("follows other hosts live: a change there moves its row, an offline host drops its rows and comes back, a host chip shows only its rows", async ({ page }, testInfo) => {
+    await openHosts(page, testInfo);
+    await expect(row(page, "部署预发布环境，待审批，在 Build box 上")).toBeVisible();
+    // The deploy is approved on Build box: it leaves 需要处理 and keeps running.
+    await page.evaluate(() => (globalThis as Hosts).__previewUpdateHostAgent("build-box", "bb-deploy", { pendingPermissions: [], requiresAttention: false, attentionReason: null, attentionTimestamp: null, updatedAt: new Date().toISOString() }));
+    await expect(row(page, "部署预发布环境，执行中，在 Build box 上")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Build box：需要处理 1，执行中 2", exact: true })).toBeVisible();
+    // GPU rig goes offline: its chip says so and its rows go; the others stay.
+    await page.evaluate(() => (globalThis as Hosts).__previewSetHostStatus("gpu-rig", "offline"));
+    await expect(page.getByRole("button", { name: "GPU rig：离线", exact: true })).toBeVisible();
+    await expect(hostRows(page, "GPU rig")).toHaveCount(0);
+    await expect(row(page, "部署预发布环境，执行中，在 Build box 上")).toBeVisible();
+    // Connected again (a new connection): read again.
+    await page.evaluate(() => (globalThis as Hosts).__previewSetHostStatus("gpu-rig", "online"));
+    await expect(row(page, "评估召回率，异常，在 GPU rig 上")).toBeVisible();
+    // One host at a time.
+    await page.getByRole("button", { name: "Build box：需要处理 1，执行中 2", exact: true }).click();
+    await expect(hostRows(page, "Build box")).toHaveCount(3);
+    await expect(hostRows(page, "GPU rig")).toHaveCount(0);
+    await expect(hostRows(page, "Local development（本机）")).toHaveCount(0);
+    await page.getByRole("button", { name: "Build box：需要处理 1，执行中 2", exact: true }).click();
+    await expect(hostRows(page, "GPU rig")).toHaveCount(2);
+    // A host it cannot show says why instead of claiming nothing needs you there.
+    await page.getByRole("button", { name: "Laptop：离线", exact: true }).click();
+    await expect(page.getByText("Laptop：离线", { exact: true })).toBeVisible();
+    await expect(page.getByText("已连接的主机上都没有需要处理或执行中的会话", { exact: true })).toHaveCount(0);
+  });
+
+  test("with this host alone, in the archive, nothing changes: no 所有主机 and no other host is read", async ({ page }, testInfo) => {
+    await open(page, testInfo);
+    await expect(page.getByRole("tab", { name: /^会话/ })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "所有主机", exact: true })).toHaveCount(0);
+    await page.goto(`${query(testInfo, "archives")}&hosts=several`);
+    await expect(page.getByRole("button", { name: "更多操作", exact: true }).first()).toBeVisible();
+    await expect(page.getByRole("tab", { name: "所有主机", exact: true })).toHaveCount(0);
+    expect(await page.evaluate(() => (globalThis as Hosts).__previewHostCalls.length)).toBe(0);
+  });
+
+  test("twelve hosts in English: every chip in one scrolling row, every host's rows, no overflow", async ({ page }, testInfo) => {
+    await openHosts(page, testInfo, "many", "&language=en");
+    await expect(page.getByRole("button", { name: "Local development (this host): needs you 3, running 3", exact: true })).toBeVisible();
+    for (let index = 1; index <= 11; index++) {
+      const name = `Worker ${String(index).padStart(2, "0")}`;
+      await expect(page.getByRole("button", { name: `${name}: needs you ${index % 3 === 0 ? 1 : 0}, running 1`, exact: true })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: `批处理任务 ${index}, Running, on ${name}`, exact: true })).toHaveCount(1);
+    }
+    await expect(page.getByRole("button", { name: "夜间报告 9, Unread, on Worker 09", exact: true })).toBeVisible();
+    await expect(page.getByText(/^Rows from other hosts show what Paseo reports there/)).toBeVisible();
+    await noHorizontalOverflow(page);
+    await screenshot(page, testInfo, "all-hosts-many");
+  });
+});

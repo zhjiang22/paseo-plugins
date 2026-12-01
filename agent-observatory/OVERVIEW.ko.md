@@ -1,6 +1,6 @@
 Agent Observatory는 Host의 모든 Paseo Agent와 Subagent를 한눈에 살펴볼 수 있는 대시보드입니다. 각 세션은 최신 결과, 타임라인, 하위 작업, 진단, 실행 리캡 순으로 열립니다. 사이드바에 확인 필요한 항목 수와 한 줄 이유를 표시하며, 인라인 승인 및 빠른 답장, 읽지 않음 대기열, 사용량 통계, 로컬 Token 집계(Claude Code, Codex, Grok CLI, Pi, Kimi Code, ZCode, DeepSeek Harness 등), 모든 예약 실행 내역, 선택적 AI 분석과 턴 요약을 제공합니다. 또한 알림음, 확인 필요 항목용 Workspace 라벨, Prompt Cache 카운트다운, 예약 전송 알림 기능도 선택적으로 켤 수 있습니다.
 
-제공 화면: Agent Observatory, 보관된 세션, 예약 실행 페이지와 Workspace/Agent 패널, Command Center 항목, `/observe` 슬래시 명령. 클라이언트는 연결 시 작은 스텁만 먼저 불러오고, 나머지 UI는 처음 열 때 로드합니다.
+제공 화면: Agent Observatory, 보관된 세션, 예약 실행 페이지와 Workspace/Agent 패널, Command Center 항목, `/observe` 슬래시 명령. 앱에 Host가 둘 이상 연결되어 있으면 대시보드에 "모든 Host" 보기가 추가되어, 연결된 모든 Host에서 확인이 필요하거나 실행 중인 세션을 각 행의 Host와 함께 보여 줍니다. 클라이언트는 연결 시 작은 스텁만 먼저 불러오고, 나머지 UI는 처음 열 때 로드합니다.
 
 ## 준비 사항
 
@@ -18,6 +18,7 @@ Paseo 0.11.1 이상이 필요합니다. AI 분석과 턴 요약 기능을 사용
 - 재개 확인을 위해 해당 Agent의 Claude Code, Codex 또는 Pi 로그에서 실행 ID 일치 여부만 대조(저장하지 않음)하며, Prompt Cache 카운트다운은 Claude 기반 세션 로그에서 마지막 Cache 쓰기 시각과 TTL을 읽습니다.
 - 예약 실행: `$PASEO_HOME/schedules/*.json`, `projects/workspaces.json`, Daemon이 더 이상 나열하지 않는 Agent 기록. 이 파일들은 절대 수정하지 않습니다.
 - Daemon 설정의 Provider 목록(턴 도중 메시지 전달 가능 여부 및 Quota 공유 여부 판별).
+- 앱의 다른 Host("모든 Host"를 열어 둔 동안에만): 확인이 필요하거나 실행 중인 Agent를 앱 자체의 Host 연결로 읽으며(Paseo Agent 목록과 실시간 업데이트), 저장하지 않습니다. 그 Host에는 플러그인이 없어도 되며, 행을 누르면 해당 Host의 Paseo에서 세션이 열립니다.
 
 플러그인 자체는 별도의 네트워크 요청을 보내지 않습니다.
 

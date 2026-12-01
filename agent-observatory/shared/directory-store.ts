@@ -9,7 +9,7 @@ export type AgentDirectoryUpdate =
   | { kind: "upsert"; agent: AgentSource; project?: AgentProjectPlacement | null }
   | { kind: "remove"; agentId: string };
 export interface AgentDirectoryListOptions {
-  filter: { includeArchived: boolean; requiresAttention?: boolean; includeBackground?: true };
+  filter: { includeArchived: boolean; requiresAttention?: boolean; statuses?: Array<"running" | "initializing">; includeBackground?: true };
   sort: Array<{ key: "updated_at"; direction: "desc" }>;
   page: { limit: number; cursor?: string };
   timeout: number;
@@ -41,6 +41,12 @@ interface DirectoryOptions {
    * host older than 0.12, which has no background workspaces.
    */
   backgroundWorkspaces?: boolean;
+  /**
+   * What a complete read pages through. `all` (the default): the attention queue, then the whole recent directory. `live`
+   * (another host in 所有主机): only the attention queue and running or starting Agents, through Paseo's own
+   * `requiresAttention` and `statuses` filters. Live updates still arrive for every Agent of the scope.
+   */
+  reads?: "all" | "live";
   maxAgents?: number;
   pageSize?: number;
   /** Complete reads while no live observation is available. */
@@ -66,6 +72,12 @@ function errorMessage(error: unknown): string {
 }
 /** A Paseo 0.16 background agent reports to the Agent that made it, never to the user: never listed, whatever the scope. */
 const helper = (agent: AgentSource) => agent.background === true;
+
+/** One pass of a complete read: the filter it adds to the scope, and which entries it keeps when a daemon ignores that filter. */
+interface ReadPass { filter: { requiresAttention?: true; statuses?: Array<"running" | "initializing"> }; accepts?: (agent: AgentSource) => boolean }
+const ATTENTION_PASS: ReadPass = { filter: { requiresAttention: true }, accepts: agent => agent.requiresAttention === true };
+const ALL_PASS: ReadPass = { filter: {} };
+const LIVE_PASS: ReadPass = { filter: { statuses: ["running", "initializing"] }, accepts: agent => agent.status === "running" || agent.status === "initializing" };
 
 function normalizeDirectoryAgent(source: AgentSource, project: AgentProjectPlacement | null | undefined, previous?: AgentRecord): AgentRecord {
   const sameWorkspace = previous !== undefined && (source.workspaceId ?? null) === previous.workspaceId;
@@ -290,13 +302,15 @@ export function createAgentDirectory(api: AgentDirectoryApi, options: DirectoryO
       let pages = 0;
       // Fetch attention first so old unread results are not hidden behind the
       // bounded recent directory. Archive views do not need the active queue.
-      for (const attentionOnly of options.includeArchived ? [false] : [true, false]) {
+      const passes = options.includeArchived ? [ALL_PASS] : options.reads === "live" ? [ATTENTION_PASS, LIVE_PASS] : [ATTENTION_PASS, ALL_PASS];
+      for (let index = 0; index < passes.length; index++) {
+       const pass = passes[index]!;
        let cursor: string | undefined;
        const seenCursors = new Set<string>();
        while (!interrupted()) {
         if (snapshot.size >= maxAgents || pages >= 50) { truncated = true; break; }
         const page = await api.list({
-          filter: { ...scope, ...(attentionOnly ? { requiresAttention: true } : {}) },
+          filter: { ...scope, ...pass.filter },
           sort: [{ key: "updated_at", direction: "desc" }],
           page: { limit: Math.min(pageSize, maxAgents - snapshot.size), ...(cursor ? { cursor } : {}) },
           timeout: 12_000,
@@ -304,7 +318,7 @@ export function createAgentDirectory(api: AgentDirectoryApi, options: DirectoryO
         if (interrupted()) return;
         pages += 1;
         for (const entry of page.entries) {
-          if (attentionOnly && entry.agent.requiresAttention !== true || helper(entry.agent)) continue;
+          if (pass.accepts && !pass.accepts(entry.agent) || helper(entry.agent)) continue;
           const known = versions.get(entry.agent.id);
           const candidate = normalizeDirectoryAgent(entry.agent, entry.project, snapshot.get(entry.agent.id) ?? records.get(entry.agent.id) ?? known?.agent ?? undefined);
           const at = observedAt(candidate);
@@ -341,7 +355,7 @@ export function createAgentDirectory(api: AgentDirectoryApi, options: DirectoryO
        if (snapshot.size >= maxAgents || pages >= 50) {
          // Even an exhausted attention query does not prove the ordinary
          // directory has no additional rows when all display slots are used.
-         if (attentionOnly) truncated = true;
+         if (index < passes.length - 1) truncated = true;
          break;
        }
       }

@@ -46,7 +46,9 @@ function Preview() {
     error: scenario === "error" || scenario === "retained-error" ? "模拟连接中断，请稍后重试" : null,
     lastSyncedAt, isRefreshing: false, truncated: scenario === "truncated", live: !["stale", "loading", "error", "retained-error"].includes(scenario), refresh };
   const host = { id: "fixture-host", label: "Local development" };
-  const navigation = { openAgent({ agentId }) { if (scenario === "navigation-error") throw new Error("模拟宿主导航失败"); globalThis.__previewOpenedAgent = agentId; readFixtureInNative(agentId); }, openWorkspace({ workspaceId }) { globalThis.__previewOpenedWorkspace = workspaceId; } };
+  // Like Paseo, `serverId` opens the agent on that host; only this host's fixture agents are read by opening them here.
+  const navigation = { openAgent({ agentId, serverId }) { if (scenario === "navigation-error") throw new Error("模拟宿主导航失败"); globalThis.__previewOpenedAgent = agentId; globalThis.__previewOpenedServer = serverId ?? null;
+    if (!serverId || serverId === host.id) readFixtureInNative(agentId); }, openWorkspace({ workspaceId }) { globalThis.__previewOpenedWorkspace = workspaceId; } };
   const layout = { compact: innerWidth < 700, platform: "web" };
   if (surface === "schedules") return <QueryClientProvider client={client}>
     <HostBar schedules />

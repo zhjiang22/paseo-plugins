@@ -4,7 +4,8 @@ import { t } from "../shared/text";
 import { FINDING_CATEGORIES, suggestionReportSchema, type FindingCategory, type FindingSeverity, type OverviewDays, type SuggestionEvidence, type SuggestionJob, type SuggestionReport } from "../shared/insight-overview";
 import type { FindingFeedback, InsightJob } from "../shared/insights";
 import { excerptText } from "../shared/evidence";
-import { InsightReportError, parseInsightOutput, redactSecrets, redactStrings } from "./insight-analysis";
+import type { ZodType } from "zod";
+import { InsightReportError, parseInsightOutput, redactSecrets, redactStrings, schemaIssues } from "./insight-analysis";
 import { deviceZone } from "./analytics";
 import { localDayStart } from "./insight-overview";
 import { statsLocalDay, type StatsZone } from "./stats-types";
@@ -140,10 +141,53 @@ export function buildSuggestionPrompt(context: SuggestionContext, options: { com
   return prompt;
 }
 
+const replyShape = suggestionReportSchema.shape, actionShape = replyShape.actions.element.shape;
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const isPlain = (value: unknown) => value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+/** Text built for a field, masked first (masking can lengthen it); the value as written when the field's own schema refuses the text. */
+const fitted = (field: ZodType, text: string, written: unknown) => { const masked = redactSecrets(text); return text && field.safeParse(masked).success ? masked : written; };
+/** A win or watch item written like a theme ({ title, detail, evidence }): "title: detail". */
+function itemText(item: unknown, field: ZodType): unknown {
+  if (!isRecord(item)) return item;
+  return fitted(field, [item.title, item.detail].flatMap(part => typeof part === "string" && part.trim() ? [part.trim()] : []).join(": "), item);
+}
+/**
+ * An instruction or task: missing is null (the schema's "none"); a flat spec ({ project, goal, steps: […] }) or a list of plain
+ * values becomes a "key: value" line per field and a "- item" line per entry, without null or empty fields. Anything nested deeper
+ * stays as written.
+ */
+function specText(value: unknown, field: ZodType): unknown {
+  if (value === undefined) return null;
+  const list = (items: readonly unknown[]) => items.every(isPlain) ? items.flatMap(item => item === null ? [] : [`- ${String(item).trim()}`]) : null;
+  if (Array.isArray(value)) { const lines = list(value); return lines ? fitted(field, lines.join("\n"), value) : value; }
+  if (!isRecord(value)) return value;
+  const lines: string[] = [];
+  for (const [key, entry] of Object.entries(value)) {
+    const items = Array.isArray(entry) ? list(entry) : null;
+    if (isPlain(entry)) { if (entry !== null) lines.push(`${key}: ${String(entry).trim()}`); }
+    else if (items) { if (items.length) lines.push(`${key}:`, ...items); }
+    else return value;
+  }
+  return fitted(field, lines.join("\n"), value);
+}
+/**
+ * A reply put in the schema's shape where the model came close (#39). Paseo's Claude Code, Pi and `extends: "acp"` clients drop
+ * the output schema, and without it a model wrote wins and watch items as themes and an action's task as a spec, or left the
+ * instruction out. Only text that fits its field is used; values written over a limit are not cut, so the reply fails and the
+ * retry names the field and the limit (schemaIssues). Every other field is validated as written.
+ */
+function normalizeSuggestionReply(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const items = (list: unknown, field: ZodType) => Array.isArray(list) ? list.map(item => itemText(item, field)) : list;
+  const actions = Array.isArray(value.actions) ? value.actions.map(action => isRecord(action)
+    ? { ...action, instruction: specText(action.instruction, actionShape.instruction), task: specText(action.task, actionShape.task) } : action) : value.actions;
+  return { ...value, actions, wins: items(value.wins, replyShape.wins.element), watch: items(value.watch, replyShape.watch.element) };
+}
+
 export function parseSuggestionText(output: string, references: Readonly<Record<string, SuggestionEvidence>>): { report: SuggestionReport; evidence: Record<string, SuggestionEvidence>; usage: InsightJob["usage"] } {
-  const { data, usage } = parseInsightOutput(output, value => suggestionReportSchema.safeParse(value).success);
-  const parsed = suggestionReportSchema.safeParse(redactStrings(data));
-  if (!parsed.success) throw new InsightReportError(t("serverInsightSuggestions.m013"), usage);
+  const { data, usage } = parseInsightOutput(output, value => suggestionReportSchema.safeParse(normalizeSuggestionReply(value)).success);
+  const parsed = suggestionReportSchema.safeParse(redactStrings(normalizeSuggestionReply(data)));
+  if (!parsed.success) throw new InsightReportError(`${t("serverInsightSuggestions.m013")} ${schemaIssues(parsed.error)}`, usage);
   const known = (refs: string[]) => [...new Set(refs.filter(ref => Object.prototype.hasOwnProperty.call(references, ref)))];
   const report = parsed.data;
   const actionIds = new Set<string>(), themeIds = new Set<string>();

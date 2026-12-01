@@ -173,6 +173,44 @@ test("a report pinned to an ACP provider without structured output asks its help
     assert.equal(next.error, null); assert.equal(creations.length, 2); assert.equal(creations[1].outputSchema, undefined); assert.match(creations[1].prompt, /只回复一个 JSON 对象/); assert.equal(prompts.length, 1); assert.equal(archives, 2);
   } finally { await f.close(); }
 });
+test("suggestions on Claude Code, whose client drops the output schema, get it in words and survive its near-misses (#39)", async () => {
+  // Paseo's Claude Code client takes outputSchema and never uses it: the helper answers whatever the model wrote.
+  const replies: string[] = [], creations: any[] = [], retries: string[] = []; let archives = 0;
+  const handle = () => ({ id: `claude-${creations.length}`, current: () => null,
+    waitForFinish: async () => ({ status: "idle", lastMessage: replies.shift(), final: null }),
+    run: async (text: string) => { retries.push(text); return { status: "idle", lastMessage: replies.shift(), final: null }; },
+    archive: async () => { archives++; return { archivedAt: at }; } });
+  const api = {
+    config: { get: async () => ({ config: { providers: {}, agentProfiles: [] } }) },
+    providers: { snapshot: async () => ({ entries: [{ provider: "claude", enabled: true, status: "available", label: "Claude Code", modes: [{ id: "default", colorTier: "safe" }], models: [{ id: "claude-opus-5-5", label: "Opus 5.5", isDefault: true }] }] }) },
+    agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }), ref: (id: string) => ({ refresh: async () => ({ agent: { id, cwd: "/repo", workspaceId: "workspace", title: id, archivedAt: null } }) }) },
+    workspaces: { ref: (id: string) => ({ agents: { create: async (input: any) => { creations.push({ ...input, workspaceId: id }); return handle(); } } }) },
+  } as unknown as PaseoApi;
+  const f = await fixture({ findBinary: async () => null });
+  try {
+    // What the issue's runs wrote: wins and watch shaped like themes, an action without its instruction and a task written as a spec.
+    // A retry without the schema repeats them, as the issue's ten rejected replies did.
+    const { instruction: _dropped, ...action } = suggestion.actions[0];
+    const nearMiss = JSON.stringify({ ...suggestion, wins: [{ title: "验证有证据", detail: "两份报告附带了检查输出", evidence: ["R1"] }], watch: [{ title: "回归检查", detail: "还要再观察", evidence: ["R2#f1"] }],
+      actions: [{ ...action, task: { project: "Project", goal: "统一验证入口", steps: ["确认命令"], acceptance: "检查通过即停止" } }] });
+    replies.push(nearMiss, nearMiss);
+    const settled = (id: string) => until(async () => (await f.manager.suggestions(id)).job ?? undefined, job => job.status === "completed" || job.status === "failed");
+    const done = await settled((await f.manager.suggest(api, 7, { kind: "auto" })).id);
+    assert.equal(done.error, null); assert.equal(done.status, "completed"); assert.equal(done.runner.provider, "claude"); assert.deepEqual([done.report?.wins, done.report?.watch], [["验证有证据: 两份报告附带了检查输出"], ["回归检查: 还要再观察"]]);
+    assert.equal(done.report?.actions[0].instruction, null); assert.equal(done.report?.actions[0].task, "project: Project\ngoal: 统一验证入口\nsteps:\n- 确认命令\nacceptance: 检查通过即停止");
+    // The request carried the schema twice: as outputSchema, which the client drops, and in words after the reports.
+    assert.ok(creations[0].outputSchema); assert.match(creations[0].prompt, /<\/reports_data>\n\n只回复一个 JSON 对象[^]*JSON Schema：\{/); assert.equal(retries.length, 0); assert.equal(archives, 1);
+    replies.splice(0);
+    // A reply that fails twice: the retry and the job's error name the failing fields, never the reply's text.
+    const secret = "sk-fake0123456789abcdef";
+    replies.push(JSON.stringify({ ...suggestion, headline: 7, summary: secret }), JSON.stringify({ ...suggestion, headline: [secret], summary: secret }));
+    const failed = await settled((await f.manager.suggest(api, 7, { kind: "auto" })).id);
+    assert.equal(failed.status, "failed");
+    assert.match(retries[0], /校验说明：建议报告字段不完整或超出限制，可以重试生成。 \(headline: Invalid input: expected string, received number\)。$/);
+    assert.match(failed.error ?? "", /\(headline: Invalid input: expected string, received array\)$/);
+    assert.equal(retries[0].includes(secret), false); assert.equal(failed.error?.includes(secret), false); assert.equal(archives, 2);
+  } finally { await f.close(); }
+});
 test("Paseo suggestions use the newest source's existing workspace when its parent is archived", async () => {
   const fake = fakeProvider({ output: JSON.stringify(suggestion), archived: true }); const f = await fixture({ findBinary: async () => null });
   try {

@@ -57,6 +57,14 @@ test("JSON report parser handles CLI envelope and rejects malformed schemas", ()
   assert.throws(() => parseGrokReport("not JSON", new Set()), /JSON/);
   assert.throws(() => parseGrokReport('{"summary":"incomplete"}', new Set()), /字段/);
 });
+test("a report that fails the schema names the failing fields for the retry, not their values (#39)", () => {
+  const secret = "sk-fake0123456789abcdef"; // credential-shaped, not a real key
+  assert.throws(() => parseGrokReport(JSON.stringify({ ...report(), confidence: secret, strengths: [{ title: secret }] }), new Set(["ref-3"])), (error: unknown) => {
+    assert.ok(error instanceof Error); assert.match(error.message, /字段不完整/);
+    assert.match(error.message, /\(confidence: Invalid option: expected one of "high"\|"medium"\|"low"; strengths\[0\]: Invalid input: expected string, received object\)$/);
+    assert.equal(error.message.includes(secret), false); return true;
+  });
+});
 test("prompt redaction covers JSON fields, credentials, metadata and URL passwords", () => {
   const secrets = ["ghp_" + "a".repeat(28), "xai-" + "b".repeat(28), "private-password-value", "metadata-secret-value", "url-password-value"];
   const input = trajectory();

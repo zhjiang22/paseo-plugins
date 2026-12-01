@@ -7,7 +7,7 @@ import { z } from "zod";
 import { normalizeLanguage } from "../shared/i18n";
 import { RECAP_LIMITS } from "../shared/recap";
 import type { AgentTimelineItem } from "./paseo-types";
-import { InsightReportError, parseInsightOutput, redactSecrets } from "./insight-analysis";
+import { InsightReportError, parseInsightOutput, redactSecrets, schemaIssues } from "./insight-analysis";
 import { isTurnStart, turnStartText, type TurnStartItem } from "../shared/turn-start";
 
 /** Exchanges (a user message and what followed it) a recap reads: this turn's and up to seven before it. */
@@ -214,7 +214,7 @@ function cleanLine(value: string | null | undefined, max: number): string | null
 export function parseRecapOutput(output: string, options: { suggestions: boolean }): ParsedRecap {
   const { data } = parseInsightOutput(output, value => recapOutputSchema.safeParse(value).success);
   const parsed = recapOutputSchema.safeParse(data);
-  if (!parsed.success) throw new InsightReportError("recap: the answer does not match the schema");
+  if (!parsed.success) throw new InsightReportError(`recap: the answer does not match the schema ${schemaIssues(parsed.error)}`);
   const summary = cleanLine(parsed.data.summary, RECAP_LIMITS.summaryStored);
   if (!summary) throw new InsightReportError("recap: the summary is empty");
   return { summary, next: cleanLine(parsed.data.next, RECAP_LIMITS.nextStored), reply: options.suggestions ? suggestedReply(parsed.data.reply) : null };

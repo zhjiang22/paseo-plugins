@@ -245,16 +245,22 @@ function snapshotUsage(snapshot: PaseoAgent | null): InsightJob["usage"] {
 export function refusesOutputSchema(error: unknown): boolean {
   return /\bprompt\.output_schema\b/.test(error instanceof Error ? error.message : typeof error === "string" ? error : "");
 }
-/** Per daemon connection, the providers that refused a schema: their helpers start with the plain JSON request. */
+/** Per daemon connection, the providers that refused a schema: their helpers start without one. */
 const plainJsonProviders = new WeakMap<PaseoApi, Set<string>>();
-/** The request for a provider that cannot enforce the schema: the same prompt, then the JSON Schema its reply must match, in words. */
+/**
+ * Every helper's request: the prompt, then the JSON Schema its reply must match, in words. Paseo's Claude Code, Pi and
+ * `extends: "acp"` clients take an output schema and drop it (#39), plugin ACP providers refuse it (#27), Codex and OpenCode
+ * enforce it, and no snapshot says which a provider does: only the words reach every model. They add about 2.2k characters
+ * to a suggestion request (3.5% of fifteen reports), 1.4k to a report's and 0.5k to a recap's.
+ */
 export function plainJsonPrompt(prompt: string, schema: z.ZodType): string {
   return `${prompt}\n\n${t("serverInsightRunner.m039", { schema: JSON.stringify(z.toJSONSchema(schema)) })}`;
 }
 
 /**
- * Owns its temporary handle, including the single structured-output retry. A provider that refuses the output schema is asked for
- * plain JSON instead, on the same helper (or a new one when Paseo 0.11 rejected the create request), and `parse` validates the reply.
+ * Owns its temporary handle, including the single structured-output retry. The request carries the schema in words and, unless the
+ * provider refused it before, as the output schema; a provider that refuses the output schema gets the same request again without
+ * it, on the same helper (or a new one when Paseo 0.11 rejected the create request), and `parse` validates the reply.
  */
 export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T>): Promise<PaseoStructuredResult<T>> {
   const { paseo, plan, parent, signal } = options;
@@ -262,13 +268,13 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
   // Never create a helper whose mode is not pinned to a verified restricted one: without a mode it would inherit the analysed Agent's.
   if (!plan.info.modeId || (plan.access !== "read" && plan.access !== "ask")) throw new Error(UNVERIFIED_MODE_ERROR);
   if (signal.aborted) throw new Error(t("serverInsightRunner.m023"));
-  const provider = plan.info.provider;
+  const provider = plan.info.provider, request = plainJsonPrompt(options.prompt, options.schema);
   let structured = !plainJsonProviders.get(paseo)?.has(provider);
-  /** From now on this provider is asked for plain JSON; returns this run's request in that form. */
+  /** From now on this provider gets no output schema; returns this run's request. */
   const plainJson = () => {
     structured = false;
     plainJsonProviders.set(paseo, (plainJsonProviders.get(paseo) ?? new Set<string>()).add(provider));
-    return plainJsonPrompt(options.prompt, options.schema);
+    return request;
   };
   const now = options.now ?? Date.now, timeoutMs = options.timeoutMs ?? 20 * 60_000, deadline = now() + timeoutMs, timers = options.timers ?? defaultTimers;
   let handle: PaseoAgentHandle | undefined, terminated: Error | undefined, denials = 0;
@@ -324,7 +330,7 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
       void creation.then(async created => { if (terminated && !handle) await archive(created); }).catch(() => {});
       return guarded(creation);
     };
-    try { handle = structured ? await start(options.prompt, z.toJSONSchema(options.schema)) : await start(plainJsonPrompt(options.prompt, options.schema)); }
+    try { handle = await start(request, structured ? z.toJSONSchema(options.schema) : undefined); }
     catch (error) {
       // Paseo 0.11 rejects the create request (the helper it registered is left to the startup cleanup): create one without a schema.
       if (!structured || terminated || !refusesOutputSchema(error)) throw error;
@@ -333,7 +339,7 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
     const runner = { ...plan.info, sessionAgentId: handle.id };
     await options.onSession?.(runner);
     let first = await guarded(handle.waitForFinish(remaining()));
-    // Paseo 0.12+ keeps the helper and fails only its first turn, which never reached the model: ask the same helper for plain JSON.
+    // Paseo 0.12+ keeps the helper and fails only its first turn, which never reached the model: send the same helper the request again.
     if (structured && first.status === "error" && refusesOutputSchema(first.error ?? first.final?.lastError)) first = await guarded(handle.run(plainJson(), { timeoutMs: remaining() }));
     let result = await wait(first);
     for (let attempt = 0; attempt < 2; attempt++) {

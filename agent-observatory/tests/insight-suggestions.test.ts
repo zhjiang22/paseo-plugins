@@ -112,6 +112,65 @@ test("suggestion parsing takes the last schema-valid answer when the model repea
   assert.equal(parseSuggestionText(envelope(`${JSON.stringify(first)}\n${JSON.stringify(oversized)}`), references).report.headline, first.headline);
 });
 
+test("suggestion parsing accepts the near-misses of a runner whose provider drops the output schema (#39)", () => {
+  const references = context().references, base = suggestions();
+  // What Claude Code wrote with no schema to follow: wins and watch shaped like themes, an action without its instruction,
+  // a task written as the spec the prompt lists (project, goal, scope, steps, acceptance) and a task written as a list.
+  const reply = { ...base,
+    wins: [{ title: "验证有证据", detail: "两份报告都附带了检查输出。", evidence: ["R2"] }, "已是字符串的条目", { title: " 只有标题 " }],
+    watch: [{ detail: "只有说明", evidence: [] }],
+    actions: [{ ...base.actions[0], instruction: undefined, task: { project: "observatory", goal: "统一验收", steps: ["写入规则", "通过即停止"], acceptance: "不再重复检查", notes: null } },
+      { ...base.actions[0], id: "listed", instruction: null, task: ["确认命令", "写入规则", 3] }] };
+  const parsed = parseSuggestionText(JSON.stringify(reply), references);
+  assert.deepEqual(parsed.report.wins, ["验证有证据: 两份报告都附带了检查输出。", "已是字符串的条目", "只有标题"]);
+  assert.deepEqual(parsed.report.watch, ["只有说明"]);
+  assert.equal(parsed.report.actions[0].instruction, null);
+  assert.equal(parsed.report.actions[0].task, "project: observatory\ngoal: 统一验收\nsteps:\n- 写入规则\n- 通过即停止\nacceptance: 不再重复检查");
+  assert.equal(parsed.report.actions[1].task, "- 确认命令\n- 写入规则\n- 3");
+  assert.equal(suggestionReportSchema.safeParse(parsed.report).success, true);
+  // Such a reply counts as an answer when the model repeats itself; an over-long draft still does not.
+  const envelope = (text: string) => JSON.stringify({ text });
+  assert.equal(parseSuggestionText(envelope(`${JSON.stringify(base)}\n${JSON.stringify({ ...reply, headline: "第二版建议" })}`), references).report.headline, "第二版建议");
+  assert.equal(parseSuggestionText(envelope(`${JSON.stringify(reply)}\n${JSON.stringify({ ...reply, headline: "超长".repeat(400) })}`), references).report.wins[0], "验证有证据: 两份报告都附带了检查输出。");
+});
+
+test("suggestion parsing masks credentials in the text it builds from an object (#39)", () => {
+  const base = suggestions(), secret = "sk-fake0123456789abcdef"; // credential-shaped, not a real key
+  const parsed = parseSuggestionText(JSON.stringify({ ...base, wins: [{ title: "密钥", detail: `日志里有 ${secret}` }],
+    actions: [{ ...base.actions[0], task: { password: "hunter2hunter2", goal: "轮换凭据" } }] }), context().references);
+  assert.equal(parsed.report.wins[0], "密钥: 日志里有 [credential redacted]"); assert.equal(parsed.report.actions[0].task, "password: [redacted]\ngoal: 轮换凭据");
+  assert.equal(JSON.stringify(parsed.report).includes(secret), false); assert.equal(JSON.stringify(parsed.report).includes("hunter2hunter2"), false);
+});
+
+test("suggestion parsing still rejects over-long and invalid values, naming each failing field without quoting the reply (#39)", () => {
+  const references = context().references, base = suggestions(), secret = "sk-fake0123456789abcdef";
+  const rejects = (value: unknown, pattern: RegExp) => assert.throws(() => parseSuggestionText(JSON.stringify(value), references), (error: unknown) => {
+    assert.ok(error instanceof InsightReportError); assert.match(error.message, /字段不完整/); assert.match(error.message, pattern);
+    assert.equal(error.message.includes(secret), false, error.message); assert.equal(error.message.includes("长长"), false, error.message); return true;
+  });
+  // Values the model wrote over a limit are not cut: the reply fails and says which field and which limit.
+  rejects({ ...base, wins: [`${secret} ${"长".repeat(600)}`] }, /\(wins\[0\]: Too big: expected string to have <=600 characters\)$/);
+  rejects({ ...base, watch: Array(6).fill("待观察") }, /\(watch: Too big: expected array to have <=5 items\)$/);
+  rejects({ ...base, actions: [{ ...base.actions[0], task: `${secret} ${"长".repeat(3000)}` }] }, /actions\[0\]\.task: Too big: expected string to have <=3000 characters/);
+  // An object is only turned into text that fits its field; one with neither title nor detail stays an object.
+  rejects({ ...base, wins: [{ title: secret, detail: "长".repeat(600) }] }, /\(wins\[0\]: Invalid input: expected string, received object\)$/);
+  rejects({ ...base, watch: [{ evidence: ["R1"] }] }, /\(watch\[0\]: Invalid input: expected string, received object\)$/);
+  rejects({ ...base, actions: [{ ...base.actions[0], instruction: { text: "长".repeat(2000) } }] }, /actions\[0\]\.instruction: Invalid input: expected string, received object/);
+  // A nested spec and values of the wrong type are not guessed at.
+  rejects({ ...base, actions: [{ ...base.actions[0], task: { spec: { goal: secret } } }] }, /actions\[0\]\.task: Invalid input: expected string, received object/);
+  rejects({ ...base, actions: [{ ...base.actions[0], task: [["嵌套"]] }] }, /actions\[0\]\.task: Invalid input: expected string, received array/);
+  rejects({ ...base, headline: 7, actions: [{ ...base.actions[0], scope: secret, instruction: 3 }] },
+    /\(headline: Invalid input: expected string, received number; actions\[0\]\.scope: Invalid option: expected one of [^;]+; actions\[0\]\.instruction: Invalid input: expected string, received number\)$/);
+  // At most four failures are named; the rest are counted.
+  rejects({ headline: secret }, /\(summary: [^;]+; themes: [^;]+; actions: [^;]+; wins: [^;]+; \+1\)$/);
+  rejects([secret], /\(\(root\): Invalid input: expected object, received array\)$/);
+});
+
+test("the suggestion prompt says wins and watch hold plain strings and instruction and task one string or null (#39)", () => {
+  const prompt = buildSuggestionPrompt(context());
+  assert.match(prompt, /wins[^。]*watch[^。]*纯字符串数组/); assert.match(prompt, /instruction 与 task 各是一个字符串（不是对象或数组）/);
+});
+
 test("suggestion parsing drops unsupported actions, duplicate IDs and unknown refs", () => {
   const value = suggestions(); value.themes.push({ ...value.themes[0], id: "unsupported", evidence: ["R999"] });
   value.actions[0].evidence = ["R1#repeat", "R999", "R1#repeat"];

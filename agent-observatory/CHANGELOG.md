@@ -8,6 +8,13 @@
 - Not included: token, cost, quota and analytics totals across hosts. They come from each host's own logs through its observatory's RPCs, and the plugin SDK cannot call a plugin RPC on another host yet.
 - Nothing changes with one host, in the archive or in the workspace panel, and no other host is read there.
 
+**Suggestions no longer fail on runners that drop the output schema** (issue #39, with root-cause analysis and a patch by @aaaasssspppp)
+- Paseo's clients for Claude Code, Pi and custom `extends: "acp"` providers take a structured-output schema and ignore it, and the request did not describe the schema either, so the model never saw the report's shape. On 自动选择 resolving to Claude Code, 生成建议 could fail every time with "Suggestion report fields are incomplete or exceed limits": the model wrote wins and watch items as objects like themes, or an action's task as an object, and the one retry repeated the mistake.
+- Every 智能分析 request (reports, suggestions and recaps) now ends with the JSON Schema its reply must match, in words, whatever the provider: Paseo does not say which providers use the schema (Codex and OpenCode enforce it, plugin ACP providers refuse it). It adds about 2.2k characters to a suggestion request (3.5% of one with fifteen reports), 1.4k to a report's and 0.5k to a recap's. Until now only providers that refused the schema got this text (#27).
+- The suggestion prompt says that wins and watch are arrays of plain strings and that instruction and task are each one string or null.
+- Suggestions accept the near-misses from the issue: a wins or watch item written like a theme reads "title: detail", an action without instruction or task gets null, and an instruction or task written as a flat object or list becomes "key: value" and "- item" lines. Such text is used only when it fits the field, and it is masked like the rest of the report. Values the model wrote over a limit are still rejected, not cut.
+- A reply that fails the schema now says why, in the retry the model gets and in the job's error: up to four failures as `path: message`, such as `wins[0]: Invalid input: expected string, received object`. They name fields, types and limits, never the reply's text. Reports and recaps do the same.
+
 ## 2.21.0 · 2026-11-28
 
 **Russian** (#19, by @Hitreno)

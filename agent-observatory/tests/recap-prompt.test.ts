@@ -150,6 +150,14 @@ test("the answer is read from the Grok envelope or plain text; with the answer r
   assert.equal(Array.from(parseRecapOutput(JSON.stringify({ summary: "长".repeat(500), next: null, reply: null }), { suggestions: true }).summary).length, 300);
 });
 
+test("a recap that fails the schema names the failing fields for the retry, not their values (#39)", () => {
+  assert.throws(() => parseRecapOutput(JSON.stringify({ summary: `token=${FAKE_KEY}`, next: { step: FAKE_KEY } }), { suggestions: true }), (error: unknown) => {
+    assert.ok(error instanceof InsightReportError);
+    assert.match(error.message, /\(next: Invalid input: expected string, received object; reply: Invalid input: expected string, received undefined\)$/);
+    assert.equal(error.message.includes(FAKE_KEY), false); return true;
+  });
+});
+
 test("a suggested reply is something you would send as it is: short, in your words, never a question, praise, the agent's voice or a risky step", () => {
   for (const ok of ["先跑测试再提交", "用方案 B", "Run the migration", "继续", "ok", "合并到 main", "Ship it."]) assert.equal(suggestedReply(ok), ok, ok);
   assert.equal(suggestedReply("「用方案 B」"), "用方案 B", "quotes come off");

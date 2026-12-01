@@ -193,7 +193,7 @@ test("a helper for a live Agent starts in its workspace as its labelled sub-agen
   const made = f.workspaceCreated[0] as { id: string; options: PaseoAgentCreateOptions };
   assert.equal(made.id, "workspace");
   assert.equal("parent" in made.options, false);
-  assert.equal(made.options.prompt, "证据");
+  assert.equal(made.options.prompt, plainJsonPrompt("证据", outputSchema));
   assert.deepEqual(made.options.labels, { "observatory.role": "insight", "observatory.job": "job-1", "paseo.parent-agent-id": "parent" });
   assert.equal(f.archived(), 1);
 });
@@ -260,20 +260,29 @@ test("only Paseo's refusal of prompt.output_schema counts as a provider without 
   assert.ok(prompt.startsWith("证据\n\n")); assert.ok(prompt.endsWith(JSON.stringify(z.toJSONSchema(outputSchema)))); assert.match(prompt, /只回复一个 JSON 对象/);
 });
 
+test("every request carries the JSON Schema in words, as Claude Code, Pi and extends: acp clients take the output schema and drop it (#39)", async () => {
+  // No snapshot says which providers enforce it, so the schema still goes along for those that do (Codex, OpenCode).
+  for (const provider of ["claude", "codex", "custom"]) {
+    const f = runFixture(); await runPaseoStructured({ ...f.options, plan: { ...plan, info: { ...plan.info, provider } } });
+    assert.equal(createdIn(f, 0).prompt, plainJsonPrompt("证据", outputSchema), provider); assert.deepEqual(createdIn(f, 0).outputSchema, z.toJSONSchema(outputSchema), provider);
+    assert.equal(f.retry.length, 0);
+  }
+});
+
 test("a provider that refuses the output schema is asked for plain JSON on the same helper, then remembered per connection (#27)", async () => {
   const f = runFixture([refused(), result("idle", { lastMessage: '{"summary":"纯文本 JSON"}' })]);
   let retries = 0; const sessions: string[] = [];
   const output = await runPaseoStructured({ ...f.options, onRetry: () => { retries++; }, onSession: info => { sessions.push(info.sessionAgentId!); } });
   assert.equal(output.value.summary, "纯文本 JSON"); assert.equal(output.runner.sessionAgentId, "helper"); assert.deepEqual(sessions, ["helper"]);
-  // The first request carried the schema; the same helper then got the prompt with the schema in words, not a validation retry.
-  assert.equal(f.workspaceCreated.length, 1); assert.deepEqual(createdIn(f, 0).outputSchema, z.toJSONSchema(outputSchema)); assert.equal(createdIn(f, 0).prompt, "证据");
+  // The first request carried the schema; the same helper then got the same request again (the schema in words), not a validation retry.
+  assert.equal(f.workspaceCreated.length, 1); assert.deepEqual(createdIn(f, 0).outputSchema, z.toJSONSchema(outputSchema)); assert.equal(createdIn(f, 0).prompt, plainJsonPrompt("证据", outputSchema));
   assert.deepEqual(f.retry, [plainJsonPrompt("证据", outputSchema)]); assert.equal(retries, 0); assert.equal(f.archived(), 1);
   // The next helper for this provider on this connection starts with the plain request and no schema.
   assert.equal((await runPaseoStructured({ ...f.options, jobId: "job-2" })).value.summary, "有效观察");
   assert.equal("outputSchema" in createdIn(f, 1), false); assert.equal(createdIn(f, 1).prompt, plainJsonPrompt("证据", outputSchema)); assert.equal(f.retry.length, 1);
   // Other providers, and the same provider on another connection, still get the schema.
   await runPaseoStructured({ ...f.options, plan: { ...plan, info: { ...plan.info, provider: "codex" } } }); assert.deepEqual(createdIn(f, 2).outputSchema, z.toJSONSchema(outputSchema));
-  const other = runFixture(); await runPaseoStructured(other.options); assert.deepEqual(createdIn(other, 0).outputSchema, z.toJSONSchema(outputSchema)); assert.equal(createdIn(other, 0).prompt, "证据");
+  const other = runFixture(); await runPaseoStructured(other.options); assert.deepEqual(createdIn(other, 0).outputSchema, z.toJSONSchema(outputSchema)); assert.equal(createdIn(other, 0).prompt, plainJsonPrompt("证据", outputSchema));
 });
 
 test("on Paseo 0.11, whose create request itself refuses the schema, a new helper is asked for plain JSON (#27)", async () => {
@@ -283,7 +292,7 @@ test("on Paseo 0.11, whose create request itself refuses the schema, a new helpe
     f.paseo.agents.create = create; f.paseo.workspaces.ref = (() => ({ agents: { create } })) as unknown as PaseoApi["workspaces"]["ref"];
     // An archived parent's workspace path passes the refusal on rather than reporting that the workspace is unusable.
     const output = await runPaseoStructured({ ...f.options, parent: { ...f.options.parent, archived, workspaceId: archived ? "workspace" : null } });
-    assert.equal(output.value.summary, "有效观察"); assert.equal(requests.length, 2); assert.ok(requests[0].outputSchema);
+    assert.equal(output.value.summary, "有效观察"); assert.equal(requests.length, 2); assert.ok(requests[0].outputSchema); assert.equal(requests[0].prompt, plainJsonPrompt("证据", outputSchema));
     assert.equal("outputSchema" in requests[1], false); assert.equal(requests[1].prompt, plainJsonPrompt("证据", outputSchema)); assert.equal(f.retry.length, 0); assert.equal(f.archived(), 1);
   }
 });

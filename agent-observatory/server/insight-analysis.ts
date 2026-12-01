@@ -155,6 +155,20 @@ export function buildAnalysisPrompt(trajectory: SessionTrajectory, question?: st
 export class InsightReportError extends Error {
   constructor(message: string, readonly usage: InsightJob["usage"] = null) { super(message); this.name = "InsightReportError"; }
 }
+/** What a zod error lists, as far as schemaIssues reads it. */
+interface SchemaIssues { issues: readonly { code?: string; path: readonly PropertyKey[]; message: string }[] }
+/**
+ * Why a reply failed its schema, appended to the error that the validation retry quotes and the job stores (#39): the first
+ * four issues as `path: message` (`(actions[0].task: Invalid input: expected string, received object; +2)`), so the retry
+ * can correct the reply and the user sees what failed. A path names schema keys and indexes, and zod's messages name types,
+ * options and limits, never a value from the reply; an object schema drops keys it does not know without an issue, and the
+ * one message that would list them (a strict object's) is replaced.
+ */
+export function schemaIssues({ issues }: SchemaIssues): string {
+  const path = (keys: readonly PropertyKey[]) => keys.map((key, index) => typeof key === "number" ? `[${key}]` : `${index ? "." : ""}${String(key)}`).join("") || "(root)";
+  const shown = issues.slice(0, 4).map(issue => `${path(issue.path)}: ${issue.code === "unrecognized_keys" ? "Unrecognized keys" : issue.message}`);
+  return `(${[...shown, ...(issues.length > 4 ? [`+${issues.length - 4}`] : [])].join("; ")})`;
+}
 export function isUsefulInsightReport(report: InsightReport | null): boolean {
   if (!report) return false;
   if (report.findings.some(finding => finding.evidence.length > 0 && finding.detail.trim())) return true;
@@ -194,7 +208,7 @@ export function parseInsightOutput(output: string, accept?: (value: unknown) => 
 export function parseInsightText(output: string, references: Set<string>): { report: InsightReport; usage: InsightJob["usage"] } {
   const { data, usage: reportedUsage } = parseInsightOutput(output, value => insightReportSchema.safeParse(value).success);
   const parsed = insightReportSchema.safeParse(redactStrings(data));
-  if (!parsed.success) throw new InsightReportError(t("serverInsightAnalysis.m022"), reportedUsage);
+  if (!parsed.success) throw new InsightReportError(`${t("serverInsightAnalysis.m022")} ${schemaIssues(parsed.error)}`, reportedUsage);
   const report = parsed.data;
   let unsupported = 0, invalidReferences = 0;
   report.findings = report.findings.flatMap(finding => {

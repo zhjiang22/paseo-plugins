@@ -1,6 +1,6 @@
 Agent Observatory is a dashboard for every Paseo agent and subagent on a host. Each session opens on its result, timeline, subtasks, diagnostics and execution review. It adds a sidebar count of what needs you (with reasons), in-place approvals and quick replies, an unread queue, usage statistics, local token counts (Claude Code, Codex, Grok CLI, Pi, Kimi Code, ZCode, DeepSeek Harness and more), every scheduled run, and optional AI reviews and turn summaries. Optional alerts: a chime, workspace labels for what needs you, a prompt-cache countdown and scheduled sends.
 
-Pages: Agent Observatory, Archived sessions and Scheduled runs, plus workspace and agent panels, Command Center items and `/observe`. Clients get a small stub; the rest loads when first opened.
+Pages: Agent Observatory, Archived sessions and Scheduled runs, plus workspace and agent panels, Command Center items and `/observe`. With more than one host in the app, the board adds All hosts: what needs you and what runs on every connected host, each row with its host. Clients get a small stub; the rest loads when first opened.
 
 ## Setup
 
@@ -18,6 +18,7 @@ English and Simplified Chinese are built in. The device language is used unless 
 - To confirm a resume, the agent's own Claude Code, Codex or Pi log is searched for that run's ids (compared, not kept); the cache countdown reads a Claude-based session's last cache write and TTL from its log.
 - Scheduled runs (read only): `$PASEO_HOME/schedules/*.json`, `projects/workspaces.json` and records of agents the daemon no longer lists.
 - The daemon config's provider list (which providers take mid-turn messages or share a usage limit).
+- Other hosts in the app, only while All hosts is open: their agents that need you or are running, read through the app's own connection to each (Paseo's agent list and its live updates), never stored. Those hosts need no plugin; a row from one opens that session in Paseo on its host.
 
 It makes no network requests of its own. Imports and scans are capped (for example 20,000 token logs).
 

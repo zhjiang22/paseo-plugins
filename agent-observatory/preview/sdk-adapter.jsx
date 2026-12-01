@@ -8,7 +8,8 @@ import { fixtureRecapList, fixtureRecapSettings, fixtureRecapStatus, saveRecapSe
 import { fixtureQuota } from "./quota-fixture";
 import { fixtureHeartbeatsResponse, fixtureScheduleList, fixtureScheduleRun } from "./schedules-fixture";
 import { fixtureModels, fixtureOverview, fixtureProfiles, fixtureReportJobs, fixtureRunners, fixtureSuggestions, fixtureSuggestionsState, richInsightScenarios, runnerLabelFor } from "./insights-overview-fixture";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { getHosts, hostClient, subscribeHosts } from "./hosts-fixture";
 import * as Lucide from "lucide-react";
 import { createPortal } from "react-dom";
 import { ScrollView, FlatList, TextInput } from "react-native-web";
@@ -157,6 +158,9 @@ export function useWorkspace() { outsidePanel(); }
 export function useAgent() { outsidePanel(); }
 /** The host's link opener (Paseo 0.11 `openExternalUrl`): the preview records the URL instead of leaving the page. */
 export async function openExternalUrl(url) { globalThis.__previewExternal = url; }
+/** Paseo 0.11 `useHosts()` and `getPaseoClient()`: this host alone unless ?hosts= adds others (preview/hosts-fixture.js). */
+export function useHosts() { return useSyncExternalStore(subscribeHosts, getHosts, getHosts); }
+export function getPaseoClient(serverId) { return hostClient(serverId); }
 export function useRpc(contract) {
   return useMemo(() => async input => {
     globalThis.__previewRpcCalls.push({ name: contract.name, input: { ...input } });

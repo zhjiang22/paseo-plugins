@@ -3102,6 +3102,23 @@
     "runningBar": "실행 중인 세션 상단 진행 표시줄",
     "runningBarHint": "세션이 실행되는 동안 상세 화면 상단에 얇은 진행 표시줄이 흐릅니다. 꺼도 상태 배지와 타이머는 그대로 표시됩니다."
   },
+  "coreAllHosts": {
+    "tab": "모든 Host",
+    "thisHost": "{host} (이 Host)",
+    "loading": "불러오는 중",
+    "failed": "읽을 수 없음",
+    "connecting": "연결 중",
+    "offline": "오프라인",
+    "error": "연결 오류",
+    "hostCounts": "{host}: 확인 필요 {attention}, 실행 중 {running}",
+    "hostState": "{host}: {state}",
+    "failedDetail": "{state} ({error})",
+    "row": "{title}, {state}, {host}에서",
+    "emptyTitle": "연결된 Host에 확인이 필요하거나 실행 중인 세션이 없습니다",
+    "emptyMessage": "연결된 모든 Host의 승인 요청, 질문, 오류, 읽지 않은 결과와 실행 중인 세션이 여기에 표시됩니다.",
+    "note": "다른 Host의 행은 Paseo가 그 Host에서 보고하는 내용을 보여 주며, 누르면 해당 Host에서 열립니다. 응답 대기, 중단 이유, 나중에 알림, Token 사용량은 각 Host의 대시보드에서 확인하세요.",
+    "openOnHost": "Paseo에서 {host}의 세션을 여세요."
+  },
   "kitText": {
     "listSeparator": ", "
   },

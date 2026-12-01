@@ -227,7 +227,7 @@ function BackgroundChip({ theme, agent }: { theme: PluginTheme; agent: AgentReco
 }
 
 /** Group header with the group's own mark: a waiting hand, a spinner for work in progress, a clock for the rest. */
-function GroupHeader({ theme, group, title, count }: { theme: PluginTheme; group: DashboardGroup; title: string; count: number }) {
+export function GroupHeader({ theme, group, title, count }: { theme: PluginTheme; group: DashboardGroup; title: string; count: number }) {
   const { colors } = theme;
   const color = group === "attention" ? hueColor(theme, "warn") : group === "running" ? hueColor(theme, "run") : colors.foregroundMuted;
   return <View accessibilityRole="header" style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 32, paddingHorizontal: space.md, paddingTop: space.sm }}>

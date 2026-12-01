@@ -11,6 +11,7 @@ Query parameters:
 - `theme=light` (default is dark)
 - `scenario=empty`, `error`, `retained-error`, `loading`, `stale`, `truncated`, or `read-error` (a completion acknowledgement fails without changing native attention state); detail edge cases: `navigation-error`, `long-history`, `unknown-origin`, `insights-progress`, `insights-failed`
 - `archives=1` opens the independent archived-session page; normal overview always excludes archived records, including in all-time mode. Header/footer archive navigation switches between these same views.
+- `hosts=several` gives the app five more hosts (`preview/hosts-fixture.js`: two online with sessions, one whose reads fail, one offline, one connecting) through stand-ins for Paseo's `useHosts()` and `getPaseoClient()`, so the board offers 所有主机; `hosts=many` gives it eleven online hosts. Without it the app knows this host only.
 
 Fixtures model a managed `payments-v2` worktree on `feature/payments-v2`, normal main checkouts, a renamed project whose workspace title is different, and older execution archived more recently. These are synthetic records that exercise the distinction between execution time, archive metadata, project names and worktree names.
 

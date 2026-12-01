@@ -3101,5 +3101,22 @@
     "title": "显示",
     "runningBar": "执行中的会话顶部进度条",
     "runningBarHint": "会话执行期间，详情顶部会有一条扫过的细进度条。关掉后状态标签和计时器照常显示。"
+  },
+  "coreAllHosts": {
+    "tab": "所有主机",
+    "thisHost": "{host}（本机）",
+    "loading": "读取中",
+    "failed": "读取失败",
+    "connecting": "连接中",
+    "offline": "离线",
+    "error": "连接出错",
+    "hostCounts": "{host}：需要处理 {attention}，执行中 {running}",
+    "hostState": "{host}：{state}",
+    "failedDetail": "{state}（{error}）",
+    "row": "{title}，{state}，在 {host} 上",
+    "emptyTitle": "已连接的主机上都没有需要处理或执行中的会话",
+    "emptyMessage": "所有已连接主机上的审批、提问、异常、未读结果和执行中的会话都会出现在这里。",
+    "note": "其他主机的会话显示 Paseo 在那台主机上报告的状态，点开会在它自己的主机上打开。待回复、停下原因、稍后处理和 Token 用量仍看各主机自己的看板。",
+    "openOnHost": "请在 Paseo 里到 {host} 上打开它。"
   }
 }

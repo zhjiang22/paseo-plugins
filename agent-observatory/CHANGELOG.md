@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**All hosts: what needs you and what runs on every connected host** (issue #37)
+- With more than one host in the app, the board has a new view, 所有主机 (All hosts), after 会话: what needs you and what is running on every host the app is connected to, in one list grouped like the session list, each row labelled with its host. A chip per host (this one first) gives its counts, or why it shows nothing (offline, connecting, connection error, can't read); a tap shows only that host's rows. The same agent id on two hosts is two rows, and hosts the app names alike (two daemons on one machine take its hostname) are told apart by their server id.
+- This host's rows are the board's own (the same 需要处理 rules, snoozes included) and open in its detail. Rows from another host are what Paseo reports there: pending approvals, questions and plans, errors, unread results (a subagent's only with "Count completed subagents as needing attention" on), and running or starting sessions. They are read through the app's own connection to that host (`getPaseoClient`), only while the view is open, with Paseo's `requiresAttention` and `statuses` filters plus its live updates, and nothing is stored. A row from another host opens that session in Paseo on its own host and offers nothing else; what only that host's observatory knows (replies awaiting you, stops, snoozes, notes) is not shown. Other hosts need neither the observatory nor this version.
+- Not included: token, cost, quota and analytics totals across hosts. They come from each host's own logs through its observatory's RPCs, and the plugin SDK cannot call a plugin RPC on another host yet.
+- Nothing changes with one host, in the archive or in the workspace panel, and no other host is read there.
+
 ## 2.21.0 · 2026-11-28
 
 **Russian** (#19, by @Hitreno)

@@ -15,19 +15,21 @@ type Paseo = ReturnType<typeof usePaseo>;
  */
 const shared = new WeakMap<Paseo, Map<string, Shared>>();
 const LINGER_MS = 15_000;
-const scopeKey = (includeArchived: boolean, backgroundWorkspaces: boolean) => `${includeArchived}:${backgroundWorkspaces}`;
+/** `live`: only what 所有主机 shows of another host (shared/directory-store.ts `reads`), apart from that connection's full directory. */
+type Reads = "all" | "live";
+const scopeKey = (includeArchived: boolean, backgroundWorkspaces: boolean, reads: Reads = "all") => reads === "live" ? `${includeArchived}:${backgroundWorkspaces}:live` : `${includeArchived}:${backgroundWorkspaces}`;
 
-function sharedDirectory(paseo: Paseo, includeArchived: boolean, backgroundWorkspaces: boolean): Shared {
+function sharedDirectory(paseo: Paseo, includeArchived: boolean, backgroundWorkspaces: boolean, reads: Reads = "all"): Shared {
   let scopes = shared.get(paseo);
   if (!scopes) { scopes = new Map(); shared.set(paseo, scopes); }
-  const key = scopeKey(includeArchived, backgroundWorkspaces);
+  const key = scopeKey(includeArchived, backgroundWorkspaces, reads);
   let entry = scopes.get(key);
   if (!entry || entry.stopped) {
     entry = { users: 0, release: null, appState: null, stopped: false, directory: createAgentDirectory({
       list: options => paseo.agents.list(options),
       // Paseo 0.9 routes directory events only to observations this surface's API owns.
       observe: options => paseo.agents.list({ ...options, subscribe: {} }).then(result => result.subscription),
-    }, { includeArchived, backgroundWorkspaces }) };
+    }, { includeArchived, backgroundWorkspaces, ...(reads === "live" ? { reads } : {}) }) };
     scopes.set(key, entry);
   }
   return entry;
@@ -56,9 +58,9 @@ function retain(paseo: Paseo, key: string, entry: Shared): () => void {
 }
 
 /** Keeps the shared directory of a connection and scope running; `release` lets it go after a short while. */
-export function retainDirectory(paseo: Paseo, includeArchived: boolean, backgroundWorkspaces = false): { directory: Directory; release: () => void } {
-  const entry = sharedDirectory(paseo, includeArchived, backgroundWorkspaces);
-  return { directory: entry.directory, release: retain(paseo, scopeKey(includeArchived, backgroundWorkspaces), entry) };
+export function retainDirectory(paseo: Paseo, includeArchived: boolean, backgroundWorkspaces = false, reads: Reads = "all"): { directory: Directory; release: () => void } {
+  const entry = sharedDirectory(paseo, includeArchived, backgroundWorkspaces, reads);
+  return { directory: entry.directory, release: retain(paseo, scopeKey(includeArchived, backgroundWorkspaces, reads), entry) };
 }
 
 /** Host changes get their own directory; disposed host requests cannot leak data. */

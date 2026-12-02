@@ -211,6 +211,7 @@ test("Paseo runner never creates a helper without a verified restricted mode", a
 test("Paseo runner uses an archived parent's existing workspace and errors when it cannot", async () => {
   const f = runFixture(); await runPaseoStructured({ ...f.options, parent: { ...f.options.parent, archived: true }, title: "观测台建议 · 近 7 天" });
   assert.equal(f.created.length, 0); assert.equal(f.workspaceCreated.length, 1); assert.equal((f.workspaceCreated[0] as { id: string }).id, "workspace"); assert.equal(f.archived(), 1);
+  assert.deepEqual((f.workspaceCreated[0] as { options: PaseoAgentCreateOptions }).options.labels, { "observatory.role": "insight", "observatory.job": "job-1", "subagent-notifications": "off" });
   await assert.rejects(runPaseoStructured({ ...f.options, parent: { ...f.options.parent, archived: true, workspaceId: null } }), /无法在该会话的工作区启动分析/);
 });
 

@@ -3,7 +3,7 @@
 ## Unreleased
 
 **每轮小结 no longer wakes its Agent in a loop when subagent-notifications is installed**
-- In the analysed Agent's workspace a helper is labelled as its sub-agent (`paseo.parent-agent-id`, 2.18). The [subagent-notifications](https://github.com/epistex-dev/paseo-subagent-notifications) plugin sends a parent a `<paseo-system>` "finished" message whenever such a child's turn ends, and that message starts a new turn. With 每轮小结 on, every reply's recap therefore woke the Agent, its new turn ended with a reply, and that reply got another recap: an endless loop of empty-looking user messages, each costing one recap and one turn of the analysed Agent.
+- In the analysed Agent's workspace a helper is labelled as its sub-agent (`paseo.parent-agent-id`, 2.18). The third-party subagent-notifications plugin sends a parent a `<paseo-system>` "finished" message whenever such a child's turn ends, and that message starts a new turn. With 每轮小结 on, every reply's recap therefore woke the Agent, its new turn ended with a reply, and that reply got another recap: an endless loop of empty-looking user messages, each costing one recap and one turn of the analysed Agent.
 - Every 智能分析 helper (reports, suggestions and recaps) is now created with the label `subagent-notifications: off`, that plugin's documented opt-out. Nothing changes without that plugin.
 
 **All hosts: what needs you and what runs on every connected host** (issue #37)

@@ -182,7 +182,7 @@ test("Paseo runner creates one parent-scoped helper with labels, schema and safe
   assert.equal(f.created.length, 1); const created = f.created[0];
   assert.equal(created.parent, "parent"); assert.equal(created.cwd, "/repo"); assert.equal(created.title?.length, 60); assert.equal(created.config.provider, "custom/m");
   assert.equal(created.config.modeId, "auto"); assert.deepEqual(created.config.options, { sandbox_mode: "read-only", approval_policy: "never" }); assert.equal(created.config.thinkingOptionId, "high"); assert.deepEqual(created.config.featureValues, { fast_mode: true });
-  assert.deepEqual(created.labels, { "observatory.role": "insight", "observatory.job": "job-1" }); assert.equal("autoArchive" in created, false); assert.equal("worktree" in created, false); assert.deepEqual(created.outputSchema, z.toJSONSchema(outputSchema));
+  assert.deepEqual(created.labels, { "observatory.role": "insight", "observatory.job": "job-1", "subagent-notifications": "off" }); assert.equal("autoArchive" in created, false); assert.equal("worktree" in created, false); assert.deepEqual(created.outputSchema, z.toJSONSchema(outputSchema));
   assert.equal(output.value.summary, "有效观察"); assert.equal(output.runner.sessionAgentId, "helper"); assert.deepEqual(output.usage, { inputTokens: 11, outputTokens: 7, costUsd: 0.02 }); assert.deepEqual(sessions, ["helper"]); assert.equal(f.archived(), 1);
 });
 
@@ -194,7 +194,7 @@ test("a helper for a live Agent starts in its workspace as its labelled sub-agen
   assert.equal(made.id, "workspace");
   assert.equal("parent" in made.options, false);
   assert.equal(made.options.prompt, plainJsonPrompt("证据", outputSchema));
-  assert.deepEqual(made.options.labels, { "observatory.role": "insight", "observatory.job": "job-1", "paseo.parent-agent-id": "parent" });
+  assert.deepEqual(made.options.labels, { "observatory.role": "insight", "observatory.job": "job-1", "subagent-notifications": "off", "paseo.parent-agent-id": "parent" });
   assert.equal(f.archived(), 1);
 });
 

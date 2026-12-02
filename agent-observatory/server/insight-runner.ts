@@ -311,7 +311,10 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
     const config: PaseoAgentCreateOptions["config"] = { provider: providerModelId(plan.info.provider, plan.info.model),
       modeId: plan.info.modeId, ...(plan.info.thinkingOptionId ? { thinkingOptionId: plan.info.thinkingOptionId } : {}), featureValues: filterInsightFeatures(plan.featureValues),
       ...(plan.providerOptions ? { options: plan.providerOptions as NonNullable<PaseoAgentCreateOptions["config"]["options"]> } : {}), systemPrompt: options.systemPrompt };
-    const title = (options.title ?? t("serverInsightRunner.m033", { value1: parent.title })).slice(0, 60), labels = { "observatory.role": "insight", "observatory.job": options.jobId };
+    const title = (options.title ?? t("serverInsightRunner.m033", { value1: parent.title })).slice(0, 60);
+    // "subagent-notifications": "off" opts out of that plugin's documented label: in the analysed Agent's workspace the helper is
+    // labelled as its sub-agent, so without it every recap's "finished" note wakes the parent, whose new turn starts the next recap.
+    const labels = { "observatory.role": "insight", "observatory.job": options.jobId, "subagent-notifications": "off" };
     const start = (prompt: string, outputSchema?: PaseoAgentCreateOptions["outputSchema"]) => {
       const common = { config, title, prompt, ...(outputSchema ? { outputSchema } : {}), labels };
       let creation: Promise<PaseoAgentHandle>;

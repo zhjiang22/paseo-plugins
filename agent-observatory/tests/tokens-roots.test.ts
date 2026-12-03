@@ -51,7 +51,8 @@ test("default roots follow the daemon's environment, then the standard locations
     { source: "kilo", path: "/home/user/.vscode-server-insiders/data/User/globalStorage/kilocode.kilo-code/tasks" },
     { source: "hermes", path: "/home/user/.hermes" }, { source: "mimo", path: "/home/user/.local/share/mimocode" },
     { source: "dsh", path: "/home/user/.dsh/storages/cost-meter" }, { source: "dsh", path: "/home/user/.dsh/sessions" },
-    { source: "kimi", path: "/home/user/.kimi-code/sessions" }, { source: "zcode", path: "/home/user/.zcode/cli/db" }]);
+    { source: "kimi", path: "/home/user/.kimi-code/sessions" }, { source: "zcode", path: "/home/user/.zcode/cli/db" },
+    { source: "antigravity", path: "/home/user/.gemini/antigravity-cli/brain" }]);
   assert.deepEqual(defaultRoots({ home: HOME, env: { CLAUDE_CONFIG_DIR: "/srv/claude", CODEX_HOME: "/srv/codex", GROK_HOME: "/srv/grok", PI_CODING_AGENT_DIR: "/srv/pi" } }).map(root => root.path),
     ["/srv/claude/projects", "/home/user/.claude/projects", "/home/user/.config/claude/projects", "/srv/codex/sessions", "/srv/codex/archived_sessions",
       "/srv/grok/sessions", "/home/user/.grok/sessions", "/srv/pi/sessions", "/home/user/.pi/agent/sessions", "/home/user/.omp/agent/sessions",
@@ -78,7 +79,7 @@ test("default roots follow the daemon's environment, then the standard locations
       "/home/user/.config/Windsurf/User/globalStorage/kilocode.kilo-code/tasks",
       "/home/user/.vscode-server/data/User/globalStorage/kilocode.kilo-code/tasks",
       "/home/user/.vscode-server-insiders/data/User/globalStorage/kilocode.kilo-code/tasks",
-      "/home/user/.hermes", "/home/user/.local/share/mimocode", "/home/user/.dsh/storages/cost-meter", "/home/user/.dsh/sessions", "/home/user/.kimi-code/sessions", "/home/user/.zcode/cli/db"],
+      "/home/user/.hermes", "/home/user/.local/share/mimocode", "/home/user/.dsh/storages/cost-meter", "/home/user/.dsh/sessions", "/home/user/.kimi-code/sessions", "/home/user/.zcode/cli/db", "/home/user/.gemini/antigravity-cli/brain"],
     "a PI_CODING_AGENT_DIR set for Pi is where oh-my-pi writes too: one root, counted as Pi");
   // Pi's session directory can be named itself; it wins over the agent directory.
   assert.deepEqual(defaultRoots({ home: HOME, env: { PI_CODING_AGENT_DIR: "/srv/pi", PI_CODING_AGENT_SESSION_DIR: "/srv/pi-sessions" } }).filter(root => root.source === "pi").map(root => root.path),
@@ -121,9 +122,9 @@ test("all token sources and their environment roots fit the root budget with roo
   } });
   assert.deepEqual(new Set(roots.map(root => root.source)), new Set(TOKEN_SOURCES));
   assert.equal(new Set(roots.map(root => root.path)).size, roots.length);
-  assert.ok(roots.length <= 51, `the largest standard discovery has ${roots.length} roots`);
+  assert.ok(roots.length <= 52, `the largest standard discovery has ${roots.length} roots`);
   assert.equal(MAX_TOKEN_ROOTS, 64);
-  assert.ok(MAX_TOKEN_ROOTS - roots.length >= 13, "custom providers retain discovery capacity");
+  assert.ok(MAX_TOKEN_ROOTS - roots.length >= 12, "custom providers retain discovery capacity");
 });
 
 test("a provider writes Claude Code, Codex, Pi or Grok CLI logs when it is one of them, extends one or (over ACP) runs one", () => {

@@ -50,6 +50,7 @@ const CONFIG_ENV: Record<TokenSource, ReadonlyArray<{ name: string; folders: rea
   mimo: [],
   // dsh's session logs (./dsh-log) are under its home, which `DSH_HOME` moves; every dsh profile shares them (`dshProfileRoots`).
   dsh: [{ name: "DSH_HOME", folders: ["sessions"], standard: home => join(home, ".dsh") }],
+  antigravity: [],
 };
 /** Directories one variable may name when the text cannot tell which assignment wins (the latest ones are kept). */
 const MAX_CANDIDATES = 3;
@@ -155,6 +156,7 @@ export function defaultRoots(context: Pick<RootContext, "home" | "env"> = { home
     { source: "kimi", path: join(home, ".kimi-code", "sessions") },
     { source: "zcode", path: join(env.ZCODE_HOME || join(home, ".zcode"), "cli", "db") },
     { source: "zcode", path: join(home, ".zcode", "cli", "db") },
+    { source: "antigravity", path: join(home, ".gemini", "antigravity-cli", "brain") },
   ];
   return roots.filter((root, index) => roots.findIndex(other => resolve(other.path) === resolve(root.path)) === index);
 }
@@ -257,7 +259,7 @@ function commandPrograms(command: unknown): string[] {
 /** An ACP provider's CLI by its command's name: `grok`, `grok-cli`, a renamed `grok-…` binary or script. */
 const ACP_COMMANDS: ReadonlyArray<[RegExp, TokenSource]> = [[/^kimi(?:$|[-_.])/i, "kimi"], [/^zcode(?:$|[-_.])/i, "zcode"], [/^grok(?:$|[-_.])/i, "grok"], [/^pi(?:$|[-_.])/, "pi"], [/^omp(?:$|[-_.])/, "omp"],
   // `dsh --profile acp` (and a Windows `dsh.cmd`).
-  [/^dsh(?:$|[-_.])/i, "dsh"]];
+  [/^dsh(?:$|[-_.])/i, "dsh"], [/^agy(?:$|[-_.])/i, "antigravity"], [/^antigravity(?:$|[-_.])/i, "antigravity"]];
 /**
  * The log format a provider writes: its own id or the built-in it extends (`claude`, `codex`, `pi`, `omp`); for an ACP
  * provider (`extends: "acp"`) the CLI its command runs (2.14), past `env`, assignments and interpreters (`commandPrograms`).
@@ -265,7 +267,7 @@ const ACP_COMMANDS: ReadonlyArray<[RegExp, TokenSource]> = [[/^kimi(?:$|[-_.])/i
  */
 export function providerSource(id: string, entry: { extends?: unknown; command?: unknown }): TokenSource | null {
   const base = typeof entry.extends === "string" && entry.extends.trim() ? entry.extends.trim() : id;
-  if (base === "claude" || base === "codex" || base === "pi" || base === "omp" || base === "opencode" || base === "codebuddy" || base === "qoder" || base === "gemini" || base === "qwen" || base === "cline" || base === "roo" || base === "kilo" || base === "hermes" || base === "mimo" || base === "dsh" || base === "kimi" || base === "zcode") return base;
+  if (base === "claude" || base === "codex" || base === "pi" || base === "omp" || base === "opencode" || base === "codebuddy" || base === "qoder" || base === "gemini" || base === "qwen" || base === "cline" || base === "roo" || base === "kilo" || base === "hermes" || base === "mimo" || base === "dsh" || base === "kimi" || base === "zcode" || base === "antigravity") return base;
   if (base !== "acp") return null;
   for (const word of commandPrograms(entry.command)) {
     const name = basename(word), source = ACP_COMMANDS.find(([pattern]) => pattern.test(name))?.[1];

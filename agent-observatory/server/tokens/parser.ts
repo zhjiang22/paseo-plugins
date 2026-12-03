@@ -1,5 +1,6 @@
 import { basename, dirname } from "node:path";
 import type { TokenSource } from "../../shared/tokens";
+import { parseAntigravityLine } from "./antigravity-parser";
 import { parseKimiLine } from "./kimi-parser";
 import { dshSessionId, isDshLogName, parseDshLogLine } from "./dsh-log";
 import type { Candidate, CallSink, LedgerCall, LogFile, ParserState } from "./types";
@@ -42,7 +43,7 @@ export function initialParser(path: string, parentSession: string | null, source
   const clineSession = source === "cline" || source === "roo" || source === "kilo" ? basename(dirname(path)) : null;
   let sessionId: string;
   if (parentSession) sessionId = parentSession;
-  else if (source === "kimi") sessionId = basename(dirname(dirname(dirname(path))));
+  else if (source === "kimi" || source === "antigravity") sessionId = basename(dirname(dirname(dirname(path))));
   else if (grok) sessionId = basename(dirname(path));
   else if (opencodeSession !== null) sessionId = opencodeSession;
   else if (clineSession !== null) sessionId = clineSession;
@@ -427,6 +428,7 @@ export function parseDshLedger(content: string, file: LogFile, sink: CallSink): 
 /** A cheap discriminator precedes JSON.parse; parsed objects never escape this function. */
 export function parseLine(line: string, file: LogFile, sink: CallSink): void {
   if (file.source === "kimi") { parseKimiLine(line, file, sink); return; }
+  if (file.source === "antigravity") { parseAntigravityLine(line, file, sink); return; }
   // dsh: a session log written as plain lines (`compression: none`); its Zstandard form is read frame by frame (reader.ts).
   if (file.source === "dsh") { parseDshLogLine(line, file, sink); return; }
   if (file.source === "pi" || file.source === "omp") { parsePiLine(line, file, sink); return; }

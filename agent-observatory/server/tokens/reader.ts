@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { setImmediate as yieldLoop } from "node:timers/promises";
 import { initialParser, dshDayStamp, parseClineDoc, parseDshLedger, parseGrokUsage, parseLine, parseOpendencodeDoc } from "./parser";
 import { isOpendencodeDb } from "./opencode-db";
+import { readAntigravityMetadata } from "./antigravity-parser";
 import { readKimiMetadata } from "./kimi-parser";
 import { tailZcode } from "./zcode-reader";
 import { dshZstd, isDshLedger, parseDshLogLine, zstdFrameEnd } from "./dsh-log";
@@ -110,6 +111,7 @@ async function tailOpen(file: LogFile, handle: FileHandle, sink: CallSink, onByt
   if (!changed && file.partialBytes > 0 && file.offset + file.partialBytes === details.size) return false;
   file.dev = details.dev; file.ino = details.ino; file.size = details.size; file.mtime = details.mtimeMs;
   if (file.source === "kimi" && !file.state.metaSeen) await readKimiMetadata(file);
+  if (file.source === "antigravity" && !file.state.metaSeen) await readAntigravityMetadata(file);
   if (file.offset >= details.size) return changed;
   let position = file.offset, committed = file.offset, carry = Buffer.alloc(0), skipping = false, yieldedAt = performance.now();
   const buffer = Buffer.allocUnsafe(CHUNK);

@@ -5,13 +5,13 @@ import { providerRoots, providerSource } from "./tokens/roots";
 import { object } from "./tokens/values";
 import { ZcodeSessions, type ZcodeSessionOptions } from "./zcode-session";
 
-const OTHER_BUILTINS = new Set(["claude", "codex", "grok", "pi", "kimi"]);
+const OTHER_BUILTINS = new Set(["claude", "codex", "grok", "pi", "kimi", "antigravity"]);
 /** Pure provider id decoding. Reading ZCode's bridge map belongs to the owning service's TokenSessions. */
 export function tokenSessionId(provider: unknown, persistence: unknown): string | null {
   const record = object(persistence);
   if (typeof record.sessionId !== "string") return null;
   const id = record.sessionId.trim();
-  if (provider !== "zcode" || !id.startsWith("plugin:")) return id.slice(0, 256) || null;
+  if ((provider !== "zcode" && provider !== "antigravity") || !id.startsWith("plugin:")) return id.slice(0, 256) || null;
   if (id.length > 8192) return null;
   try {
     const envelope = object(JSON.parse(id.slice(7))), session = envelope.version === 1 ? object(envelope.data).sessionId : null;

@@ -76,9 +76,9 @@ test("a loopback call sends the prompt without a key, no redirects, and returns 
 
 test("a saved key goes in the Authorization header and is never in the URL", async () => {
   let init: RequestInit | null = null;
-  await runOpenAiRecap({ config: { ...LOCAL, apiKey: "test-key-123456" }, prompt: "p", systemPrompt: "s", signal: new AbortController().signal,
+  await runOpenAiRecap({ config: { ...LOCAL, apiKey: "test-key-not-a-secret" }, prompt: "p", systemPrompt: "s", signal: new AbortController().signal,
     fetchImpl: (async (_url: string, options: RequestInit) => { init = options; return response(answer); }) as unknown as typeof fetch });
-  assert.equal((init as unknown as { headers: Record<string, string> }).headers.authorization, "Bearer test-key-123456");
+  assert.equal((init as unknown as { headers: Record<string, string> }).headers.authorization, "Bearer test-key-not-a-secret");
 });
 
 test("an endpoint that rejects reasoning_effort is retried once without it", async () => {

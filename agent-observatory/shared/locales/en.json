@@ -3289,6 +3289,23 @@
     "collapseRunners": "Hide",
     "runnerSaved": "Summaries will be written by {runner}",
     "runnerModel": "{provider} · {model}",
+    "openaiOption": "OpenAI-compatible endpoint",
+    "openaiDetail": "Calls /chat/completions directly; no helper sub-agent and no 30-minute cooldown",
+    "openaiLabel": "OpenAI-compatible",
+    "openaiBaseUrl": "Base URL",
+    "openaiBaseUrlHint": "A prefix such as /v1; /chat/completions is appended. Plain HTTP only for loopback, HTTPS otherwise",
+    "openaiModel": "Model",
+    "openaiReasoning": "reasoning_effort (optional)",
+    "openaiMaxTokens": "max_tokens (optional, default 2000)",
+    "openaiTimeout": "Timeout seconds (optional, default 30)",
+    "openaiKey": "API key",
+    "openaiKeySaved": "Saved {preview}",
+    "openaiKeyOther": "The saved key belongs to another URL; save it again",
+    "openaiKeyMissing": "Not saved; optional for a loopback gateway",
+    "openaiSave": "Save endpoint",
+    "openaiClearKey": "Clear key",
+    "openaiNote": "Direct /chat/completions: no helper sub-agent, no 30-minute cooldown; the key stays on this host and never in settings.",
+    "openaiInvalidUrl": "This URL cannot be used: plain HTTP only for loopback, HTTPS otherwise",
     "grokDetail": "Low reasoning effort by default: quick and light. No tools; its session and search-index record are deleted afterwards",
     "defaultBadge": "Default",
     "providerNote": "With a profile or another model, each summary starts a temporary read-only sub-agent in the agent's workspace and archives it when done; usage counts against that account. An agent gets at most one such summary every 30 minutes, for its latest turn, and shows its old summary as Old meanwhile. The archived sub-agents and their session records in the host and the provider stay in the workspace and add up; the plugin cannot delete them. The Grok CLI leaves none.",
@@ -3316,7 +3333,13 @@
     "sendAiReply": "Send the AI suggestion “{text}” to {agent}"
   },
   "serverRecap": {
-    "helperTitle": "Summary · {title}"
+    "helperTitle": "Summary · {title}",
+    "openaiBadUrl": "Invalid base URL: use an http(s) URL without credentials, query or #",
+    "openaiRemoteHttp": "A remote URL must use HTTPS; plain HTTP is allowed for loopback only",
+    "openaiKeyRequired": "A remote endpoint needs an API key",
+    "openaiKeyMismatch": "The saved key belongs to another URL; save it again",
+    "openaiTimeout": "The request timed out",
+    "openaiBadResponse": "The response was not usable JSON"
   },
   "secondaryIssueCard": {
     "loopTitle": "Going in circles?",

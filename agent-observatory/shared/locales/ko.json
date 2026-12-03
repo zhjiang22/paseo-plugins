@@ -3055,6 +3055,23 @@
     "collapseRunners": "접기",
     "runnerSaved": "앞으로 턴 요약은 {runner}에서 작성합니다.",
     "runnerModel": "{provider} · {model}",
+    "openaiOption": "OpenAI 호환 엔드포인트",
+    "openaiDetail": "직접 /chat/completions 호출: 보조 Subagent 없음, 30분 쿨다운 없음",
+    "openaiLabel": "OpenAI 호환",
+    "openaiBaseUrl": "Base URL",
+    "openaiBaseUrlHint": "/v1 같은 접두사만 입력하면 /chat/completions가 자동으로 붙습니다. 로컬 루프백만 HTTP 허용, 원격은 HTTPS 필수",
+    "openaiModel": "모델",
+    "openaiReasoning": "reasoning_effort (선택)",
+    "openaiMaxTokens": "max_tokens (선택, 기본 2000)",
+    "openaiTimeout": "시간 제한(초, 선택, 기본 30)",
+    "openaiKey": "API 키",
+    "openaiKeySaved": "저장됨 {preview}",
+    "openaiKeyOther": "저장된 키는 다른 주소의 것입니다. 다시 저장하세요",
+    "openaiKeyMissing": "저장되지 않음; 로컬 루프백은 비워도 됩니다",
+    "openaiSave": "엔드포인트 저장",
+    "openaiClearKey": "키 지우기",
+    "openaiNote": "/chat/completions 직접 호출: 보조 Subagent 없음, 30분 쿨다운 없음; 키는 이 호스트에만 저장되고 설정에는 기록되지 않습니다.",
+    "openaiInvalidUrl": "이 주소는 사용할 수 없습니다: 로컬 루프백만 HTTP 허용, 원격은 HTTPS 필수",
     "grokDetail": "기본값은 낮은 추론 강도(low)로 빠르고 가볍습니다. 도구를 사용하지 않으며, 작성 후 세션과 검색 인덱스 기록이 삭제됩니다.",
     "defaultBadge": "기본값",
     "providerNote": "Profile이나 다른 모델을 사용하면 요약할 때마다 해당 Agent의 Workspace에 임시 읽기 전용 Subagent를 실행하고 완료 후 보관하며, 사용량은 해당 계정에 합산됩니다. 한 Agent당 30분에 최대 한 번 최신 턴만 요약하며, 대기 중에는 이전 요약이 '오래됨'으로 표시됩니다. 보관된 Subagent와 Host 및 Provider의 세션 기록은 Workspace에 남아 계속 쌓이며 플러그인에서 삭제할 수 없습니다. Grok CLI를 사용하면 이러한 기록이 남지 않습니다.",
@@ -3082,7 +3099,13 @@
     "sendAiReply": "{agent}에게 AI 제안 “{text}” 전송"
   },
   "serverRecap": {
-    "helperTitle": "요약 · {title}"
+    "helperTitle": "요약 · {title}",
+    "openaiBadUrl": "잘못된 Base URL: 자격 증명, 쿼리 또는 # 없는 http(s) 주소여야 합니다",
+    "openaiRemoteHttp": "원격 주소는 HTTPS를 사용해야 합니다. HTTP는 루프백만 허용됩니다",
+    "openaiKeyRequired": "원격 엔드포인트에는 API 키가 필요합니다",
+    "openaiKeyMismatch": "저장된 키는 다른 주소의 것입니다. 다시 저장하세요",
+    "openaiTimeout": "요청 시간이 초과되었습니다",
+    "openaiBadResponse": "응답이 사용 가능한 JSON이 아닙니다"
   },
   "secondaryIssueCard": {
     "loopTitle": "같은 작업을 반복 중인가요?",

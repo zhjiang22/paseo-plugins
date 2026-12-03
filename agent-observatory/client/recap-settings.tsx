@@ -7,29 +7,37 @@ import { useSettings } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { GROK_DEFAULT_MODEL, grokRunnerLabel, type InsightRunner } from "../shared/insights";
-import { RECAP_DEFAULTS, RECAP_GROK_EFFORT, recapSettings, type RecapSettings } from "../shared/recap";
+import { RECAP_DEFAULTS, RECAP_GROK_EFFORT, recapSettings, type OpenAiRecapRunner, type RecapRunner, type RecapSettings } from "../shared/recap";
 import { Banner, Badge, Button, MetaLine, Skeleton, fontSize, gradient, hue, radius, relativeTime, space, withAlpha } from "./kit";
 import { PaneLabel, Switch } from "./ui";
-import { Choice, GrokOptions, OtherModel, sameRunner } from "./runner-choice";
+import { Choice, GrokOptions, OpenAiRunnerForm, OtherModel, sameRunner } from "./runner-choice";
 import { useInsightRunners } from "./use-insight-overview";
-import { recapStatusQueryKey, useRecapStatus } from "./use-recaps";
+import { recapStatusQueryKey, useClearRecapKey, useRecapKey, useRecapStatus, useSetRecapKey } from "./use-recaps";
 
 type GrokRunner = Extract<InsightRunner, { kind: "grok" }>;
-const grokOf = (runner: InsightRunner): GrokRunner => runner.kind === "grok" ? runner : { kind: "grok" };
+type OpenAiRunner = Extract<RecapRunner, { kind: "openai" }>;
+const grokOf = (runner: RecapRunner): GrokRunner => runner.kind === "grok" ? runner : { kind: "grok" };
 /** A recap's Grok runner as it runs: the default model at low effort unless set. */
-const recapGrokLabel = (runner: InsightRunner) => { const grok = grokOf(runner); return grokRunnerLabel({ model: grok.model ?? GROK_DEFAULT_MODEL, effort: grok.effort ?? RECAP_GROK_EFFORT }); };
+const recapGrokLabel = (runner: RecapRunner) => { const grok = grokOf(runner); return grokRunnerLabel({ model: grok.model ?? GROK_DEFAULT_MODEL, effort: grok.effort ?? RECAP_GROK_EFFORT }); };
+const openAiLabel = (runner: OpenAiRunner) => `${t("recap.openaiLabel")} · ${runner.model}`;
 
 /**
  * 每轮小结 and 建议回复 in the settings (观测设置 and 分析设置 show the same section): both off on a new install, what turning
- * them on sends where, who writes recaps (the Grok CLI at low effort by default, a profile or another model) and whether it
- * can right now. Saved as the host setting `recap`, so every device and the server see one value.
+ * them on sends where, who writes recaps (the Grok CLI at low effort by default, a profile or another model, or a direct
+ * OpenAI-compatible endpoint) and whether it can right now. Saved as the host setting `recap`, so every device and the
+ * server see one value; the direct endpoint's API key is kept apart, in the host's plugin data.
  */
 export function RecapSettingsSection({ theme, open = true }: { theme: PluginTheme; open?: boolean }) {
   const { colors } = theme, toast = useToast(), cache = useQueryClient();
   const settings = useSettings(recapSettings);
   const ready = settings.status === "ready", values: RecapSettings = ready ? settings.values : RECAP_DEFAULTS;
-  const [choosing, setChoosing] = useState(false);
+  const [choosing, setChoosing] = useState(false), [openaiOpen, setOpenaiOpen] = useState(false);
   const status = useRecapStatus(open && ready && values.enabled), runners = useInsightRunners(open && choosing);
+  const current = values.runner, openai = current.kind === "openai" ? current : null;
+  const openaiSelected = current.kind === "openai" || openaiOpen;
+  const openaiBase = openaiSelected ? (openai?.baseUrl ?? "") : "";
+  const key = useRecapKey(openaiBase, openaiSelected && !!openaiBase);
+  const setKey = useSetRecapKey(), clearKey = useClearRecapKey();
   const save = async (patch: Partial<RecapSettings>, done?: string) => {
     if (settings.status !== "ready") return;
     const saved = await settings.save({ ...settings.values, ...patch }, settings.revision);
@@ -39,12 +47,22 @@ export function RecapSettingsSection({ theme, open = true }: { theme: PluginThem
     void cache.invalidateQueries({ predicate: query => query.queryKey[0] === "agent-observatory" && query.queryKey[2] === "recaps" });
     void cache.invalidateQueries({ queryKey: recapStatusQueryKey });
   };
-  const choose = (runner: InsightRunner, label: string) => { void save({ runner }, t("recap.runnerSaved", { runner: label })); };
+  const choose = async (runner: RecapRunner, label: string) => {
+    await save({ runner }, t("recap.runnerSaved", { runner: label }));
+    setOpenaiOpen(false);
+  };
+  const saveOpenAi = async (runner: OpenAiRecapRunner, apiKey: string) => {
+    try {
+      if (apiKey) await setKey.mutateAsync({ baseUrl: runner.baseUrl, apiKey });
+      await choose(runner, openAiLabel(runner));
+    } catch (error) { toast.error(t("recap.saveFailed", { error: error instanceof Error ? error.message : String(error) })); }
+  };
   const on = values.enabled, fuchsia = hue(theme, "fuchsia"), info = status.data;
-  const runnerLabel = info?.runner ?? (values.runner.kind === "grok" || values.runner.kind === "auto" ? recapGrokLabel(values.runner) : values.runner.kind === "profile" ? values.runner.profileId : values.runner.provider);
+  const runnerLabel = info?.runner ?? (values.runner.kind === "grok" || values.runner.kind === "auto" ? recapGrokLabel(values.runner) : values.runner.kind === "profile" ? values.runner.profileId
+    : values.runner.kind === "openai" ? openAiLabel(values.runner) : values.runner.provider);
   const problem = !on || !info ? null : info.problem === "grok" ? t("recap.problemGrok") : info.problem === "runner" ? t("recap.problemRunner", { reason: info.reason ?? "" })
     : info.problem === "backoff" ? t("recap.problemBackoff", { time: info.until ? new Date(info.until).toLocaleTimeString(currentLanguage(), { hour: "2-digit", minute: "2-digit", hour12: false }) : "" }) : null;
-  const data = runners.data, current = values.runner, helpers = current.kind === "profile" || current.kind === "provider";
+  const data = runners.data, helpers = current.kind === "profile" || current.kind === "provider";
   return <View testID="recap-settings" style={{ gap: space.sm }}>
     <PaneLabel theme={theme}>{t("recap.title")}</PaneLabel>
     {settings.status === "loading" ? <Skeleton theme={theme} rows={2} /> : null}
@@ -83,13 +101,16 @@ export function RecapSettingsSection({ theme, open = true }: { theme: PluginThem
       {choosing ? <View style={{ gap: space.sm }}>
         {runners.isPending ? <Skeleton theme={theme} rows={3} /> : null}
         {runners.error ? <Banner theme={theme} tone="danger" message={t("recap.runnersFailed", { error: runners.error.message })} action={{ label: t("recap.retry"), onPress: () => void runners.refetch() }} /> : null}
+        <Choice theme={theme} option={{ label: t("recap.openaiOption"), available: true, access: "none", detail: t("recap.openaiDetail") }} selected={openaiSelected} onPress={() => setOpenaiOpen(true)} />
+        {openaiSelected ? <OpenAiRunnerForm theme={theme} runner={openai} busy={settings.saving} keyState={key.data}
+          keyBusy={setKey.isPending || clearKey.isPending} onSave={(runner, apiKey) => void saveOpenAi(runner, apiKey)} onClearKey={() => void clearKey.mutateAsync().catch(() => toast.error(t("recap.saveFailed", { error: "" })))} /> : null}
         {data ? <>
-          <Choice theme={theme} option={{ ...data.builtin, runner: grokOf(current), label: recapGrokLabel(current), thinkingLabel: grokOf(current).effort ?? RECAP_GROK_EFFORT, detail: t("recap.grokDetail") }} badge={t("recap.defaultBadge")}
-            selected={current.kind === "grok" || current.kind === "auto"} onPress={() => choose(grokOf(current), recapGrokLabel(current))} />
-          {(current.kind === "grok" || current.kind === "auto") && data.builtin.available ? <GrokOptions theme={theme} runner={grokOf(current)} busy={settings.saving} defaultEffort={RECAP_GROK_EFFORT} onSave={runner => choose(runner, recapGrokLabel(runner))} /> : null}
-          {data.profiles.map(option => <Choice key={JSON.stringify(option.runner)} theme={theme} option={option} selected={sameRunner(option.runner, current)} onPress={() => choose(option.runner, option.label)} />)}
+          <Choice theme={theme} option={{ ...data.builtin, label: recapGrokLabel(current), thinkingLabel: grokOf(current).effort ?? RECAP_GROK_EFFORT, detail: t("recap.grokDetail") }} badge={t("recap.defaultBadge")}
+            selected={current.kind === "grok" || current.kind === "auto"} onPress={() => void choose(grokOf(current), recapGrokLabel(current))} />
+          {(current.kind === "grok" || current.kind === "auto") && data.builtin.available ? <GrokOptions theme={theme} runner={grokOf(current)} busy={settings.saving} defaultEffort={RECAP_GROK_EFFORT} onSave={runner => void choose(runner, recapGrokLabel(runner))} /> : null}
+          {data.profiles.map(option => <Choice key={JSON.stringify(option.runner)} theme={theme} option={option} selected={sameRunner(option.runner, current)} onPress={() => void choose(option.runner, option.label)} />)}
           {data.providers.length ? <OtherModel theme={theme} providers={data.providers} current={current.kind === "provider" ? current : undefined} busy={settings.saving}
-            onUse={runner => { const entry = data.providers.find(item => item.provider === runner.provider); choose(runner, t("recap.runnerModel", { provider: entry?.label ?? runner.provider, model: runner.model ?? "" })); }} /> : null}
+            onUse={runner => { const entry = data.providers.find(item => item.provider === runner.provider); void choose(runner, t("recap.runnerModel", { provider: entry?.label ?? runner.provider, model: runner.model ?? "" })); }} /> : null}
         </> : null}
       </View> : null}
       {/* What a profile or another model leaves behind: said while choosing, and as long as one is chosen. */}

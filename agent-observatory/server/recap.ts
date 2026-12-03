@@ -3,10 +3,13 @@ import type { PluginHookAgent, PluginServerContext } from "@getpaseo/plugin/serv
 import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
 import { GROK_DEFAULT_MODEL, grokRunnerLabel } from "../shared/insights";
-import { RECAP_DEFAULTS, RECAP_GROK_EFFORT, getRecapStatus, getRecaps, recapSettings, type RecapSettings, type RecapStatus, type RecapView } from "../shared/recap";
+import { RECAP_DEFAULTS, RECAP_GROK_EFFORT, clearRecapKey, getRecapKey, getRecapStatus, getRecaps, recapSettings, setRecapKey,
+  type OpenAiRecapRunner, type RecapKeyState, type RecapRunner, type RecapSettings, type RecapStatus, type RecapView } from "../shared/recap";
 import type { AgentTimelineItem, PaseoApi } from "./paseo-types";
 import { languageName } from "./locales";
 import { findGrokBinary, runGrokAnalysis } from "./grok-runner";
+import { clearRecapSecret, keyForBaseUrl, previewApiKey, readRecapSecret, writeRecapSecret } from "./recap-secret";
+import { OPENAI_DEFAULT_MAX_TOKENS, OPENAI_DEFAULT_TIMEOUT_SECONDS, normalizeOpenAiBaseUrl, runOpenAiRecap, type OpenAiRunnerConfig } from "./openai-runner";
 import { InsightRunnerRegistry, runPaseoStructured, type InsightRunnerPlan } from "./insight-runner";
 import { isKnownInsightAgent, markInsightAgent } from "./insight-runner-lifecycle";
 import { redactSecrets } from "./insight-analysis";
@@ -29,7 +32,8 @@ const BACKOFF_BASE_MS = 60_000, BACKOFF_MAX_MS = 30 * 60_000;
 const BINARY_CACHE_MS = 5 * 60_000, SAVE_DELAY_MS = 1_000;
 /**
  * A profile or another model writes through a temporary sub-agent the host keeps (archived; it cannot be deleted): such a run
- * starts at most once in this time per Agent, for its latest turn. The Grok CLI leaves nothing behind and has no such wait.
+ * starts at most once in this time per Agent, for its latest turn. The Grok CLI and a direct OpenAI-compatible endpoint leave
+ * nothing behind and have no such wait.
  */
 export const RECAP_HELPER_COOLDOWN_MS = 30 * 60_000;
 
@@ -49,11 +53,12 @@ interface AgentState {
   /** When a profile or another model last started a recap for it (0: never). */
   helperAt: number;
 }
-type Plan = { kind: "grok"; binary: string; model: string; effort: string; label: string } | { kind: "paseo"; plan: InsightRunnerPlan; label: string };
+type Plan = { kind: "grok"; binary: string; model: string; effort: string; label: string } | { kind: "paseo"; plan: InsightRunnerPlan; label: string }
+  | { kind: "openai"; config: OpenAiRunnerConfig; label: string };
 export interface ObservedTurn { startedAt: string | null; endedAt: string | null }
 export interface RecapManagerOptions {
   directory?: string; now?: () => number; quietMs?: number; concurrency?: number; helperCooldownMs?: number;
-  findBinary?: () => Promise<string | null>; runGrok?: typeof runGrokAnalysis; runPaseo?: typeof runPaseoStructured;
+  findBinary?: () => Promise<string | null>; runGrok?: typeof runGrokAnalysis; runPaseo?: typeof runPaseoStructured; runOpenAi?: typeof runOpenAiRecap;
   registry?: (paseo: PaseoApi) => Pick<InsightRunnerRegistry, "resolve">;
   /** When the plugin saw the Agent's latest turn start and end (the telemetry store); null when it holds no record. */
   observedTurn?: (agentId: string) => Promise<ObservedTurn | null>;
@@ -64,6 +69,15 @@ export interface RecapManagerOptions {
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const kindOf = (error: unknown) => error instanceof Error ? (error.name || "Error").slice(0, 40) : "Error";
+const messageOf = (error: unknown) => redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 300);
+/** "OpenAI 兼容 · 127.0.0.1:3425/v1 · model", the label stored with a recap and shown in the settings. */
+function openAiLabel(config: OpenAiRunnerConfig): string {
+  try {
+    const url = new URL(config.baseUrl);
+    return `${t("recap.openaiLabel")} · ${url.host}${url.pathname === "/" ? "" : url.pathname} · ${config.model}`.slice(0, 160);
+  } catch { return `${t("recap.openaiLabel")} · ${config.model}`.slice(0, 160); }
+}
+function openAiRunnerLabel(runner: OpenAiRecapRunner): string { return `${t("recap.openaiLabel")} · ${runner.model}`.slice(0, 160); }
 async function within<T>(pending: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { return await Promise.race([pending, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("timeout")), ms); timer.unref?.(); })]); }
@@ -88,6 +102,7 @@ export class RecapManager {
   private readonly executions = new Set<Promise<unknown>>();
   private readonly registries = new WeakMap<PaseoApi, Pick<InsightRunnerRegistry, "resolve">>();
   private readonly storage: RecapStorage;
+  private readonly directory: string;
   private readonly now: () => number;
   private readonly quietMs: number;
   private readonly helperCooldownMs: number;
@@ -95,6 +110,7 @@ export class RecapManager {
   private readonly findBinary: () => Promise<string | null>;
   private readonly runGrok: typeof runGrokAnalysis;
   private readonly runPaseo: typeof runPaseoStructured;
+  private readonly runOpenAi: typeof runOpenAiRecap;
   private active = 0;
   private failures = 0;
   private backoffUntil = 0;
@@ -105,9 +121,10 @@ export class RecapManager {
   private closed = false;
   readonly ready: Promise<void>;
   constructor(private readonly options: RecapManagerOptions = {}) {
-    this.storage = new RecapStorage(options.directory ?? telemetryDirectory());
+    this.directory = options.directory ?? telemetryDirectory();
+    this.storage = new RecapStorage(this.directory);
     this.now = options.now ?? Date.now; this.quietMs = options.quietMs ?? RECAP_QUIET_MS; this.helperCooldownMs = options.helperCooldownMs ?? RECAP_HELPER_COOLDOWN_MS; this.concurrency = Math.max(1, options.concurrency ?? RECAP_CONCURRENCY);
-    this.findBinary = options.findBinary ?? findGrokBinary; this.runGrok = options.runGrok ?? runGrokAnalysis; this.runPaseo = options.runPaseo ?? runPaseoStructured;
+    this.findBinary = options.findBinary ?? findGrokBinary; this.runGrok = options.runGrok ?? runGrokAnalysis; this.runPaseo = options.runPaseo ?? runPaseoStructured; this.runOpenAi = options.runOpenAi ?? runOpenAiRecap;
     this.ready = this.storage.load(this.now()).then(recaps => { this.recaps = new Map(recaps.map(recap => [recap.agentId, recap])); });
   }
 
@@ -196,9 +213,12 @@ export class RecapManager {
       this.binary = null;
       available = !!(await this.grokBinary());
       if (!available) problem = "grok";
+    } else if (runner.kind === "openai") {
+      try { const config = await this.openAiConfig(); label = openAiLabel(config); available = true; }
+      catch (error) { problem = "runner"; reason = (error instanceof RecapUnavailable ? error.reason : messageOf(error)) || null; label = openAiRunnerLabel(runner); }
     } else if (paseo) {
       try { const plan = await this.registryOf(paseo).resolve(runner); label = plan.info.label; available = true; }
-      catch (error) { problem = "runner"; reason = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 300); label = runner.kind === "profile" ? runner.profileId.slice(0, 160) : runner.provider.slice(0, 160); }
+      catch (error) { problem = "runner"; reason = messageOf(error); label = runner.kind === "profile" ? runner.profileId.slice(0, 160) : runner.provider.slice(0, 160); }
     }
     if (available) this.unavailable = null;
     const pausing = available && now < this.backoffUntil;
@@ -238,7 +258,7 @@ export class RecapManager {
     // A job waiting out the cooldown is not under way: until then the Agent's recap simply stays out of date.
     return state?.running ? "generating" : state?.job && !this.cooldownLeft(state) ? "pending" : "idle";
   }
-  /** How long the Agent still waits before a profile or another model may write its recap (none with the Grok CLI). */
+  /** How long the Agent still waits before a profile or another model may write its recap (none with Grok or a direct endpoint). */
   private cooldownLeft(state: AgentState): number {
     const kind = this.settings.runner.kind;
     return (kind === "profile" || kind === "provider") && state.helperAt ? Math.max(0, state.helperAt + this.helperCooldownMs - this.now()) : 0;
@@ -318,6 +338,11 @@ export class RecapManager {
           systemPrompt: RECAP_SYSTEM_PROMPT, maxTurns: 3, ...(this.options.grokHome ? { grokHome: this.options.grokHome } : {}), ...(this.options.tmp ? { tmp: this.options.tmp } : {}) });
         if (!current()) return;
         parsed = parseRecapOutput(output, { suggestions: suggestions() });
+      } else if (plan.kind === "openai") {
+        // No helper sub-agent and nothing kept behind: the next turn's recap is not made to wait.
+        const output = await this.runOpenAi({ config: plan.config, prompt: job.prompt, systemPrompt: RECAP_SYSTEM_PROMPT, signal });
+        if (!current()) return;
+        parsed = parseRecapOutput(output, { suggestions: suggestions() });
       } else {
         const title = (snapshot.title || job.title || "").trim().slice(0, 40);
         // The host keeps the sub-agent this starts: the Agent's next recap waits out the cooldown.
@@ -359,9 +384,50 @@ export class RecapManager {
     if (!registry) { registry = this.options.registry?.(paseo) ?? new InsightRunnerRegistry(paseo, { now: this.now }); this.registries.set(paseo, registry); }
     return registry;
   }
-  /** The run's runner: the Grok CLI (low effort unless set) or the profile or provider, which must be able to run now. */
+  /**
+   * The direct endpoint's runnable config: normalized URL, the key saved for exactly that URL (a key saved for another
+   * endpoint is never sent), and the defaults for max tokens and timeout.
+   */
+  private async openAiConfig(): Promise<OpenAiRunnerConfig> {
+    const runner = this.settings.runner;
+    if (runner.kind !== "openai") throw new Error("not an OpenAI-compatible runner");
+    let endpoint: ReturnType<typeof normalizeOpenAiBaseUrl>;
+    try { endpoint = normalizeOpenAiBaseUrl(runner.baseUrl); } catch (error) { throw new RecapUnavailable("runner", messageOf(error)); }
+    const secret = await readRecapSecret(this.directory), apiKey = keyForBaseUrl(secret, endpoint.baseUrl);
+    if (!endpoint.loopback && !apiKey) throw new RecapUnavailable("runner", secret ? t("serverRecap.openaiKeyMismatch") : t("serverRecap.openaiKeyRequired"));
+    return { baseUrl: endpoint.baseUrl, model: runner.model, apiKey, reasoningEffort: runner.reasoningEffort,
+      maxTokens: runner.maxTokens ?? OPENAI_DEFAULT_MAX_TOKENS, timeoutSeconds: runner.timeoutSeconds ?? OPENAI_DEFAULT_TIMEOUT_SECONDS };
+  }
+  /** The saved OpenAI-compatible key for this base URL, masked; the key itself is never returned. */
+  async keyState(baseUrl?: string): Promise<RecapKeyState> {
+    const secret = await readRecapSecret(this.directory);
+    if (!secret) return { hasKey: false, preview: "", matchesBaseUrl: false };
+    let normalized: string | null = null;
+    if (baseUrl) { try { normalized = normalizeOpenAiBaseUrl(baseUrl).baseUrl; } catch { /* invalid while typing */ } }
+    return { hasKey: true, preview: previewApiKey(secret.apiKey), matchesBaseUrl: normalized === secret.baseUrl };
+  }
+  /** Save a key for one base URL (0600 sidecar); the settings themselves never hold it. */
+  async setKey(baseUrl: string, apiKey: string): Promise<RecapKeyState> {
+    let normalized: string;
+    try { normalized = normalizeOpenAiBaseUrl(baseUrl).baseUrl; } catch (error) { throw new Error(messageOf(error)); }
+    const key = apiKey.trim();
+    if (!key) throw new Error(t("serverRecap.openaiKeyRequired"));
+    await writeRecapSecret(this.directory, normalized, key);
+    this.unavailable = null;
+    return this.keyState(baseUrl);
+  }
+  async clearKey(): Promise<RecapKeyState> {
+    await clearRecapSecret(this.directory);
+    this.unavailable = null;
+    return this.keyState();
+  }
+  /** The run's runner: the Grok CLI (low effort unless set), a direct OpenAI-compatible endpoint, or a profile/provider. */
   private async plan(paseo: PaseoApi): Promise<Plan> {
     const runner = this.settings.runner;
+    if (runner.kind === "openai") {
+      const config = await this.openAiConfig();
+      return { kind: "openai", config, label: openAiLabel(config) };
+    }
     if (runner.kind === "grok" || runner.kind === "auto") {
       const binary = await this.grokBinary();
       if (!binary) throw new RecapUnavailable("grok", null);
@@ -412,6 +478,9 @@ export function registerRecaps(server: PluginServerContext, options: RecapManage
   } catch { /* no settings storage: recaps stay off */ }
   server.handle(getRecaps, input => manager.list(input.revision));
   server.handle(getRecapStatus, (_input, { paseo }) => manager.status(paseo));
+  server.handle(getRecapKey, input => manager.keyState(input.baseUrl));
+  server.handle(setRecapKey, input => manager.setKey(input.baseUrl, input.apiKey));
+  server.handle(clearRecapKey, () => manager.clearKey());
   const removers = [
     server.on("agent.turn_started", ({ agent }) => { manager.turnStarted(agent.id); }),
     server.on("agent.turn_ended", (event, { paseo }) => { manager.turnEnded(paseo, event.agent, event.outcome.kind, hookTimeline<AgentTimelineItem>(event)); }),

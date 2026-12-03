@@ -4,11 +4,12 @@ import { Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { GROK_DEFAULT_EFFORT, GROK_DEFAULT_MODEL, GROK_EFFORTS, grokModelSchema, type GrokEffort, type InsightRunner, type InsightRunnerOption } from "../shared/insights";
+import { isLoopbackHost, type OpenAiRecapRunner, type RecapKeyState, type RecapRunner } from "../shared/recap";
 import { Badge, Banner, Button, Chip, Skeleton, TextField, fontSize, hue, isDarkTheme, radius, space, withAlpha, type Hue } from "./kit";
 import { useInsightModels } from "./use-insight-overview";
 
 /** Who writes reports and suggestions (分析设置) and 每轮小结 (recap-settings.tsx): the runner choices both offer. */
-export const sameRunner = (a: InsightRunner | undefined, b: InsightRunner | undefined) => !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
+export const sameRunner = (a: unknown, b: unknown) => !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
 const accessLooks: Record<InsightRunnerOption["access"], { label: string; hue: Hue; icon: string; hint: string }> = {
   none: { get label() { return t("coreInsightSettings.noTools"); }, hue: "green", icon: "ShieldCheck", get hint() { return t("coreInsightSettings.noToolsAreProvidedAndAllCalls"); } },
   read: { get label() { return t("coreInsightSettings.readOnly"); }, hue: "teal", icon: "Eye", get hint() { return t("coreInsightSettings.runsInReadOnlyModeCanView"); } },
@@ -20,8 +21,14 @@ function AccessBadge({ theme, access }: { theme: PluginTheme; access: InsightRun
   return <Badge theme={theme} label={look.label} tone={look.hue} icon={look.icon} />;
 }
 
+/** What a radio card draws; an InsightRunnerOption fits it, and so does the recap-only direct endpoint. */
+export interface RunnerChoiceOption {
+  label: string; available: boolean; access: InsightRunnerOption["access"];
+  detail?: string | null; providerLabel?: string | null; modelLabel?: string | null; thinkingLabel?: string | null; reason?: string | null;
+}
+
 /** A runner as a radio card: the chosen one gets a coloured edge and tint. Also 每轮小结's runner choice (recap-settings.tsx). */
-export function Choice({ theme, option, selected, badge, onPress }: { theme: PluginTheme; option: InsightRunnerOption; selected: boolean; badge?: string; onPress: () => void }) {
+export function Choice({ theme, option, selected, badge, onPress }: { theme: PluginTheme; option: RunnerChoiceOption; selected: boolean; badge?: string; onPress: () => void }) {
   const { colors } = theme, dark = isDarkTheme(theme), main = hue(theme, "teal");
   const parts = [option.providerLabel, option.modelLabel, option.thinkingLabel].filter(Boolean);
   return <Pressable accessibilityRole="radio" accessibilityLabel={t("coreInsightSettings.runnerAvailability", { label: option.label, availability: option.available ? "" : t("coreInsightSettings.unavailable") })} accessibilityState={{ checked: selected, disabled: !option.available }} aria-checked={selected}
@@ -116,5 +123,68 @@ export function OtherModel({ theme, providers, current, busy, onUse }: { theme: 
       {chosen ? <View style={{ alignItems: "flex-start" }}><Button theme={theme} variant="primary" icon="Check" busy={busy} disabled={busy} label={t("coreInsightSettings.use", { value1: chosen.label })}
         onPress={() => onUse({ kind: "provider", provider: entry.provider, model: chosen.id, thinkingOptionId: thinking ?? chosen.defaultThinkingOptionId })} /></View> : null}
     </View> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("coreInsightSettings.selectAProviderThenChooseAModel")}</Text>}
+  </View>;
+}
+
+const openAiInitial = (runner: Extract<RecapRunner, { kind: "openai" }> | null) => ({
+  baseUrl: runner?.baseUrl ?? "", model: runner?.model ?? "", reasoning: runner?.reasoningEffort ?? "",
+  maxTokens: runner?.maxTokens === undefined ? "" : String(runner.maxTokens),
+  timeout: runner?.timeoutSeconds === undefined ? "" : String(runner.timeoutSeconds),
+});
+
+/**
+ * The direct OpenAI-compatible endpoint's form (每轮小结 only): base URL, model, optional effort/limits and a write-only
+ * API key. A key is saved through its own RPC into the host sidecar; the settings themselves never carry it.
+ */
+export function OpenAiRunnerForm({ theme, runner, busy, keyState, keyBusy = false, onSave, onClearKey }: {
+  theme: PluginTheme; runner: Extract<RecapRunner, { kind: "openai" }> | null; busy: boolean; keyState?: RecapKeyState; keyBusy?: boolean;
+  onSave: (runner: OpenAiRecapRunner, apiKey: string) => void; onClearKey: () => void;
+}) {
+  const { colors } = theme, initial = openAiInitial(runner);
+  const [baseUrl, setBaseUrl] = useState(initial.baseUrl), [model, setModel] = useState(initial.model);
+  const [reasoning, setReasoning] = useState(initial.reasoning), [maxTokens, setMaxTokens] = useState(initial.maxTokens), [timeout, setTimeoutValue] = useState(initial.timeout);
+  const [apiKey, setApiKey] = useState("");
+  useEffect(() => {
+    const next = openAiInitial(runner);
+    setBaseUrl(next.baseUrl); setModel(next.model); setReasoning(next.reasoning); setMaxTokens(next.maxTokens); setTimeoutValue(next.timeout);
+  }, [runner?.baseUrl, runner?.model, runner?.reasoningEffort, runner?.maxTokens, runner?.timeoutSeconds]);
+
+  const base = baseUrl.trim(), id = model.trim();
+  let urlValid = false, urlProblem: string | null = null;
+  try {
+    const url = new URL(base);
+    if (url.protocol !== "http:" && url.protocol !== "https:") urlProblem = t("recap.openaiInvalidUrl");
+    else if (url.username || url.password || url.search || url.hash) urlProblem = t("recap.openaiInvalidUrl");
+    else if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) urlProblem = t("recap.openaiInvalidUrl");
+    else urlValid = true;
+  } catch { if (base) urlProblem = t("recap.openaiInvalidUrl"); }
+  const maxNumber = maxTokens.trim() ? Number(maxTokens) : undefined;
+  const timeoutNumber = timeout.trim() ? Number(timeout) : undefined;
+  const maxValid = maxNumber === undefined || (Number.isInteger(maxNumber) && maxNumber >= 64 && maxNumber <= 8192);
+  const timeoutValid = timeoutNumber === undefined || (Number.isInteger(timeoutNumber) && timeoutNumber >= 5 && timeoutNumber <= 120);
+  const valid = urlValid && !!id && maxValid && timeoutValid;
+  const keyHint = keyState?.hasKey
+    ? keyState.matchesBaseUrl ? t("recap.openaiKeySaved", { preview: keyState.preview }) : t("recap.openaiKeyOther")
+    : t("recap.openaiKeyMissing");
+  const next: OpenAiRecapRunner | null = valid ? { kind: "openai", baseUrl: base, model: id,
+    ...(reasoning.trim() ? { reasoningEffort: reasoning.trim() } : {}),
+    ...(maxNumber !== undefined ? { maxTokens: maxNumber } : {}),
+    ...(timeoutNumber !== undefined ? { timeoutSeconds: timeoutNumber } : {}) } : null;
+
+  return <View style={{ gap: space.md, marginLeft: space.md, padding: space.md, borderRadius: radius.lg, borderWidth: 1, borderColor: withAlpha(hue(theme, "teal"), 0.35) }}>
+    <TextField theme={theme} label={t("recap.openaiBaseUrl")} value={baseUrl} onChangeText={setBaseUrl} placeholder="http://127.0.0.1:3425/v1"
+      hint={urlProblem ?? t("recap.openaiBaseUrlHint")} />
+    <TextField theme={theme} label={t("recap.openaiModel")} value={model} onChangeText={setModel} placeholder="opencode-go/deepseek-v4.1-flash" />
+    <TextField theme={theme} label={t("recap.openaiReasoning")} value={reasoning} onChangeText={setReasoning} placeholder="high" />
+    <View style={{ flexDirection: "row", gap: space.md }}>
+      <View style={{ flex: 1 }}><TextField theme={theme} label={t("recap.openaiMaxTokens")} value={maxTokens} onChangeText={setMaxTokens} placeholder="2000" /></View>
+      <View style={{ flex: 1 }}><TextField theme={theme} label={t("recap.openaiTimeout")} value={timeout} onChangeText={setTimeoutValue} placeholder="30" /></View>
+    </View>
+    <TextField theme={theme} label={t("recap.openaiKey")} value={apiKey} onChangeText={setApiKey} secure placeholder={keyState?.hasKey ? "••••" : ""} hint={keyHint} />
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+      <Button theme={theme} variant="primary" icon="Check" label={t("recap.openaiSave")} busy={busy} disabled={busy || !next} onPress={() => { if (next) onSave(next, apiKey.trim()); }} />
+      {keyState?.hasKey ? <Button theme={theme} variant="ghost" icon="Trash2" label={t("recap.openaiClearKey")} busy={keyBusy} disabled={keyBusy || busy} onPress={onClearKey} /> : null}
+    </View>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("recap.openaiNote")}</Text>
   </View>;
 }

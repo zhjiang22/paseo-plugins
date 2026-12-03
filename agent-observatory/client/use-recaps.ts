@@ -1,6 +1,6 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getRecapStatus, getRecaps, mergeRecaps, type RecapState } from "../shared/recap";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { clearRecapKey, getRecapKey, getRecapStatus, getRecaps, mergeRecaps, setRecapKey, type RecapKeyState, type RecapState } from "../shared/recap";
 import { useForeground } from "./use-foreground";
 
 export const recapsQueryKey = (hostId: string) => ["agent-observatory", hostId, "recaps"] as const;
@@ -25,4 +25,29 @@ export function useRecaps(hostId: string, enabled = true) {
 export function useRecapStatus(open: boolean) {
   const rpc = useRpc(getRecapStatus);
   return useQuery({ queryKey: recapStatusQueryKey, enabled: open, staleTime: 15_000, retry: 1, refetchOnWindowFocus: false, queryFn: () => rpc({}) });
+}
+
+/** The OpenAI-compatible endpoint's masked key state for one base URL; only while its form shows. */
+export const recapKeyQueryKey = (baseUrl: string) => ["agent-observatory", "recap-key", baseUrl] as const;
+export function useRecapKey(baseUrl: string, open: boolean) {
+  const rpc = useRpc(getRecapKey);
+  return useQuery({ queryKey: recapKeyQueryKey(baseUrl), enabled: open && !!baseUrl, staleTime: 5_000, retry: 1, refetchOnWindowFocus: false,
+    queryFn: () => rpc(baseUrl ? { baseUrl } : {}) });
+}
+/** Write the key to the host sidecar; clients only ever see the masked preview returned. */
+export function useSetRecapKey() {
+  const rpc = useRpc(setRecapKey), cache = useQueryClient();
+  return useMutation({ mutationFn: (input: { baseUrl: string; apiKey: string }) => rpc(input),
+    onSuccess: (_state: RecapKeyState, input) => {
+      void cache.invalidateQueries({ queryKey: recapKeyQueryKey(input.baseUrl) });
+      void cache.invalidateQueries({ queryKey: recapStatusQueryKey });
+    } });
+}
+export function useClearRecapKey() {
+  const rpc = useRpc(clearRecapKey), cache = useQueryClient();
+  return useMutation({ mutationFn: () => rpc({}),
+    onSuccess: () => {
+      void cache.invalidateQueries({ queryKey: ["agent-observatory", "recap-key"] });
+      void cache.invalidateQueries({ queryKey: recapStatusQueryKey });
+    } });
 }

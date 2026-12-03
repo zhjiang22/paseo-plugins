@@ -3055,6 +3055,23 @@
     "collapseRunners": "收起",
     "runnerSaved": "之后的小结由 {runner} 写",
     "runnerModel": "{provider} · {model}",
+    "openaiOption": "OpenAI 兼容端点",
+    "openaiDetail": "直连 /chat/completions；不建子 Agent，没有 30 分钟冷却",
+    "openaiLabel": "OpenAI 兼容",
+    "openaiBaseUrl": "Base URL",
+    "openaiBaseUrlHint": "只填到 /v1 这类前缀，会自动接 /chat/completions；本机回环可用 HTTP，远程必须 HTTPS",
+    "openaiModel": "模型",
+    "openaiReasoning": "reasoning_effort（可选）",
+    "openaiMaxTokens": "max_tokens（可选，默认 2000）",
+    "openaiTimeout": "超时秒数（可选，默认 30）",
+    "openaiKey": "API Key",
+    "openaiKeySaved": "已保存 {preview}",
+    "openaiKeyOther": "已保存的 Key 属于另一个地址，请重新保存",
+    "openaiKeyMissing": "未保存；本机回环可留空",
+    "openaiSave": "保存端点",
+    "openaiClearKey": "清除 Key",
+    "openaiNote": "直连 /chat/completions：不建子 Agent，没有 30 分钟冷却；密钥只存本机，不写进设置。",
+    "openaiInvalidUrl": "这个地址不可用：只有本机回环可以用 HTTP，远程必须 HTTPS",
     "grokDetail": "默认 low 推理档，快且省；没有任何工具，写完删除会话和搜索索引里的记录",
     "defaultBadge": "默认",
     "providerNote": "用 Profile 或其他模型时，每次小结会在这个 Agent 的工作区里临时建一个只读子 Agent，写完即归档，用量计入对应账号。同一个 Agent 30 分钟内最多这样写一次，只写最新一轮，等待期间旧小结显示为过时。这些归档的子 Agent 和它们在宿主、Provider 里的会话记录会留在工作区里，越积越多，插件删不掉；用 Grok CLI 不会留下。",
@@ -3082,7 +3099,13 @@
     "sendAiReply": "把 AI 建议「{text}」发给 {agent}"
   },
   "serverRecap": {
-    "helperTitle": "小结 · {title}"
+    "helperTitle": "小结 · {title}",
+    "openaiBadUrl": "Base URL 无效：需要 http(s) 地址，不能带账号密码、查询串或 #",
+    "openaiRemoteHttp": "远程地址必须用 HTTPS；HTTP 只允许本机回环",
+    "openaiKeyRequired": "远程端点需要 API Key",
+    "openaiKeyMismatch": "保存的 Key 属于另一个地址，请重新保存",
+    "openaiTimeout": "请求超时",
+    "openaiBadResponse": "响应不是可用的 JSON"
   },
   "secondaryIssueCard": {
     "loopTitle": "疑似原地打转",

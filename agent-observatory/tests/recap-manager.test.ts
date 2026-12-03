@@ -402,7 +402,7 @@ test("turning recaps off cancels a run under way; the setting reaches the manage
   const runs: AbortSignal[] = [];
   const registered = registerRecaps(host, { directory: f.directory, quietMs: 20, findBinary: async () => "/fake/grok", runGrok: input => { runs.push(input.signal); return new Promise((_resolve, reject) => input.signal.addEventListener("abort", () => reject(new Error("canceled")))); } });
   try {
-    assert.deepEqual([...handlers.keys()].sort(), ["observatory.recap.list", "observatory.recap.status"]);
+    assert.deepEqual([...handlers.keys()].sort(), ["observatory.recap.key.clear", "observatory.recap.key.set", "observatory.recap.key.status", "observatory.recap.list", "observatory.recap.status"]);
     await until(async () => ((await handlers.get("observatory.recap.list")!({}, {})) as { enabled?: boolean }).enabled === true, "the setting read");
     await hooks.get("agent.turn_ended")!({ agent: { id: "a", parentAgentId: null, title: "t", workspaceId: null, provider: "p", cwd: "/" }, turnId: null, outcome: { kind: "completed" }, timeline: conversation }, { paseo: f.paseo });
     await until(() => runs.length === 1, "the run");
@@ -411,4 +411,59 @@ test("turning recaps off cancels a run under way; the setting reaches the manage
     await until(() => runs[0]!.aborted, "the run cancelled");
     assert.deepEqual(((await handlers.get("observatory.recap.list")!({}, {})) as { enabled: boolean; recaps: unknown[] }), { mode: "full", revision: ((await handlers.get("observatory.recap.list")!({}, {})) as { revision: string }).revision, enabled: false, suggestions: false, recaps: [] });
   } finally { await registered.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("a direct OpenAI-compatible endpoint writes recaps with no helper sub-agent and no 30-minute cooldown", async () => {
+  const seen: Array<{ model: string; apiKey: string | null; prompt: string }> = [];
+  const f = await fixture({ runOpenAi: async input => { seen.push({ model: input.config.model, apiKey: input.config.apiKey, prompt: input.prompt }); return answer(); } });
+  try {
+    const settings: RecapSettings = { enabled: true, suggestions: false, runner: { kind: "openai", baseUrl: "http://127.0.0.1:3425/v1", model: "opencode-go/deepseek-v4.1-flash" } };
+    await f.manager.configure(settings);
+    const status = await f.manager.status(f.paseo);
+    assert.equal(status.available, true); assert.equal(status.problem, null);
+    f.end("a");
+    await until(() => seen.length === 1, "the direct recap");
+    const first = await f.list();
+    assert.equal(first.recaps[0]?.runner, "OpenAI 兼容 · 127.0.0.1:3425/v1 · opencode-go/deepseek-v4.1-flash");
+    assert.equal(seen[0]!.apiKey, null);
+    assert.match(seen[0]!.prompt, /LATEST USER REQUEST|把存储层拆出来/);
+    f.end("a");
+    await until(() => seen.length === 2, "the second recap without the helper cooldown");
+  } finally { await f.close(); }
+});
+
+test("a remote endpoint without a key is unavailable, never calls the model, and plain HTTP is refused", async () => {
+  let called = false;
+  const f = await fixture({ runOpenAi: async () => { called = true; return answer(); } });
+  try {
+    await f.manager.configure({ enabled: true, suggestions: false, runner: { kind: "openai", baseUrl: "https://api.example.com/v1", model: "m" } });
+    const missing = await f.manager.status(f.paseo);
+    assert.equal(missing.available, false); assert.equal(missing.problem, "runner");
+    assert.match(missing.reason ?? "", /API key|API Key/);
+    f.end("a"); await wait(80); assert.equal(called, false);
+    await f.manager.configure({ enabled: true, suggestions: false, runner: { kind: "openai", baseUrl: "http://192.168.1.2:3425/v1", model: "m" } });
+    const plain = await f.manager.status(f.paseo);
+    assert.equal(plain.available, false);
+    assert.match(plain.reason ?? "", /HTTPS/);
+  } finally { await f.close(); }
+});
+
+test("the OpenAI key lives in a 0600 sidecar, is reported only masked, and never goes to another base URL", async () => {
+  const f = await fixture();
+  try {
+    const local = "http://127.0.0.1:3425/v1";
+    const saved = await f.manager.setKey(local, "sk-local-abcd-6789");
+    assert.equal(saved.hasKey, true); assert.equal(saved.matchesBaseUrl, true); assert.equal(saved.preview, "sk-l…6789");
+    assert.equal(JSON.stringify(saved).includes("sk-local-abcd-6789"), false);
+    const path = join(f.directory, "recap-openai-key.json");
+    assert.equal(JSON.parse(await readFile(path, "utf8")).apiKey, "sk-local-abcd-6789");
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    await f.manager.configure({ enabled: true, suggestions: false, runner: { kind: "openai", baseUrl: "https://api.example.com/v1", model: "m" } });
+    const status = await f.manager.status(f.paseo);
+    assert.equal(status.available, false);
+    assert.match(status.reason ?? "", /another URL|另一个地址/);
+    assert.equal((await f.manager.keyState("https://api.example.com/v1")).matchesBaseUrl, false);
+    await f.manager.clearKey();
+    assert.equal((await f.manager.keyState(local)).hasKey, false);
+  } finally { await f.close(); }
 });

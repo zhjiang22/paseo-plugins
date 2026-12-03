@@ -47,7 +47,7 @@ export function noteThread(data: TokenData, child: string, parent: string): bool
  * hops, cycle-safe).
  */
 export function rootSession(data: Pick<TokenData, "threads">, source: TokenSource, sessionId: string): string {
-  if ((source !== "codex" && source !== "dsh") || !data.threads.size) return sessionId;
+  if ((source !== "codex" && source !== "dsh" && source !== "antigravity") || !data.threads.size) return sessionId;
   let id = sessionId;
   for (let hop = 0; hop < 8; hop++) {
     const parent = data.threads.get(id);

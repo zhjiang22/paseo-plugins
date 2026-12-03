@@ -3,6 +3,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setImmediate as yieldLoop } from "node:timers/promises";
 import { GROK_USAGE_FILE, initialParser, subagentParent } from "./parser";
+import { ANTIGRAVITY_TRANSCRIPT_FILE } from "./antigravity-parser";
 import { HERMES_DB_FILE, isHermesDb, readHermesStateDb } from "./hermes-db";
 import { isMimoDb, isOpendencodeDb, MIMO_DB_FILE, OPENCODE_DB_FILE, readOpendencodeDb } from "./opencode-db";
 import { readFirstLine, tailFile } from "./reader";
@@ -42,6 +43,7 @@ const isTaskMessages = (source: LogRoot["source"], name: string): boolean =>
  */
 const isLog = (source: LogRoot["source"], name: string): boolean =>
   source === "zcode" ? name === "db.sqlite" : source === "kimi" ? name === "wire.jsonl"
+  : source === "antigravity" ? name === ANTIGRAVITY_TRANSCRIPT_FILE
   : source === "dsh" ? name === "ledger.json" || isDshLogName(name)
   : name.endsWith(".jsonl") && (source !== "codex" || name.startsWith("rollout-")) || isTaskMessages(source, name);
 /** The dsh ledger is read before the dsh session logs (`dshClaim`); otherwise the order is kept. */
@@ -276,7 +278,21 @@ export class TokenIngester {
         try { details = await lstat(database); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") root.error = safeError(error); }
         if (details?.isFile()) { if (!visit()) return; await note(database, details); }
       };
-      await (root.source === "grok" ? scanGrok() : root.source === "opencode" ? scanOpenCode() : root.source === "mimo" ? scanMimo() : root.source === "hermes" ? scanHermes() : walk(root.path, 0));
+      // Antigravity CLI: `<conversation-id>/.system_generated/logs/transcript.jsonl` only (skips scratch, artifacts,
+      // step dumps and `transcript_full.jsonl` so scan budgets stay bounded).
+      const scanAntigravity = async (): Promise<void> => {
+        for (const conv of await list(root.path) ?? []) {
+          if (!visit()) return;
+          if (!conv.isDirectory()) continue;
+          const transcript = join(root.path, conv.name, ".system_generated", "logs", ANTIGRAVITY_TRANSCRIPT_FILE);
+          let details: Stats | null = null;
+          try { details = await lstat(transcript); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") root.error = safeError(error); }
+          if (details?.isFile()) await note(transcript, details);
+          else if (details?.isSymbolicLink()) linked.ids.add(conv.name.slice(0, 256));
+          await pause();
+        }
+      };
+      await (root.source === "grok" ? scanGrok() : root.source === "opencode" ? scanOpenCode() : root.source === "mimo" ? scanMimo() : root.source === "hermes" ? scanHermes() : root.source === "antigravity" ? scanAntigravity() : walk(root.path, 0));
       // A late root listed for the first time: the logs it holds now are its history (marked fresh below), later ones are new.
       if (listed) { this.lateRoots.delete(rootIndex); this.listedRoots.add(rootIndex); }
       else if (this.listedRoots.has(rootIndex)) this.rootLosses.set(root.source, this.now());
@@ -288,8 +304,8 @@ export class TokenIngester {
     // every one has that name: one deleted and another session's written over the same inode is a new file (r3-F3).
     if (!stopped) {
       const gone = new Map<string, LogFile>();
-      // dsh names every session's log alike (`session.v4.jsonl.zstd`) and never moves one: a reused inode is another session's.
-      for (const [path, file] of this.files) if (!found.has(path) && file.source !== "grok" && file.source !== "kimi" && file.source !== "zcode" && file.source !== "dsh") gone.set(`${file.source}:${file.dev}:${file.ino}:${basename(path)}`, file);
+      // dsh and Antigravity name every session's log alike and never move one: a reused inode is another session's.
+      for (const [path, file] of this.files) if (!found.has(path) && file.source !== "grok" && file.source !== "kimi" && file.source !== "zcode" && file.source !== "dsh" && file.source !== "antigravity") gone.set(`${file.source}:${file.dev}:${file.ino}:${basename(path)}`, file);
       if (gone.size) candidates = candidates.filter(({ path, root, source, details }) => {
         const key = `${source}:${details.dev}:${details.ino}:${basename(path)}`, file = gone.get(key);
         if (!file) return true;
@@ -377,8 +393,8 @@ export class TokenIngester {
   }
   private noteThread(file: LogFile): void {
     const { threadId, parentThread } = file.state;
-    // A Codex subagent thread, or a dsh subagent's session: the session that spawned it (data.rootSession).
-    if ((file.source === "codex" || file.source === "dsh") && threadId && parentThread) this.options.onThread?.(threadId, parentThread);
+    // A Codex subagent thread, dsh subagent session, or Antigravity child conversation: the session that spawned it.
+    if ((file.source === "codex" || file.source === "dsh" || file.source === "antigravity") && threadId && parentThread) this.options.onThread?.(threadId, parentThread);
   }
   /**
    * Codex rollouts read before 2.13 were parsed without their subagent parent. Their first line (`session_meta`, at most

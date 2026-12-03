@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Antigravity CLI token counts** (#43, by @gaoLfun)
+- Antigravity CLI (`agy`) is a new token source for the Token page, its live card and execution reviews. Each conversation's `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript.jsonl` is read and nothing else in its folder (scratch files, artifacts and `transcript_full.jsonl` are skipped). A step with token counters (`PLANNER_RESPONSE` or `CHECKPOINT`) is one call: `input_tokens` is fresh input, `cache_read_tokens` is counted apart, and a step written twice counts once, by its `step_index`.
+- From `~/.gemini/antigravity-cli/conversation_summaries.db`, opened read-only, only each conversation's workspace (its project) and parent conversation are read, never titles or previews. A child conversation's calls count in its parent's session as subagent calls; one in a worktree of its parent takes the parent's workspace as its project.
+- agy records one timestamp per step and no response time, so its calls count in totals but stay out of the live speed and the fastest list, like Grok CLI's and Gemini CLI's.
+- Agents of Paseo's `antigravity` provider are linked to their conversation through the id in their `plugin:` persistence envelope. Agents Paseo saved before 0.16.2 hold it as `conversationId` instead of `sessionId`, and Paseo still opens them (COMPAT(antigravityStreamJson), until 2027-11-19): they are linked too, instead of their conversation showing as a session not linked to Paseo. ZCode still reads only `sessionId`.
+- A custom provider based on `antigravity`, or an ACP provider running `agy` or `antigravity`, is recognized as Antigravity CLI. No variable is read for its logs: only the standard folder.
+
 **每轮小结 no longer wakes its Agent in a loop when subagent-notifications is installed**
 - In the analysed Agent's workspace a helper is labelled as its sub-agent (`paseo.parent-agent-id`, 2.18). The third-party subagent-notifications plugin sends a parent a `<paseo-system>` "finished" message whenever such a child's turn ends, and that message starts a new turn. With 每轮小结 on, every reply's recap therefore woke the Agent, its new turn ended with a reply, and that reply got another recap: an endless loop of empty-looking user messages, each costing one recap and one turn of the analysed Agent.
 - Every 智能分析 helper (reports, suggestions and recaps) is now created with the label `subagent-notifications: off`, that plugin's documented opt-out. Nothing changes without that plugin.

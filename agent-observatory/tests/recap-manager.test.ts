@@ -13,6 +13,9 @@ import en from "../shared/locales/en.json";
 import kitZh from "../shared/locales/kit/zh-CN.json";
 import kitEn from "../shared/locales/kit/en.json";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { OpenAiRunError } from "../server/openai-runner";
 
 const ON: RecapSettings = { enabled: true, suggestions: true, runner: { kind: "grok" } };
 const T1 = "2026-10-15T01:00:00.000Z", T2 = "2026-10-15T01:05:00.000Z";
@@ -402,7 +405,7 @@ test("turning recaps off cancels a run under way; the setting reaches the manage
   const runs: AbortSignal[] = [];
   const registered = registerRecaps(host, { directory: f.directory, quietMs: 20, findBinary: async () => "/fake/grok", runGrok: input => { runs.push(input.signal); return new Promise((_resolve, reject) => input.signal.addEventListener("abort", () => reject(new Error("canceled")))); } });
   try {
-    assert.deepEqual([...handlers.keys()].sort(), ["observatory.recap.list", "observatory.recap.status"]);
+    assert.deepEqual([...handlers.keys()].sort(), ["observatory.recap.key.clear", "observatory.recap.key.set", "observatory.recap.key.status", "observatory.recap.list", "observatory.recap.status"]);
     await until(async () => ((await handlers.get("observatory.recap.list")!({}, {})) as { enabled?: boolean }).enabled === true, "the setting read");
     await hooks.get("agent.turn_ended")!({ agent: { id: "a", parentAgentId: null, title: "t", workspaceId: null, provider: "p", cwd: "/" }, turnId: null, outcome: { kind: "completed" }, timeline: conversation }, { paseo: f.paseo });
     await until(() => runs.length === 1, "the run");
@@ -411,4 +414,180 @@ test("turning recaps off cancels a run under way; the setting reaches the manage
     await until(() => runs[0]!.aborted, "the run cancelled");
     assert.deepEqual(((await handlers.get("observatory.recap.list")!({}, {})) as { enabled: boolean; recaps: unknown[] }), { mode: "full", revision: ((await handlers.get("observatory.recap.list")!({}, {})) as { revision: string }).revision, enabled: false, suggestions: false, recaps: [] });
   } finally { await registered.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("a direct OpenAI-compatible endpoint writes recaps with no helper sub-agent and no 30-minute cooldown", async () => {
+  const seen: Array<{ model: string; apiKey: string | null; prompt: string }> = [];
+  const f = await fixture({ runOpenAi: async input => { seen.push({ model: input.config.model, apiKey: input.config.apiKey, prompt: input.prompt }); return answer(); } });
+  try {
+    const settings: RecapSettings = { enabled: true, suggestions: false, runner: { kind: "openai", baseUrl: "http://127.0.0.1:3425/v1", model: "opencode-go/deepseek-v4.1-flash" } };
+    await f.manager.configure(settings);
+    const status = await f.manager.status(f.paseo);
+    assert.equal(status.available, true); assert.equal(status.problem, null);
+    f.end("a");
+    await until(() => seen.length === 1, "the direct recap");
+    const first = await f.list();
+    assert.equal(first.recaps[0]?.runner, "OpenAI 兼容 · 127.0.0.1:3425/v1 · opencode-go/deepseek-v4.1-flash");
+    assert.equal(seen[0]!.apiKey, null);
+    assert.match(seen[0]!.prompt, /LATEST USER REQUEST|把存储层拆出来/);
+    f.end("a");
+    await until(() => seen.length === 2, "the second recap without the helper cooldown");
+  } finally { await f.close(); }
+});
+
+test("a remote endpoint without a key is unavailable, never calls the model, and plain HTTP is refused", async () => {
+  let called = false;
+  const f = await fixture({ runOpenAi: async () => { called = true; return answer(); } });
+  try {
+    await f.manager.configure({ enabled: true, suggestions: false, runner: { kind: "openai", baseUrl: "https://api.example.com/v1", model: "m" } });
+    const missing = await f.manager.status(f.paseo);
+    assert.equal(missing.available, false); assert.equal(missing.problem, "runner");
+    assert.match(missing.reason ?? "", /API key|API Key/);
+    f.end("a"); await wait(80); assert.equal(called, false);
+    await f.manager.configure({ enabled: true, suggestions: false, runner: { kind: "openai", baseUrl: "http://192.168.1.2:3425/v1", model: "m" } });
+    const plain = await f.manager.status(f.paseo);
+    assert.equal(plain.available, false);
+    assert.match(plain.reason ?? "", /HTTPS/);
+  } finally { await f.close(); }
+});
+
+test("the OpenAI key lives in a 0600 sidecar, is reported only masked, and never goes to another base URL", async () => {
+  const f = await fixture();
+  try {
+    const local = "http://127.0.0.1:3425/v1";
+    const saved = await f.manager.setKey(local, "sk-local-abcd-6789");
+    assert.equal(saved.hasKey, true); assert.equal(saved.matchesBaseUrl, true); assert.equal(saved.preview, "••••6789");
+    assert.equal(JSON.stringify(saved).includes("sk-local-abcd-6789"), false);
+    const path = join(f.directory, "recap-openai-key.json");
+    assert.equal(JSON.parse(await readFile(path, "utf8")).apiKey, "sk-local-abcd-6789");
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    await f.manager.configure({ enabled: true, suggestions: false, runner: { kind: "openai", baseUrl: "https://api.example.com/v1", model: "m" } });
+    const status = await f.manager.status(f.paseo);
+    assert.equal(status.available, false);
+    assert.match(status.reason ?? "", /another URL|另一个地址/);
+    assert.equal((await f.manager.keyState("https://api.example.com/v1")).matchesBaseUrl, false);
+    await f.manager.clearKey();
+    assert.equal((await f.manager.keyState(local)).hasKey, false);
+  } finally { await f.close(); }
+});
+
+const LOOPBACK: RecapSettings = { enabled: true, suggestions: false, runner: { kind: "openai", baseUrl: "http://127.0.0.1:3425/v1", model: "m" } };
+
+test("a direct endpoint's failed recap says why in the settings, without the key; the log names only the error type", async () => {
+  const key = "sk-local-0123456789abcdWXYZ";
+  // A gateway that refuses the key and quotes it back.
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: `Invalid API key ${String(request.headers.authorization).replace(/^Bearer /, "")}; see https://example.com/keys.` } }));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const warnings: string[] = [], warn = console.warn;
+  console.warn = (...parts: unknown[]) => { warnings.push(parts.map(String).join(" ")); };
+  // The real runner, over loopback HTTP.
+  const f = await fixture({ runOpenAi: undefined });
+  try {
+    await f.manager.setKey(baseUrl, key);
+    await f.manager.configure({ ...LOOPBACK, runner: { kind: "openai", baseUrl, model: "m" } });
+    f.end("a");
+    await until(async () => (await f.manager.status(f.paseo)).lastOutcome === "failed", "the failure");
+    const status = await f.manager.status(f.paseo);
+    assert.equal(status.problem, "backoff");
+    assert.ok(status.until);
+    assert.equal(status.reason, "HTTP 401: Invalid API key [redacted] see https://example.com/keys");
+    assert.ok((status.reason ?? "").length <= 130);
+    assert.equal(JSON.stringify(status).includes(key.slice(-12)), false);
+    assert.deepEqual(warnings.filter(line => line.includes("recap failed")), [`agent-observatory: recap failed (OpenAiRunError:http 401); recaps pause until ${status.until}`]);
+    assert.equal(warnings.some(line => line.includes(key.slice(-8)) || line.includes("Invalid API key")), false);
+    assert.deepEqual((await f.list()).recaps, [], "a failure shows nothing in the list");
+    await f.manager.close();
+    assert.equal((await readdir(f.directory)).includes("recaps.json") ? (await readFile(join(f.directory, "recaps.json"), "utf8")).includes(key.slice(-8)) : false, false);
+  } finally { console.warn = warn; await f.close(); await new Promise(resolve => server.close(resolve)); }
+});
+
+test("a direct endpoint's other failures say why too: an answer that is not a summary, a timeout; other runners still say nothing", async () => {
+  let now = Date.parse("2026-10-15T02:00:00Z");
+  let next: string | Error = "not a summary at all";
+  const f = await fixture({ now: () => now, runOpenAi: async () => { if (next instanceof Error) throw next; return next; } });
+  try {
+    await f.manager.configure(LOOPBACK);
+    f.end("a");
+    await until(async () => (await f.manager.status(f.paseo)).lastOutcome === "failed", "the unusable answer");
+    assert.deepEqual([(await f.manager.status(f.paseo)).problem, (await f.manager.status(f.paseo)).reason], ["backoff", "回答不是有效的小结"]);
+    now += 61_000;
+    next = new OpenAiRunError("timeout", "请求超时");
+    f.end("b");
+    await until(async () => (await f.manager.status(f.paseo)).reason === "请求超时", "the timeout's reason");
+    // The pause is over: the reason goes with it.
+    now += 10 * 60_000;
+    assert.deepEqual([(await f.manager.status(f.paseo)).problem, (await f.manager.status(f.paseo)).reason], [null, null]);
+    // The Grok CLI's messages can quote the conversation: its failure pauses recaps as before, with no reason.
+    await f.manager.configure(ON);
+    f.answerWith(new Error("Grok CLI exited: 把存储层拆出来"));
+    f.end("c");
+    await until(async () => (await f.manager.status(f.paseo)).problem === "backoff", "the Grok failure");
+    assert.equal((await f.manager.status(f.paseo)).reason, null);
+  } finally { await f.close(); }
+});
+
+test("saving or clearing the endpoint's key ends the pause at once, and the next turn's recap runs", async () => {
+  let now = Date.parse("2026-10-15T02:00:00Z");
+  const runs: Array<string | null> = [];
+  let fail = true;
+  const f = await fixture({ now: () => now, runOpenAi: async input => {
+    runs.push(input.config.apiKey);
+    if (fail) throw new OpenAiRunError("http", "HTTP 401: Invalid API key", 401);
+    return JSON.stringify({ summary: "拆分存储层：已拆出并通过测试", next: null, reply: null });
+  } });
+  try {
+    await f.manager.configure(LOOPBACK);
+    // Four wrong keys in a row: the pause has grown to 8 minutes.
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      f.end("a");
+      await until(() => runs.length === attempt, `attempt ${attempt}`);
+      await until(async () => (await f.manager.status(f.paseo)).problem === "backoff", `pause ${attempt}`);
+      if (attempt < 4) now += 2 ** (attempt - 1) * 60_000 + 1000;
+    }
+    assert.equal((await f.manager.status(f.paseo)).until, new Date(now + 8 * 60_000).toISOString());
+    f.end("a"); await wait(80);
+    assert.equal(runs.length, 4, "paused");
+    // The corrected key: no pause, no reason, and the next turn runs with it.
+    const saved = await f.manager.setKey(LOOPBACK.runner.kind === "openai" ? LOOPBACK.runner.baseUrl : "", "sk-right-0123456789WXYZ");
+    assert.equal(saved.preview, "••••WXYZ");
+    const after = await f.manager.status(f.paseo);
+    assert.deepEqual([after.problem, after.reason, after.until], [null, null, null]);
+    fail = false;
+    f.end("a");
+    await until(() => runs.length === 5, "the run with the new key");
+    assert.equal(runs[4], "sk-right-0123456789WXYZ");
+    await until(async () => (await f.list()).recaps.length === 1, "the recap written");
+    // Failing again pauses again; clearing the key (a loopback gateway needs none) ends that pause too.
+    fail = true;
+    f.end("b");
+    await until(async () => (await f.manager.status(f.paseo)).problem === "backoff", "the next pause");
+    await f.manager.clearKey();
+    assert.deepEqual([(await f.manager.status(f.paseo)).problem, (await f.manager.status(f.paseo)).reason], [null, null]);
+    f.end("b");
+    await until(() => runs.length === 7, "the run without a key");
+    assert.equal(runs[6], null);
+  } finally { await f.close(); }
+});
+
+test("a masked value sent back never replaces the saved key", async () => {
+  const f = await fixture();
+  try {
+    const local = "http://127.0.0.1:3425/v1", key = "sk-local-0123456789abcdWXYZ", path = join(f.directory, "recap-openai-key.json");
+    const saved = await f.manager.setKey(local, key);
+    for (const masked of [saved.preview, "••••", "sk-l…WXYZ", "sk-local-****************WXYZ", ` ${saved.preview} `]) {
+      await assert.rejects(f.manager.setKey(local, masked), /不是可用的 API Key/, masked);
+      assert.equal(JSON.parse(await readFile(path, "utf8")).apiKey, key, masked);
+    }
+    // Nor does a masked value move the key to another URL.
+    await assert.rejects(f.manager.setKey("https://api.example.com/v1", saved.preview), /不是可用的 API Key/);
+    assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { version: 1, baseUrl: local, apiKey: key });
+    assert.deepEqual(await f.manager.keyState(local), { hasKey: true, preview: "••••WXYZ", matchesBaseUrl: true });
+  } finally { await f.close(); }
 });

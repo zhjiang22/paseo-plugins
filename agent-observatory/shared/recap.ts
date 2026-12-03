@@ -16,10 +16,41 @@ export const RECAP_LIMITS = { summaryCharacters: 25, nextCharacters: 12, summary
 export const RECAP_GROK_EFFORT = "low";
 
 /**
+ * A direct OpenAI-compatible endpoint for recaps (`POST {baseUrl}/chat/completions`, no tools): no Grok CLI and no helper
+ * sub-agent, so no 30-minute helper cooldown. The API key is not part of this setting: it lives in the host's plugin data
+ * (`recap-openai-key.json`, 0600) and is only ever read back as a masked preview.
+ */
+export const openAiRecapRunnerSchema = z.object({
+  kind: z.literal("openai"),
+  /** Base URL only (a path such as `/v1` is fine); `/chat/completions` is appended. */
+  baseUrl: z.string().min(1).max(500),
+  model: z.string().min(1).max(240),
+  /** Sent as `reasoning_effort` only when set; endpoints that do not know it may reject it. */
+  reasoningEffort: z.string().min(1).max(40).optional(),
+  maxTokens: z.number().int().min(64).max(8192).optional(),
+  timeoutSeconds: z.number().int().min(5).max(120).optional(),
+});
+/** Who writes a recap: the analysis runners plus the direct OpenAI-compatible endpoint (recap only). */
+export const recapRunnerSchema = z.union([insightRunnerSchema, openAiRecapRunnerSchema]);
+export type RecapRunner = z.infer<typeof recapRunnerSchema>;
+export type OpenAiRecapRunner = z.infer<typeof openAiRecapRunnerSchema>;
+
+/**
+ * `localhost`, `127.0.0.0/8` and `::1`: the only hosts a direct endpoint may call over plain HTTP. A name under `.localhost`
+ * is not one of them: nothing guarantees it resolves to this machine, so it needs HTTPS like any other host.
+ */
+export function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  if (host === "localhost" || host === "::1") return true;
+  const octets = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  return !!octets && octets.slice(1).every(octet => Number(octet) <= 255);
+}
+
+/**
  * The host setting `recap` (`$PASEO_HOME/plugin-settings/agent-observatory/recap.json`). `enabled`: write recaps (sends
  * conversation text to the chosen model); `suggestions`: also ask for the next message, shown as an AI-suggested reply;
- * `runner`: who writes them, the built-in Grok CLI (low effort unless set) or a profile or provider (a temporary sub-agent
- * per recap). `auto` is not offered here and runs as the Grok CLI.
+ * `runner`: who writes them, the built-in Grok CLI (low effort unless set), a profile or provider (a temporary sub-agent
+ * per recap), or a direct OpenAI-compatible endpoint (no sub-agent). `auto` is not offered here and runs as the Grok CLI.
  */
 export const recapSettings = defineSettings({
   id: "recap",
@@ -28,7 +59,7 @@ export const recapSettings = defineSettings({
   schema: z.object({
     enabled: z.boolean().default(false),
     suggestions: z.boolean().default(false),
-    runner: insightRunnerSchema.default({ kind: "grok" }),
+    runner: recapRunnerSchema.default({ kind: "grok" }),
   }),
 });
 export type RecapSettings = z.output<typeof recapSettings.schema>;
@@ -68,7 +99,8 @@ export type RecapList = Extract<RecapAnswer, { mode: "full" }>;
 
 /**
  * For the settings: who writes recaps and whether it can now. `problem`: `grok` (no Grok CLI found), `runner` (the chosen
- * profile or provider cannot run; `reason` says why), `backoff` (recent runs failed: recaps pause until `until`).
+ * profile, provider or endpoint cannot run; `reason` says why), `backoff` (recent runs failed: recaps pause until `until`;
+ * with the direct endpoint `reason` says why the last one failed, such as `HTTP 401: …` or a timeout, never with the key).
  */
 export const getRecapStatus = defineRpc({
   name: "observatory.recap.status",
@@ -81,6 +113,28 @@ export const getRecapStatus = defineRpc({
   }),
 });
 export type RecapStatus = z.infer<typeof getRecapStatus.output>;
+
+/**
+ * The OpenAI-compatible endpoint's API key, write-only: `set` stores it in the host's plugin data (0600, never in the
+ * settings the clients read), and every read only shows a masked preview. A key is bound to the base URL it was saved for.
+ */
+const recapKeyState = z.object({ hasKey: z.boolean(), preview: z.string().max(40), matchesBaseUrl: z.boolean() });
+export type RecapKeyState = z.infer<typeof recapKeyState>;
+export const getRecapKey = defineRpc({
+  name: "observatory.recap.key.status",
+  input: z.object({ baseUrl: z.string().max(500).optional() }),
+  output: recapKeyState,
+});
+export const setRecapKey = defineRpc({
+  name: "observatory.recap.key.set",
+  input: z.object({ baseUrl: z.string().min(1).max(500), apiKey: z.string().min(1).max(4000) }),
+  output: recapKeyState,
+});
+export const clearRecapKey = defineRpc({
+  name: "observatory.recap.key.clear",
+  input: z.object({}),
+  output: recapKeyState,
+});
 
 const time = (value: string | null | undefined) => { const at = value ? Date.parse(value) : NaN; return Number.isFinite(at) ? at : null; };
 /** Two instants, either possibly missing: the same when both are missing or both name the same millisecond. */

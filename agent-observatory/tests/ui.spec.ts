@@ -910,6 +910,111 @@ test("每轮小结 in English reads naturally in the list, the detail and the se
   expect(errors).toEqual([]);
 });
 
+test("每轮小结 through an OpenAI-compatible endpoint: its form, plain HTTP for loopback only, the key write-only and masked, and 清除 Key", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const KEY = "sk-test-0123456789abcdefWXYZ";
+  await open(page, testInfo, "recaps");
+  await menu(page, "观测设置");
+  const settings = page.getByRole("dialog", { name: "观测设置", exact: true }).getByTestId("recap-settings");
+  await settings.getByRole("button", { name: "更换", exact: true }).click();
+  // The choices 分析设置 shares keep their order, the default Grok CLI first and chosen; the endpoint comes last.
+  const option = settings.getByRole("radio", { name: "OpenAI 兼容端点", exact: true }), grok = settings.getByRole("radio", { name: "Grok 4.7 · low", exact: true });
+  await expect(option).toBeVisible();
+  const radios = () => settings.getByRole("radio").evaluateAll(nodes => nodes.map(node => [node.getAttribute("aria-label"), node.getAttribute("aria-checked")]));
+  const before = await radios();
+  expect(before[0]).toEqual(["Grok 4.7 · low", "true"]);
+  expect(before.at(-1)).toEqual(["OpenAI 兼容端点", "false"]);
+  expect(before.filter(([, checked]) => checked === "true")).toHaveLength(1);
+  const baseUrl = settings.getByRole("textbox", { name: "Base URL", exact: true }), model = settings.getByRole("textbox", { name: "模型", exact: true });
+  await expect(baseUrl).toHaveCount(0);
+  // Choosing it opens its form and marks it alone, before anything is saved.
+  await option.click();
+  await expect(option).toHaveAttribute("aria-checked", "true");
+  await expect(grok).toHaveAttribute("aria-checked", "false");
+  expect((await radios()).filter(([, checked]) => checked === "true")).toEqual([["OpenAI 兼容端点", "true"]]);
+  const key = settings.getByLabel("API Key", { exact: true }), save = settings.getByRole("button", { name: "保存端点", exact: true });
+  await expect(baseUrl).toBeVisible();
+  await expect(model).toBeVisible();
+  await expect(key).toHaveAttribute("type", "password");
+  await expect(settings.getByText("未保存；本机回环可留空", { exact: true })).toBeVisible();
+  await expect(save).toHaveAttribute("aria-disabled", "true");
+  // Plain HTTP to another host, including a name under .localhost: the form says why and 保存 stays off.
+  const refused = settings.getByText("这个地址不可用：只有本机回环可以用 HTTP，远程必须 HTTPS", { exact: true });
+  await model.fill("deepseek-v4.1-flash");
+  for (const url of ["http://api.example.com/v1", "http://gateway.localhost:3425/v1", "https://user:secret@api.example.com/v1"]) {
+    await baseUrl.fill(url);
+    await expect(refused).toBeVisible();
+    await expect(save).toHaveAttribute("aria-disabled", "true");
+  }
+  // A loopback gateway (or any HTTPS one) with a model can be saved.
+  await baseUrl.fill("https://api.example.com/v1");
+  await expect(refused).toHaveCount(0);
+  await baseUrl.fill("http://127.0.0.1:3425/v1");
+  await expect(refused).toHaveCount(0);
+  await expect(save).not.toHaveAttribute("aria-disabled", "true");
+  // The key goes to the host once and comes back only masked; the field empties and the setting never holds it.
+  await key.fill(KEY);
+  await save.click();
+  await expect(toast(page, "之后的小结由 OpenAI 兼容 · deepseek-v4.1-flash 写")).toBeVisible();
+  await expect(option).toHaveAttribute("aria-checked", "true");
+  await expect(grok).toHaveAttribute("aria-checked", "false");
+  await expect(settings.getByText("已保存 ••••WXYZ", { exact: true })).toBeVisible();
+  await expect(key).toHaveValue("");
+  await expect(settings.getByText("每轮结束后由 OpenAI 兼容 · 127.0.0.1:3425/v1 · deepseek-v4.1-flash", { exact: false })).toBeVisible();
+  expect(await rpcCalls(page, "observatory.recap.key.set")).toEqual([{ baseUrl: "http://127.0.0.1:3425/v1", apiKey: KEY }]);
+  expect(await page.evaluate(() => (globalThis as typeof globalThis & { __previewRecapSettings: unknown }).__previewRecapSettings))
+    .toEqual({ enabled: true, suggestions: true, runner: { kind: "openai", baseUrl: "http://127.0.0.1:3425/v1", model: "deepseek-v4.1-flash" } });
+  expect(await page.locator("body").innerText()).not.toContain(KEY.slice(0, -4));
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "recap-openai-form");
+  // The masked preview typed back is refused and the saved key stays.
+  await key.fill("••••WXYZ");
+  await save.click();
+  await expect(page.getByRole("status").getByText(/^设置没有保存：这不是可用的 API Key/)).toBeVisible();
+  await expect(settings.getByText("已保存 ••••WXYZ", { exact: true })).toBeVisible();
+  // 清除 Key: the key goes, and so does the button.
+  await key.fill("");
+  await settings.getByRole("button", { name: "清除 Key", exact: true }).click();
+  await expect(settings.getByText("未保存；本机回环可留空", { exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "清除 Key", exact: true })).toHaveCount(0);
+  expect(await rpcCalls(page, "observatory.recap.key.clear")).toHaveLength(1);
+  // Back to the Grok CLI: the form closes.
+  await grok.click();
+  await expect(grok).toHaveAttribute("aria-checked", "true");
+  await expect(option).toHaveAttribute("aria-checked", "false");
+  await expect(baseUrl).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("每轮小结 through an endpoint whose last run was refused: the settings say why and until when, and a new key ends the pause", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await open(page, testInfo, "recaps-failing");
+  await menu(page, "观测设置");
+  const settings = page.getByRole("dialog", { name: "观测设置", exact: true }).getByTestId("recap-settings");
+  const banner = settings.getByText(/^最近一次没写成：HTTP 401: Incorrect API key provided: \[redacted\]。\d{2}:\d{2} 之前暂停，之后自动再试$/);
+  await expect(banner).toBeVisible();
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "recap-openai-failed");
+  // The endpoint's form opens on the saved values; a corrected key ends the pause at once.
+  await settings.getByRole("button", { name: "更换", exact: true }).click();
+  await expect(settings.getByRole("radio", { name: "OpenAI 兼容端点", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(settings.getByRole("textbox", { name: "Base URL", exact: true })).toHaveValue("http://127.0.0.1:3425/v1");
+  await expect(settings.getByRole("textbox", { name: "模型", exact: true })).toHaveValue("deepseek-v4.1-flash");
+  await settings.getByLabel("API Key", { exact: true }).fill("sk-right-0123456789abcdABCD");
+  await settings.getByRole("button", { name: "保存端点", exact: true }).click();
+  await expect(settings.getByText("已保存 ••••ABCD", { exact: true })).toBeVisible();
+  await expect(banner).toHaveCount(0);
+  // In English.
+  await page.goto(`${query(testInfo, "recaps-failing")}&language=en`);
+  await page.getByRole("button", { name: "More actions", exact: true }).first().click();
+  await page.getByRole("dialog", { name: "More actions", exact: true }).getByRole("button", { name: "Observation settings", exact: true }).click();
+  const english = page.getByRole("dialog", { name: "Observation settings", exact: true }).getByTestId("recap-settings");
+  await expect(english.getByText(/^The last summary failed: HTTP 401: Incorrect API key provided: \[redacted\]\. Paused until \d{2}:\d{2}, then it tries again$/)).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("就地审批 shows a long request to its end once expanded, and a Grep's pattern with its path (codex-obs-send-ui-F1)", async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

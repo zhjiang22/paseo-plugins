@@ -6,7 +6,11 @@ import { object } from "./tokens/values";
 import { ZcodeSessions, type ZcodeSessionOptions } from "./zcode-session";
 
 const OTHER_BUILTINS = new Set(["claude", "codex", "grok", "pi", "kimi", "antigravity"]);
-/** Pure provider id decoding. Reading ZCode's bridge map belongs to the owning service's TokenSessions. */
+/**
+ * Pure provider id decoding. Reading ZCode's bridge map belongs to the owning service's TokenSessions. Paseo's antigravity
+ * provider still opens agents saved before Paseo 0.16.2, whose envelope holds `conversationId` instead of `sessionId`
+ * (COMPAT(antigravityStreamJson), until 2027-11-19): for that provider only, it is read when `sessionId` is absent.
+ */
 export function tokenSessionId(provider: unknown, persistence: unknown): string | null {
   const record = object(persistence);
   if (typeof record.sessionId !== "string") return null;
@@ -14,7 +18,8 @@ export function tokenSessionId(provider: unknown, persistence: unknown): string 
   if ((provider !== "zcode" && provider !== "antigravity") || !id.startsWith("plugin:")) return id.slice(0, 256) || null;
   if (id.length > 8192) return null;
   try {
-    const envelope = object(JSON.parse(id.slice(7))), session = envelope.version === 1 ? object(envelope.data).sessionId : null;
+    const envelope = object(JSON.parse(id.slice(7))), data = envelope.version === 1 ? object(envelope.data) : null;
+    const session = data && (data.sessionId === undefined && provider === "antigravity" ? data.conversationId : data.sessionId);
     return typeof session === "string" && session.trim().length > 0 && session.length <= 256 ? session.trim() : null;
   } catch { return null; }
 }

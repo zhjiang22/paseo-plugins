@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import type { PaseoApi } from "../server/paseo-types";
 import { TokenSessions, tokenSessionId } from "../server/token-session";
 import { defaultRoots, providerSource } from "../server/tokens/roots";
 import { LocalTokenCallSource } from "../server/tokens/source";
@@ -177,3 +178,41 @@ test("Antigravity: default root, provider recognition and Paseo plugin sessionId
   const sessions = new TokenSessions({ home: "/home/me", env: {}, now: () => NOW });
   assert.equal(await sessions.resolve("antigravity", { sessionId: `plugin:${JSON.stringify({ version: 1, data: { sessionId: uuid } })}` }), uuid);
 });
+
+test("Antigravity: agents Paseo saved before 0.16.2 keep their envelope's conversationId (COMPAT(antigravityStreamJson))", () => fixture(async root => {
+  const uuid = "66666666-6666-4666-8666-666666666666";
+  const envelope = (data: unknown, version = 1) => ({ sessionId: `plugin:${JSON.stringify({ version, data })}` });
+  const legacy = envelope({ conversationId: uuid });
+  assert.equal(tokenSessionId("antigravity", legacy), uuid);
+  assert.equal(tokenSessionId("antigravity", envelope({ conversationId: ` ${uuid} ` })), uuid);
+  assert.equal(tokenSessionId("antigravity", envelope({ conversationId: "c".repeat(256) })), "c".repeat(256));
+  for (const conversationId of ["", "   ", "c".repeat(257), 7, null, {}]) assert.equal(tokenSessionId("antigravity", envelope({ conversationId })), null);
+  // `sessionId` is read whenever it is there: it wins over `conversationId`, and a malformed one is not replaced.
+  assert.equal(tokenSessionId("antigravity", envelope({ sessionId: "current", conversationId: uuid })), "current");
+  assert.equal(tokenSessionId("antigravity", envelope({ sessionId: {}, conversationId: uuid })), null);
+  assert.equal(tokenSessionId("antigravity", envelope({ conversationId: uuid }, 2)), null);
+  // ZCode keeps reading only `sessionId`.
+  assert.equal(tokenSessionId("zcode", legacy), null);
+
+  const paseo = { config: { get: async () => { assert.fail("unnecessary provider read"); } } } as unknown as PaseoApi;
+  const sessions = new TokenSessions({ home: "/home/me", env: {}, now: () => NOW });
+  assert.equal(await sessions.resolve("antigravity", legacy, paseo), uuid);
+  assert.equal(await sessions.resolve("zcode", legacy), null);
+
+  // The legacy agent's conversation is its session on the Token page, not an unmatched one.
+  const brain = join(root, "brain");
+  await writeTranscript(brain, uuid, [
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: isoAt(-5_000), model: "gemini-3-pro", input_tokens: 120, cache_read_tokens: 80, output_tokens: 40 },
+  ]);
+  const agent = { id: "legacy-agy", cwd: "/work/demo-app", createdAt: isoAt(-60_000), provider: "antigravity", status: "idle", persistence: legacy };
+  const host = { ...paseo, agents: { list: async () => ({ entries: [{ agent }], pageInfo: { hasMore: false } }) } } as unknown as PaseoApi;
+  const store = new TokenStore({ roots: [{ source: "antigravity", path: brain }], directory: join(root, "ledger"), now: () => NOW, poll: false });
+  try {
+    await store.ready;
+    const snap = tokenSnapshotSchema.parse(await store.read({ range: "7d", utcOffsetMinutes: 0 }, host));
+    assert.deepEqual(snap.sessions.map(session => [session.sessionId, session.agentId]), [[uuid, "legacy-agy"]]);
+    assert.deepEqual(snap.providers?.map(row => [row.key, row.calls]), [["antigravity", 1]]);
+  } finally {
+    await store.close();
+  }
+}));

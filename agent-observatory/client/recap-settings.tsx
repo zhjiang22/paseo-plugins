@@ -20,6 +20,11 @@ const grokOf = (runner: RecapRunner): GrokRunner => runner.kind === "grok" ? run
 /** A recap's Grok runner as it runs: the default model at low effort unless set. */
 const recapGrokLabel = (runner: RecapRunner) => { const grok = grokOf(runner); return grokRunnerLabel({ model: grok.model ?? GROK_DEFAULT_MODEL, effort: grok.effort ?? RECAP_GROK_EFFORT }); };
 const openAiLabel = (runner: OpenAiRunner) => `${t("recap.openaiLabel")} · ${runner.model}`;
+/** Paused after a failure: until when, and why when the server can say (the direct endpoint: `HTTP 401: …`, a timeout …). */
+const backoffText = (reason: string | null, until: string | null) => {
+  const time = until ? new Date(until).toLocaleTimeString(currentLanguage(), { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+  return reason ? t("recap.problemBackoffReason", { reason, time }) : t("recap.problemBackoff", { time });
+};
 
 /**
  * 每轮小结 and 建议回复 in the settings (观测设置 and 分析设置 show the same section): both off on a new install, what turning
@@ -36,33 +41,38 @@ export function RecapSettingsSection({ theme, open = true }: { theme: PluginThem
   const current = values.runner, openai = current.kind === "openai" ? current : null;
   const openaiSelected = current.kind === "openai" || openaiOpen;
   const openaiBase = openaiSelected ? (openai?.baseUrl ?? "") : "";
-  const key = useRecapKey(openaiBase, openaiSelected && !!openaiBase);
+  const key = useRecapKey(openaiBase, openaiSelected);
   const setKey = useSetRecapKey(), clearKey = useClearRecapKey();
-  const save = async (patch: Partial<RecapSettings>, done?: string) => {
-    if (settings.status !== "ready") return;
+  const save = async (patch: Partial<RecapSettings>, done?: string): Promise<boolean> => {
+    if (settings.status !== "ready") return false;
     const saved = await settings.save({ ...settings.values, ...patch }, settings.revision);
-    if (!saved) { toast.error(t("recap.saveFailed", { error: settings.saveError ?? "" })); return; }
+    if (!saved) { toast.error(t("recap.saveFailed", { error: settings.saveError ?? "" })); return false; }
     if (done) toast.show(done, { variant: "success" });
     // Every host's recap list and the status read again: the server picks the setting up at once.
     void cache.invalidateQueries({ predicate: query => query.queryKey[0] === "agent-observatory" && query.queryKey[2] === "recaps" });
     void cache.invalidateQueries({ queryKey: recapStatusQueryKey });
+    return true;
   };
   const choose = async (runner: RecapRunner, label: string) => {
-    await save({ runner }, t("recap.runnerSaved", { runner: label }));
-    setOpenaiOpen(false);
+    const saved = await save({ runner }, t("recap.runnerSaved", { runner: label }));
+    if (saved) setOpenaiOpen(false);
+    return saved;
   };
+  const failed = (error: unknown) => { toast.error(t("recap.saveFailed", { error: error instanceof Error ? error.message : String(error) })); return false; };
+  /** The key first (the host refuses a masked one), then the runner; true once both are saved, so the form can empty the key field. */
   const saveOpenAi = async (runner: OpenAiRecapRunner, apiKey: string) => {
     try {
       if (apiKey) await setKey.mutateAsync({ baseUrl: runner.baseUrl, apiKey });
-      await choose(runner, openAiLabel(runner));
-    } catch (error) { toast.error(t("recap.saveFailed", { error: error instanceof Error ? error.message : String(error) })); }
+      return await choose(runner, openAiLabel(runner));
+    } catch (error) { return failed(error); }
   };
   const on = values.enabled, fuchsia = hue(theme, "fuchsia"), info = status.data;
   const runnerLabel = info?.runner ?? (values.runner.kind === "grok" || values.runner.kind === "auto" ? recapGrokLabel(values.runner) : values.runner.kind === "profile" ? values.runner.profileId
     : values.runner.kind === "openai" ? openAiLabel(values.runner) : values.runner.provider);
   const problem = !on || !info ? null : info.problem === "grok" ? t("recap.problemGrok") : info.problem === "runner" ? t("recap.problemRunner", { reason: info.reason ?? "" })
-    : info.problem === "backoff" ? t("recap.problemBackoff", { time: info.until ? new Date(info.until).toLocaleTimeString(currentLanguage(), { hour: "2-digit", minute: "2-digit", hour12: false }) : "" }) : null;
-  const data = runners.data, helpers = current.kind === "profile" || current.kind === "provider";
+    : info.problem === "backoff" ? backoffText(info.reason, info.until) : null;
+  // While the endpoint's form is open it is the one choice marked, even before it is saved.
+  const data = runners.data, helpers = current.kind === "profile" || current.kind === "provider", grokChosen = !openaiSelected && (current.kind === "grok" || current.kind === "auto");
   return <View testID="recap-settings" style={{ gap: space.sm }}>
     <PaneLabel theme={theme}>{t("recap.title")}</PaneLabel>
     {settings.status === "loading" ? <Skeleton theme={theme} rows={2} /> : null}
@@ -101,17 +111,18 @@ export function RecapSettingsSection({ theme, open = true }: { theme: PluginThem
       {choosing ? <View style={{ gap: space.sm }}>
         {runners.isPending ? <Skeleton theme={theme} rows={3} /> : null}
         {runners.error ? <Banner theme={theme} tone="danger" message={t("recap.runnersFailed", { error: runners.error.message })} action={{ label: t("recap.retry"), onPress: () => void runners.refetch() }} /> : null}
-        <Choice theme={theme} option={{ label: t("recap.openaiOption"), available: true, access: "none", detail: t("recap.openaiDetail") }} selected={openaiSelected} onPress={() => setOpenaiOpen(true)} />
-        {openaiSelected ? <OpenAiRunnerForm theme={theme} runner={openai} busy={settings.saving} keyState={key.data}
-          keyBusy={setKey.isPending || clearKey.isPending} onSave={(runner, apiKey) => void saveOpenAi(runner, apiKey)} onClearKey={() => void clearKey.mutateAsync().catch(() => toast.error(t("recap.saveFailed", { error: "" })))} /> : null}
         {data ? <>
           <Choice theme={theme} option={{ ...data.builtin, label: recapGrokLabel(current), thinkingLabel: grokOf(current).effort ?? RECAP_GROK_EFFORT, detail: t("recap.grokDetail") }} badge={t("recap.defaultBadge")}
-            selected={current.kind === "grok" || current.kind === "auto"} onPress={() => void choose(grokOf(current), recapGrokLabel(current))} />
-          {(current.kind === "grok" || current.kind === "auto") && data.builtin.available ? <GrokOptions theme={theme} runner={grokOf(current)} busy={settings.saving} defaultEffort={RECAP_GROK_EFFORT} onSave={runner => void choose(runner, recapGrokLabel(runner))} /> : null}
-          {data.profiles.map(option => <Choice key={JSON.stringify(option.runner)} theme={theme} option={option} selected={sameRunner(option.runner, current)} onPress={() => void choose(option.runner, option.label)} />)}
-          {data.providers.length ? <OtherModel theme={theme} providers={data.providers} current={current.kind === "provider" ? current : undefined} busy={settings.saving}
+            selected={grokChosen} onPress={() => void choose(grokOf(current), recapGrokLabel(current))} />
+          {grokChosen && data.builtin.available ? <GrokOptions theme={theme} runner={grokOf(current)} busy={settings.saving} defaultEffort={RECAP_GROK_EFFORT} onSave={runner => void choose(runner, recapGrokLabel(runner))} /> : null}
+          {data.profiles.map(option => <Choice key={JSON.stringify(option.runner)} theme={theme} option={option} selected={!openaiSelected && sameRunner(option.runner, current)} onPress={() => void choose(option.runner, option.label)} />)}
+          {data.providers.length ? <OtherModel theme={theme} providers={data.providers} current={!openaiSelected && current.kind === "provider" ? current : undefined} busy={settings.saving}
             onUse={runner => { const entry = data.providers.find(item => item.provider === runner.provider); void choose(runner, t("recap.runnerModel", { provider: entry?.label ?? runner.provider, model: runner.model ?? "" })); }} /> : null}
         </> : null}
+        {/* The direct endpoint, recap only: after the choices 分析设置 shares, which keep their order (the default first). */}
+        <Choice theme={theme} option={{ label: t("recap.openaiOption"), available: true, access: "none", detail: t("recap.openaiDetail") }} selected={openaiSelected} onPress={() => setOpenaiOpen(true)} />
+        {openaiSelected ? <OpenAiRunnerForm theme={theme} runner={openai} busy={settings.saving} keyState={key.data}
+          keyBusy={setKey.isPending || clearKey.isPending} onSave={saveOpenAi} onClearKey={() => void clearKey.mutateAsync().catch(failed)} /> : null}
       </View> : null}
       {/* What a profile or another model leaves behind: said while choosing, and as long as one is chosen. */}
       {choosing || helpers ? <Text testID="recap-provider-note" style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("recap.providerNote")}</Text> : null}

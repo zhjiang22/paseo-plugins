@@ -3078,6 +3078,7 @@
     "problemGrok": "没有找到 Grok CLI（需要装好并登录），小结暂停。可以换成 Profile 或其他模型。",
     "problemRunner": "所选模型现在用不了，小结暂停：{reason}",
     "problemBackoff": "最近一次没写成，{time} 之前暂停，之后自动再试",
+    "problemBackoffReason": "最近一次没写成：{reason}。{time} 之前暂停，之后自动再试",
     "lastWritten": "最近一次：{when}",
     "runnersFailed": "读不到可用的模型：{error}",
     "saveFailed": "设置没有保存：{error}",
@@ -3105,7 +3106,15 @@
     "openaiKeyRequired": "远程端点需要 API Key",
     "openaiKeyMismatch": "保存的 Key 属于另一个地址，请重新保存",
     "openaiTimeout": "请求超时",
-    "openaiBadResponse": "响应不是可用的 JSON"
+    "openaiBadResponse": "响应不是可用的 JSON",
+    "openaiTooLarge": "响应超过 1 MiB",
+    "openaiRedirect": "端点返回了重定向（HTTP {status}），重定向一律不跟随",
+    "openaiEmpty": "模型没有返回文字",
+    "openaiCutOff": "模型还没作答就用完了 max_tokens；调高 max_tokens 或调低 reasoning_effort",
+    "openaiNetwork": "连不上端点",
+    "openaiInvalidAnswer": "回答不是有效的小结",
+    "openaiFailed": "请求失败",
+    "openaiKeyInvalid": "这不是可用的 API Key：请粘贴完整的 Key（打码的预览不能保存）"
   },
   "secondaryIssueCard": {
     "loopTitle": "疑似原地打转",

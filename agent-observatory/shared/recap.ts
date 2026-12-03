@@ -35,12 +35,15 @@ export const recapRunnerSchema = z.union([insightRunnerSchema, openAiRecapRunner
 export type RecapRunner = z.infer<typeof recapRunnerSchema>;
 export type OpenAiRecapRunner = z.infer<typeof openAiRecapRunnerSchema>;
 
-/** `localhost`, `127.0.0.0/8` and `::1`: the only hosts a direct endpoint may call over plain HTTP. */
+/**
+ * `localhost`, `127.0.0.0/8` and `::1`: the only hosts a direct endpoint may call over plain HTTP. A name under `.localhost`
+ * is not one of them: nothing guarantees it resolves to this machine, so it needs HTTPS like any other host.
+ */
 export function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (host === "::1") return true;
-  return /^127(?:\.\d{1,3}){3}$/.test(host);
+  const host = hostname.toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  if (host === "localhost" || host === "::1") return true;
+  const octets = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  return !!octets && octets.slice(1).every(octet => Number(octet) <= 255);
 }
 
 /**
@@ -96,7 +99,8 @@ export type RecapList = Extract<RecapAnswer, { mode: "full" }>;
 
 /**
  * For the settings: who writes recaps and whether it can now. `problem`: `grok` (no Grok CLI found), `runner` (the chosen
- * profile or provider cannot run; `reason` says why), `backoff` (recent runs failed: recaps pause until `until`).
+ * profile, provider or endpoint cannot run; `reason` says why), `backoff` (recent runs failed: recaps pause until `until`;
+ * with the direct endpoint `reason` says why the last one failed, such as `HTTP 401: …` or a timeout, never with the key).
  */
 export const getRecapStatus = defineRpc({
   name: "observatory.recap.status",

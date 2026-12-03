@@ -1,11 +1,16 @@
 // Development-only 每轮小结 (turn summaries): synthetic recaps written as a model would, in the preview's language. Off by
-// default, as on a new install; ?scenario=recaps turns them and suggested replies on.
+// default, as on a new install; ?scenario=recaps turns them and suggested replies on; ?scenario=recaps-failing has them
+// written by a direct OpenAI-compatible endpoint whose last run was refused (recaps paused, the settings say why).
+import { t } from "../shared/text";
 import { fixtureTelemetry } from "./fixtures";
 import { previewLanguage } from "./i18n";
 
 const scenario = () => new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
-const on = scenario() === "recaps";
-export const fixtureRecapSettings = { enabled: on, suggestions: on, runner: { kind: "grok" } };
+const failing = scenario() === "recaps-failing", on = scenario() === "recaps" || failing;
+export const fixtureRecapSettings = { enabled: on, suggestions: on,
+  runner: failing ? { kind: "openai", baseUrl: "http://127.0.0.1:3425/v1", model: "deepseek-v4.1-flash" } : { kind: "grok" } };
+// The tests read what the host setting holds: never the endpoint's key.
+globalThis.__previewRecapSettings = fixtureRecapSettings;
 let revision = 0;
 const listeners = new Set();
 export function subscribeRecapSettings(listener) { listeners.add(listener); return () => listeners.delete(listener); }
@@ -43,7 +48,32 @@ export function fixtureRecapList() {
   recaps.push({ agentId: "mobile-bootstrap", summary: null, next: null, reply: null, at: null, roundAt: null, endedAt: null, stale: false, state: "generating", runner: "Grok 4.7 · low" });
   return { mode: "full", revision: `recaps-${revision}-${previewLanguage}`, enabled: true, suggestions: fixtureRecapSettings.suggestions, recaps };
 }
+/** Who writes recaps, labelled as the server does: the Grok CLI, or the endpoint's host, path and model. */
+function fixtureRunnerLabel() {
+  const runner = fixtureRecapSettings.runner;
+  if (runner.kind !== "openai") return "Grok 4.7 · low";
+  const url = new URL(runner.baseUrl);
+  return `${t("recap.openaiLabel")} · ${url.host}${url.pathname === "/" ? "" : url.pathname} · ${runner.model}`;
+}
 export function fixtureRecapStatus() {
-  return { enabled: fixtureRecapSettings.enabled, suggestions: fixtureRecapSettings.suggestions, runner: "Grok 4.7 · low", available: true, problem: null, reason: null, until: null,
+  // The endpoint refused the key a moment ago: recaps pause, and the reason has the key taken out.
+  if (failing && fixtureRecapSettings.runner.kind === "openai" && !recapKey.apiKey) return { enabled: true, suggestions: fixtureRecapSettings.suggestions, runner: fixtureRunnerLabel(), available: true,
+    problem: "backoff", reason: "HTTP 401: Incorrect API key provided: [redacted]", until: new Date(Date.now() + 4 * 60_000).toISOString(), active: 0, queued: 0, lastAt: ago(20), lastOutcome: "failed" };
+  return { enabled: fixtureRecapSettings.enabled, suggestions: fixtureRecapSettings.suggestions, runner: fixtureRunnerLabel(), available: true, problem: null, reason: null, until: null,
     active: fixtureRecapSettings.enabled ? 1 : 0, queued: 0, lastAt: fixtureRecapSettings.enabled ? ago(60) : null, lastOutcome: fixtureRecapSettings.enabled ? "written" : null };
 }
+
+// The endpoint's key as the host keeps it (server/recap.ts): set by observatory.recap.key.set, only ever answered masked,
+// bound to the base URL it was saved for. A new key ends the pause, as on the server.
+const recapKey = { baseUrl: null, apiKey: null };
+const boundUrl = url => String(url ?? "").trim().replace(/\/+$/, "");
+const masked = key => key.length >= 16 ? `••••${key.slice(-4)}` : "••••";
+export function fixtureRecapKeyState(baseUrl) {
+  return recapKey.apiKey ? { hasKey: true, preview: masked(recapKey.apiKey), matchesBaseUrl: !!baseUrl && boundUrl(baseUrl) === recapKey.baseUrl } : { hasKey: false, preview: "", matchesBaseUrl: false };
+}
+export function setFixtureRecapKey(baseUrl, apiKey) {
+  if (!/^[\x21-\x7e]+$/.test(apiKey.trim()) || /\*{3,}/.test(apiKey)) throw new Error(t("serverRecap.openaiKeyInvalid"));
+  recapKey.baseUrl = boundUrl(baseUrl); recapKey.apiKey = apiKey.trim();
+  return fixtureRecapKeyState(baseUrl);
+}
+export function clearFixtureRecapKey() { recapKey.baseUrl = null; recapKey.apiKey = null; return fixtureRecapKeyState(); }

@@ -4,7 +4,7 @@ import { createFixtureLedger } from "./deferred-fixture";
 import { quickReplyGroup, quickReplyGuard, quickReplyKey } from "../client/deferred-state";
 import { fixtureTokenLive, fixtureTokens } from "./tokens-fixture";
 import { fixtureDigest } from "./digest-fixture";
-import { fixtureRecapList, fixtureRecapSettings, fixtureRecapStatus, saveRecapSettings, subscribeRecapSettings } from "./recap-fixture";
+import { clearFixtureRecapKey, fixtureRecapKeyState, fixtureRecapList, fixtureRecapSettings, fixtureRecapStatus, saveRecapSettings, setFixtureRecapKey, subscribeRecapSettings } from "./recap-fixture";
 import { fixtureQuota } from "./quota-fixture";
 import { fixtureHeartbeatsResponse, fixtureScheduleList, fixtureScheduleRun } from "./schedules-fixture";
 import { fixtureModels, fixtureOverview, fixtureProfiles, fixtureReportJobs, fixtureRunners, fixtureSuggestions, fixtureSuggestionsState, richInsightScenarios, runnerLabelFor } from "./insights-overview-fixture";
@@ -267,6 +267,9 @@ export function useRpc(contract) {
       case "observatory.digest.get": result = fixtureDigest(input.agentId); break;
       case "observatory.recap.list": { const full = fixtureRecapList(); result = input.revision === full.revision ? { mode: "unchanged", revision: full.revision } : full; break; }
       case "observatory.recap.status": result = fixtureRecapStatus(); break;
+      case "observatory.recap.key.status": result = fixtureRecapKeyState(input.baseUrl); break;
+      case "observatory.recap.key.set": result = setFixtureRecapKey(input.baseUrl, input.apiKey); break;
+      case "observatory.recap.key.clear": result = clearFixtureRecapKey(); break;
       case "observatory.schedules.list": { const full = fixtureScheduleList(input.window ?? "recent", scenarioName()); result = input.revision === full.revision ? { mode: "unchanged", unchanged: true, revision: full.revision } : full; break; }
       case "observatory.schedules.run": result = fixtureScheduleRun(input.runId); if (scenarioName() === "schedule-no-reply") result = { ...result, output: null, prompt: null, note: "定时任务记录已不存在，可以读取会话记录查看最后回复。" }; break;
       case "observatory.read-state.list": result = { receipts: [...fixtureReadReceipts], archiveOrigins:[...fixtureArchiveOrigins], error: null }; break;

@@ -27,19 +27,22 @@ export function useRecapStatus(open: boolean) {
   return useQuery({ queryKey: recapStatusQueryKey, enabled: open, staleTime: 15_000, retry: 1, refetchOnWindowFocus: false, queryFn: () => rpc({}) });
 }
 
-/** The OpenAI-compatible endpoint's masked key state for one base URL; only while its form shows. */
+/**
+ * The OpenAI-compatible endpoint's masked key state, matched against the saved base URL (none yet: a saved key then belongs
+ * to another URL); only while its form shows.
+ */
 export const recapKeyQueryKey = (baseUrl: string) => ["agent-observatory", "recap-key", baseUrl] as const;
 export function useRecapKey(baseUrl: string, open: boolean) {
   const rpc = useRpc(getRecapKey);
-  return useQuery({ queryKey: recapKeyQueryKey(baseUrl), enabled: open && !!baseUrl, staleTime: 5_000, retry: 1, refetchOnWindowFocus: false,
+  return useQuery({ queryKey: recapKeyQueryKey(baseUrl), enabled: open, staleTime: 5_000, retry: 1, refetchOnWindowFocus: false,
     queryFn: () => rpc(baseUrl ? { baseUrl } : {}) });
 }
 /** Write the key to the host sidecar; clients only ever see the masked preview returned. */
 export function useSetRecapKey() {
   const rpc = useRpc(setRecapKey), cache = useQueryClient();
   return useMutation({ mutationFn: (input: { baseUrl: string; apiKey: string }) => rpc(input),
-    onSuccess: (_state: RecapKeyState, input) => {
-      void cache.invalidateQueries({ queryKey: recapKeyQueryKey(input.baseUrl) });
+    onSuccess: (_state: RecapKeyState) => {
+      void cache.invalidateQueries({ queryKey: ["agent-observatory", "recap-key"] });
       void cache.invalidateQueries({ queryKey: recapStatusQueryKey });
     } });
 }

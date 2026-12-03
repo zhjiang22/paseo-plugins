@@ -3312,6 +3312,7 @@
     "problemGrok": "Grok CLI not found (it must be installed and signed in), so summaries are paused. You can choose a profile or another model.",
     "problemRunner": "The chosen model can't run right now, so summaries are paused: {reason}",
     "problemBackoff": "The last summary failed. Paused until {time}, then it tries again",
+    "problemBackoffReason": "The last summary failed: {reason}. Paused until {time}, then it tries again",
     "lastWritten": "Last written {when}",
     "runnersFailed": "Couldn't load the available models: {error}",
     "saveFailed": "Settings not saved: {error}",
@@ -3339,7 +3340,15 @@
     "openaiKeyRequired": "A remote endpoint needs an API key",
     "openaiKeyMismatch": "The saved key belongs to another URL; save it again",
     "openaiTimeout": "The request timed out",
-    "openaiBadResponse": "The response was not usable JSON"
+    "openaiBadResponse": "The response was not usable JSON",
+    "openaiTooLarge": "The answer was larger than 1 MiB",
+    "openaiRedirect": "The endpoint answered with a redirect (HTTP {status}), which is never followed",
+    "openaiEmpty": "The model returned no text",
+    "openaiCutOff": "The model used up max_tokens before answering; raise max_tokens or lower reasoning_effort",
+    "openaiNetwork": "Could not reach the endpoint",
+    "openaiInvalidAnswer": "The answer was not a valid summary",
+    "openaiFailed": "The request failed",
+    "openaiKeyInvalid": "Not a usable API key: paste the whole key (a masked preview cannot be saved)"
   },
   "secondaryIssueCard": {
     "loopTitle": "Going in circles?",

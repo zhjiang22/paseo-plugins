@@ -41,9 +41,21 @@ export function keyForBaseUrl(secret: RecapSecret | null, normalizedBaseUrl: str
   return secret && secret.baseUrl === normalizedBaseUrl ? secret.apiKey : null;
 }
 
-/** A masked preview safe to send to clients: never the whole key. */
+/** A key this long or longer shows its last 4 characters in the preview; a shorter one shows none. */
+const PREVIEW_MIN_LENGTH = 16;
+/**
+ * A masked preview safe to send to clients: at most the last 4 characters (`••••WXYZ`), and none of a key under 16
+ * characters, where 4 would be a large part of it.
+ */
 export function previewApiKey(apiKey: string): string {
   const key = apiKey.trim();
-  if (key.length <= 8) return "••••";
-  return `${key.slice(0, 4)}…${key.slice(-4)}`;
+  return key.length >= PREVIEW_MIN_LENGTH ? `••••${key.slice(-4)}` : "••••";
+}
+
+/**
+ * Whether `apiKey` can be a real key: printable ASCII without spaces (it goes in an HTTP header), and not a masked value such
+ * as this plugin's preview (`••••WXYZ`) or a provider's (`sk-…****WXYZ`). A masked value sent back must never replace the key.
+ */
+export function isUsableApiKey(apiKey: string): boolean {
+  return /^[\x21-\x7e]+$/.test(apiKey) && !/\*{3,}/.test(apiKey);
 }

@@ -3078,6 +3078,7 @@
     "problemGrok": "Grok CLI를 찾을 수 없어(설치 및 로그인 필요) 턴 요약이 일시 중지되었습니다. Profile이나 다른 모델을 선택할 수 있습니다.",
     "problemRunner": "선택한 모델을 지금 실행할 수 없어 턴 요약이 일시 중지되었습니다: {reason}",
     "problemBackoff": "마지막 요약에 실패했습니다. {time}까지 일시 중지한 뒤 자동으로 다시 시도합니다.",
+    "problemBackoffReason": "마지막 요약에 실패했습니다: {reason}. {time}까지 일시 중지한 뒤 자동으로 다시 시도합니다.",
     "lastWritten": "마지막 작성: {when}",
     "runnersFailed": "사용 가능한 모델을 불러오지 못했습니다: {error}",
     "saveFailed": "설정을 저장하지 못했습니다: {error}",
@@ -3105,7 +3106,15 @@
     "openaiKeyRequired": "원격 엔드포인트에는 API 키가 필요합니다",
     "openaiKeyMismatch": "저장된 키는 다른 주소의 것입니다. 다시 저장하세요",
     "openaiTimeout": "요청 시간이 초과되었습니다",
-    "openaiBadResponse": "응답이 사용 가능한 JSON이 아닙니다"
+    "openaiBadResponse": "응답이 사용 가능한 JSON이 아닙니다",
+    "openaiTooLarge": "응답이 1MiB를 넘었습니다",
+    "openaiRedirect": "엔드포인트가 리디렉션(HTTP {status})으로 응답했습니다. 리디렉션은 따르지 않습니다",
+    "openaiEmpty": "모델이 텍스트를 반환하지 않았습니다",
+    "openaiCutOff": "모델이 답하기 전에 max_tokens를 모두 썼습니다. max_tokens를 늘리거나 reasoning_effort를 낮추세요",
+    "openaiNetwork": "엔드포인트에 연결할 수 없습니다",
+    "openaiInvalidAnswer": "응답이 올바른 요약이 아닙니다",
+    "openaiFailed": "요청이 실패했습니다",
+    "openaiKeyInvalid": "사용할 수 있는 API 키가 아닙니다. 키 전체를 붙여 넣으세요(가려진 미리 보기는 저장할 수 없습니다)"
   },
   "secondaryIssueCard": {
     "loopTitle": "같은 작업을 반복 중인가요?",

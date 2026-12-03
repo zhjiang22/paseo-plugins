@@ -138,7 +138,8 @@ const openAiInitial = (runner: Extract<RecapRunner, { kind: "openai" }> | null) 
  */
 export function OpenAiRunnerForm({ theme, runner, busy, keyState, keyBusy = false, onSave, onClearKey }: {
   theme: PluginTheme; runner: Extract<RecapRunner, { kind: "openai" }> | null; busy: boolean; keyState?: RecapKeyState; keyBusy?: boolean;
-  onSave: (runner: OpenAiRecapRunner, apiKey: string) => void; onClearKey: () => void;
+  /** Resolves true once saved: the key field then empties (the host keeps the key, and shows only its masked preview). */
+  onSave: (runner: OpenAiRecapRunner, apiKey: string) => Promise<boolean>; onClearKey: () => void;
 }) {
   const { colors } = theme, initial = openAiInitial(runner);
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl), [model, setModel] = useState(initial.model);
@@ -182,7 +183,7 @@ export function OpenAiRunnerForm({ theme, runner, busy, keyState, keyBusy = fals
     </View>
     <TextField theme={theme} label={t("recap.openaiKey")} value={apiKey} onChangeText={setApiKey} secure placeholder={keyState?.hasKey ? "••••" : ""} hint={keyHint} />
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-      <Button theme={theme} variant="primary" icon="Check" label={t("recap.openaiSave")} busy={busy} disabled={busy || !next} onPress={() => { if (next) onSave(next, apiKey.trim()); }} />
+      <Button theme={theme} variant="primary" icon="Check" label={t("recap.openaiSave")} busy={busy} disabled={busy || !next} onPress={() => { if (next) void onSave(next, apiKey.trim()).then(saved => { if (saved) setApiKey(""); }); }} />
       {keyState?.hasKey ? <Button theme={theme} variant="ghost" icon="Trash2" label={t("recap.openaiClearKey")} busy={keyBusy} disabled={keyBusy || busy} onPress={onClearKey} /> : null}
     </View>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("recap.openaiNote")}</Text>

@@ -10,6 +10,15 @@ Requires Paseo 0.11.1+. AI reviews and turn summaries need the Grok CLI (signed 
 
 English and Simplified Chinese are built in. The device language is used unless Settings → Plugins → Agent Observatory → Language picks one; English fills gaps. A translated copy of the template in `~/.paseo/plugin-data/agent-observatory/locales/` adds a language. Reviews and summaries use it too.
 
+## Colors
+
+States, categories and charts use the plugin's own bright palette, Vivid. Display → Colors (in the board's settings or under Settings → Plugins → Agent Observatory) offers others, each shown as a small board drawn in its colours on your theme:
+
+- **Use Paseo theme**: the active theme's own success, warning and danger colors for done, needs you and error, its accent where it fits, and the other hues made to match.
+- **Pastel**: the rainbow at low chroma. **Earth tones**: brick, clay, ochre, olive, moss, slate and plum. **Colorblind-safe**: Okabe–Ito, tuned so the states stay apart with any common color-vision deficiency. **Mono**: greys, with color only for running, done, needs you and errors.
+
+Colored text stays at 4.5:1 contrast or better and marks at 3:1, and every state keeps its own icon and label. Any choice but Vivid draws hero cards, badges and the selected tab as tints of the theme. The sidebar badge follows the choice.
+
 ## What it reads
 
 - From the daemon: agent events, attention notifications, the agent list (archived included; background-workspace agents only with "Show agents in background workspaces" on), pending permissions of an agent you open, profiles and providers, usage windows (`providers.listUsage()`, only while shown), and timelines of what you open. In the background it reads only loaded agents.

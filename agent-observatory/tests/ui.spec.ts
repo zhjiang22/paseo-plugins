@@ -1260,6 +1260,34 @@ test("观测设置 counts child Agents' results in 需要处理 only when asked,
   await expect.poll(() => page.evaluate(() => (globalThis as Fixture).__previewAgentOperations.filter(operation => operation.type === "archive").map(operation => operation.agentId))).toEqual(["performance-baseline"]);
 });
 
+test("观测设置's 颜色 shows every choice as a small board in its own colours, and a pick stays picked", async ({ page }, testInfo) => {
+  await open(page, testInfo);
+  await menu(page, "观测设置");
+  const settings = page.getByRole("dialog", { name: "观测设置", exact: true });
+  const group = settings.getByRole("radiogroup", { name: "颜色", exact: true });
+  await expect(group.getByRole("radio")).toHaveCount(6);
+  await expect(group.getByRole("radio", { checked: true })).toHaveAccessibleName("鲜艳（默认）");
+  await expect(settings.getByText("鲜艳（默认） · 插件自带的鲜艳配色。", { exact: true })).toBeVisible();
+  // Each thumbnail draws its choice's colours, and no two choices draw the same board.
+  const boards = await group.getByRole("radio").evaluateAll(radios => radios.map(radio =>
+    [...radio.querySelectorAll("[aria-hidden=true] *")].map(part => getComputedStyle(part).backgroundColor).filter(color => color !== "rgba(0, 0, 0, 0)").join(" ")));
+  expect(boards.every(board => board.split(") ").length >= 20)).toBe(true);
+  expect(new Set(boards).size).toBe(6);
+  // Tiles share a row evenly: two or three to a row, all the same width, none past the sheet's edge.
+  const tiles = await group.getByRole("radio").evaluateAll(radios => radios.map(radio => radio.getBoundingClientRect()).map(box => [Math.round(box.width), Math.round(box.right)]));
+  expect(new Set(tiles.map(([width]) => width)).size).toBe(1);
+  const groupBox = (await group.boundingBox())!;
+  expect(tiles.every(([, right]) => right <= groupBox.x + groupBox.width + 1)).toBe(true);
+  await group.scrollIntoViewIfNeeded();
+  await screenshot(page, testInfo, "palette-picker");
+  await group.getByRole("radio", { name: "单色", exact: true }).click();
+  await expect(group.getByRole("radio", { checked: true })).toHaveAccessibleName("单色");
+  await expect(settings.getByText(/^单色 · 以灰色为主/)).toBeVisible();
+  await page.getByRole("dialog", { name: "观测设置", exact: true }).getByRole("button", { name: "关闭", exact: true }).click();
+  await menu(page, "观测设置");
+  await expect(page.getByRole("dialog", { name: "观测设置", exact: true }).getByRole("radio", { checked: true })).toHaveAccessibleName("单色");
+});
+
 test("归档已读完成 stays off, saying why, while the heartbeats cannot all be read", async ({ page }, testInfo) => {
   await open(page, testInfo, "heartbeats-error");
   await page.getByRole("button", { name: "查看 整理性能基线，已完成", exact: true }).click();

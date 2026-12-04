@@ -6,7 +6,7 @@ import { Icon } from "@getpaseo/plugin/client/react-native";
 import type { AgentRecord } from "../shared/model";
 import type { TelemetryEvent } from "../shared/telemetry";
 import { clockLabel, loopText, sessionPhase, type SessionPhase } from "../shared/attention";
-import { aria, control, fontSize, hairline, hue as paletteHue, isDarkTheme, radius, relativeTime, space, withAlpha, type Hue as PaletteHue } from "./kit";
+import { aria, control, fontSize, hairline, hue as paletteHue, isDarkTheme, radius, relativeTime, space, withAlpha, onSolid, type Hue as PaletteHue } from "./kit";
 import { Ping, Pop, Spin, useChangeCount } from "./motion";
 import { readLabel } from "./ui";
 import { useForeground } from "./use-foreground";
@@ -80,16 +80,16 @@ export function StatusGlyph({ theme, phase, size = 16, animate = true }: { theme
   return <View style={box}>
     {phase === "approval" || phase === "question" || phase === "plan" || phase === "unread" || phase === "quota" || phase === "looping" || phase === "stuck" ? <Ping size={size} color={color} active={animate} /> : null}
     <View style={{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center", backgroundColor: color }}>
-      <Icon name={meta.icon} size={Math.round(size * 0.62)} color="#ffffff" />
+      <Icon name={meta.icon} size={Math.round(size * 0.62)} color={onSolid(theme, color)} />
     </View>
   </View>;
 }
 
 /** Short status label, e.g. 「待审批 2」「异常」「未读」: solid for the loud states, tinted for the rest. */
 export function PhasePill({ theme, hue, label, icon, solid = false }: { theme: PluginTheme; hue: Hue; label: string; icon?: string; solid?: boolean }) {
-  const color = hueColor(theme, hue), text = solid ? "#ffffff" : hueColor(theme, hue, "text");
+  const color = hueColor(theme, hue), text = solid ? onSolid(theme, color) : hueColor(theme, hue, "text");
   return <View style={{ flexDirection: "row", alignItems: "center", gap: 3, height: 20, paddingHorizontal: 7, borderRadius: radius.full, backgroundColor: hue === "muted" ? theme.colors.surface2 : solid ? color : tint(color, tintAlpha(theme)) }}>
-    {icon ? <Icon name={icon} size={11} color={solid ? "#ffffff" : color} /> : null}
+    {icon ? <Icon name={icon} size={11} color={solid ? onSolid(theme, color) : color} /> : null}
     <Text numberOfLines={1} style={{ color: text, fontSize: fontSize.meta, fontWeight: "700" }}>{label}</Text>
   </View>;
 }

@@ -10,7 +10,7 @@ import type { CheckKind, Digest, DigestLane, DigestSegment, DigestTurn, Highligh
 import { buildTimeAxis, lanesIn, segmentsBetween, shareEntries, splitPath, turnSpan } from "../shared/digest-view";
 import { bigNumber, percent } from "../shared/stats-view";
 import { cacheHitRate, outputSpeed, tokenTotal } from "../shared/tokens";
-import { Banner, Button, EmptyState, IconButton, Segmented, Skeleton, fontSize, formatDuration, gradient, hairline, hue, isDarkTheme, radius, relativeTime, space, withAlpha, type Hue } from "./kit";
+import { Banner, Button, EmptyState, IconButton, Segmented, Skeleton, fontSize, formatDuration, gradient, hairline, hue, isDarkTheme, radius, relativeTime, space, withAlpha, onSolid, tint, type Hue } from "./kit";
 import { Card, CompositionBar, StackedColumns } from "./charts";
 import { IconDisk, trackFor } from "./stats-common";
 import { perSecond } from "./live-rate";
@@ -121,11 +121,12 @@ function Gantt({ theme, digest, compact, now, zoom, onZoom, onOpenRef }: { theme
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
       {[null, ...digest.turns.map(turn => turn.index)].map(index => {
         const turn = index === null ? null : digest.turns.find(item => item.index === index)!, selected = zoom === index, look = turn ? outcomeLooks[turn.outcome] : null;
+        const selectedInk = onSolid(theme, (turn ? [look!.hue === "gray" ? "violet" : look!.hue, "blue"] as Hue[] : ["violet", "blue"] as Hue[]).map(name => tint(theme, name)));
         return <Pressable key={index ?? "all"} accessibilityRole="button" accessibilityLabel={turn ? t("coreAgentDigest.turn", { value1: turn.index, value2: look!.label }) : t("coreAgentDigest.allTurns")} onPress={() => { onZoom(index); setPicked(null); }}
           style={state => [{ flexDirection: "row", alignItems: "center", gap: 4, height: 26, paddingHorizontal: 10, borderRadius: radius.full, borderWidth: 1, borderColor: selected ? "transparent" : theme.colors.border, opacity: state.pressed ? 0.75 : 1 },
-            selected ? gradient(theme, turn ? [look!.hue === "gray" ? "violet" : look!.hue, "blue"] : ["violet", "blue"], { angle: 120 }) : null]}>
-          {look ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: selected ? "#ffffff" : hue(theme, look.hue) }} /> : null}
-          <Text style={{ color: selected ? "#ffffff" : theme.colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "800" : "600" }}>{turn ? `#${turn.index}` : t("coreAgentDigest.all")}</Text>
+            selected ? gradient(theme, (turn ? [look!.hue === "gray" ? "violet" : look!.hue, "blue"] as Hue[] : ["violet", "blue"] as Hue[]).map(name => tint(theme, name)), { angle: 120 }) : null]}>
+          {look ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: selected ? selectedInk : hue(theme, look.hue) }} /> : null}
+          <Text style={{ color: selected ? selectedInk : theme.colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "800" : "600" }}>{turn ? `#${turn.index}` : t("coreAgentDigest.all")}</Text>
         </Pressable>;
       })}
     </ScrollView>
@@ -227,9 +228,9 @@ function Turns({ theme, digest, now, onZoom, onOpenRef }: { theme: PluginTheme; 
           turn.checksPassed + turn.checksFailed ? t("coreAgentDigest.checksPassed", { value1: turn.checksPassed, value2: turn.checksPassed + turn.checksFailed }) : null, turn.time.wait ? t("coreAgentDigest.approvalWait2", { value1: shortDuration(turn.time.wait) }) : null].filter(Boolean);
         return <View key={turn.index} style={{ gap: 6, padding: space.md, borderRadius: radius.lg, borderWidth: 1, borderColor: hue(theme, look.hue, turn.outcome === "failed" || turn.outcome === "running" ? "line" : "soft"), backgroundColor: turn.outcome === "failed" ? hue(theme, "red", "soft") : "transparent" }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
-            <View style={[{ flexDirection: "row", alignItems: "center", gap: 3, height: 22, paddingHorizontal: 8, borderRadius: radius.full }, gradient(theme, [look.hue === "gray" ? "gray" : look.hue, look.hue === "gray" ? "gray" : look.hue === "green" ? "teal" : look.hue === "red" ? "pink" : "sky"], { angle: 120 })]}>
-              <Text style={{ color: "#ffffff", fontSize: 12, fontWeight: "900" }}>#{turn.index}</Text>
-              <Text style={{ color: "#ffffff", fontSize: 11, fontWeight: "700" }}>{look.label}</Text>
+            <View style={[{ flexDirection: "row", alignItems: "center", gap: 3, height: 22, paddingHorizontal: 8, borderRadius: radius.full }, gradient(theme, ([look.hue === "gray" ? "gray" : look.hue, look.hue === "gray" ? "gray" : look.hue === "green" ? "teal" : look.hue === "red" ? "pink" : "sky"] as Hue[]).map(name => tint(theme, name)), { angle: 120 })]}>
+              <Text style={{ color: onSolid(theme, ([look.hue === "gray" ? "gray" : look.hue, look.hue === "gray" ? "gray" : look.hue === "green" ? "teal" : look.hue === "red" ? "pink" : "sky"] as Hue[]).map(name => tint(theme, name))), fontSize: 12, fontWeight: "900" }}>#{turn.index}</Text>
+              <Text style={{ color: onSolid(theme, ([look.hue === "gray" ? "gray" : look.hue, look.hue === "gray" ? "gray" : look.hue === "green" ? "teal" : look.hue === "red" ? "pink" : "sky"] as Hue[]).map(name => tint(theme, name))), fontSize: 11, fontWeight: "700" }}>{look.label}</Text>
             </View>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{clock(turn.start)} · {shortDuration(span.end - span.start) || t("coreAgentDigest.value1Second")}</Text>
             <View style={{ flex: 1 }} />
@@ -291,7 +292,7 @@ function Commands({ theme, digest, onOpenRef }: { theme: PluginTheme; digest: Di
           <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
             {runs.map((check, index) => { const color = check.ok === null ? "blue" : check.ok ? "green" : "red";
               const mark = <View style={{ width: 20, height: 20, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: hue(theme, color) }}>
-                <Icon name={check.ok === null ? "LoaderCircle" : check.ok ? "Check" : "X"} size={12} color="#ffffff" />
+                <Icon name={check.ok === null ? "LoaderCircle" : check.ok ? "Check" : "X"} size={12} color={onSolid(theme, hue(theme, color))} />
               </View>;
               return check.seq !== null && onOpenRef ? <Pressable key={index} accessibilityRole="button" accessibilityLabel={t("coreAgentDigest.attempt", { value1: checkNames[kind], value2: index + 1, value3: check.ok === null ? t("coreAgentDigest.inProgress") : check.ok ? t("coreAgentDigest.passed") : t("coreAgentDigest.failed"), value4: check.command })} onPress={() => onOpenRef(check.seq!)}>{mark}</Pressable> : <View key={index}>{mark}</View>; })}
           </View>

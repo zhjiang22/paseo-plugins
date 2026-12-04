@@ -5,7 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { STATS_RANGES, vendorNames, type StatsBreakdownRow, type StatsRange, type StatsSnapshot } from "../shared/stats";
-import { Banner, EmptyState, Segmented, Skeleton, Spacer, fontSize, gradient, hue, hueFor, isDarkTheme, radius, relativeTime, space, withAlpha, type Hue } from "./kit";
+import { Banner, EmptyState, Segmented, Skeleton, Spacer, fontSize, gradient, hue, hueFor, isDarkTheme, radius, relativeTime, space, withAlpha, onSolid, type Hue } from "./kit";
 import { InfoButton } from "./ui";
 
 export const rangeOptions = STATS_RANGES.map(value => ({ value, get label() { return value === "7d" ? t("secondaryStatsCommon.days") : value === "30d" ? t("secondaryStatsCommon.days2") : t("secondaryStatsCommon.days3"); } }));
@@ -38,7 +38,7 @@ export const vendorLabel = (vendor: string | null | undefined) => vendorNames[ve
 /** A small filled disk with a white icon — the dashboards' marker for a metric or record. */
 export function IconDisk({ theme, icon, colors, size = 28 }: { theme: PluginTheme; icon: string; colors: readonly [Hue, Hue] | readonly [Hue]; size?: number }) {
   return <View style={[{ width: size, height: size, borderRadius: size / 2.6, alignItems: "center", justifyContent: "center" }, gradient(theme, colors.length > 1 ? colors : [colors[0], colors[0]], { angle: 135 })]}>
-    <Icon name={icon} size={Math.round(size * 0.55)} color="#ffffff" />
+    <Icon name={icon} size={Math.round(size * 0.55)} color={onSolid(theme, colors.map(name => hue(theme, name)))} />
   </View>;
 }
 
@@ -72,13 +72,13 @@ export function StatsGate({ theme, stats, loading, error, onRefresh, children }:
 }
 
 /** Frosted pill used on gradient heroes. */
-export function GlassPill({ label, value, icon, onPress, mark }: { label: string; value?: string | number; icon?: string; onPress?: () => void; mark?: ReactNode }) {
+export function GlassPill({ label, value, icon, onPress, mark, ink = "#ffffff" }: { label: string; value?: string | number; icon?: string; onPress?: () => void; mark?: ReactNode; ink?: string }) {
   const body = <>
-    {mark ?? (icon ? <Icon name={icon} size={13} color="#ffffff" /> : null)}
-    <Text style={{ color: "#ffffff", fontSize: fontSize.small, fontWeight: "600" }}>{label}</Text>
-    {value !== undefined ? <Text style={{ color: "#ffffff", fontSize: fontSize.small, fontWeight: "800", fontVariant: ["tabular-nums"] }}>{value}</Text> : null}
+    {mark ?? (icon ? <Icon name={icon} size={13} color={ink} /> : null)}
+    <Text style={{ color: ink, fontSize: fontSize.small, fontWeight: "600" }}>{label}</Text>
+    {value !== undefined ? <Text style={{ color: ink, fontSize: fontSize.small, fontWeight: "800", fontVariant: ["tabular-nums"] }}>{value}</Text> : null}
   </>;
-  const style = { flexDirection: "row" as const, alignItems: "center" as const, gap: 5, minHeight: 30, paddingHorizontal: 11, borderRadius: radius.full, backgroundColor: withAlpha("#ffffff", 0.18), borderWidth: 1, borderColor: withAlpha("#ffffff", 0.28) };
+  const style = { flexDirection: "row" as const, alignItems: "center" as const, gap: 5, minHeight: 30, paddingHorizontal: 11, borderRadius: radius.full, backgroundColor: withAlpha(ink, 0.18), borderWidth: 1, borderColor: withAlpha(ink, 0.28) };
   return onPress ? <Pressable accessibilityRole="button" accessibilityLabel={value === undefined ? label : `${label} ${value}`} onPress={onPress} hitSlop={{ top: 6, bottom: 6 }} style={state => [style, { opacity: state.pressed ? 0.75 : 1 }]}>{body}</Pressable> : <View style={style}>{body}</View>;
 }
 

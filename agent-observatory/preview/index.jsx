@@ -7,15 +7,17 @@ import { DashboardView } from "../client/dashboard";
 import { ScheduleSurface } from "../client/schedule-board";
 import { focusScheduleRuns } from "../client/schedule-focus";
 import { ToastHost } from "./sdk-adapter";
-import { paseoDark, paseoLight } from "./themes";
+import { paseoDark, paseoLight, terracottaThemes } from "./themes";
+import { usePaletteTheme } from "../client/display-settings";
 import { completeFixtureAgent, fixtureAgents, fixtureAnalytics, fixtureBackground, fixtureArchiveOrigins, fixtureReadReceipts, fixtureTelemetry, getFixtureRevision, readFixtureInNative, subscribeFixtureChanges, updateFixtureAgent } from "./fixtures";
 
 const search = new URLSearchParams(location.search);
 const scenario = search.get("scenario") ?? "all";
 const telemetry = scenario === "background-no-events" ? { ...fixtureTelemetry, events: [] } : fixtureTelemetry;
 const background = scenario === "background" || scenario === "background-no-events" ? fixtureBackground : undefined;
-const light = search.get("theme") === "light";
-const theme = light ? paseoLight : paseoDark;
+const named = terracottaThemes[search.get("theme") ?? ""];
+const light = named ? named.appearance === "light" : search.get("theme") === "light";
+const theme = named ? { colors: named.colors } : light ? paseoLight : paseoDark;
 globalThis.__previewTheme = theme;
 document.documentElement.style.colorScheme = light ? "light" : "dark";
 document.body.style.background = theme.colors.surface0;
@@ -35,6 +37,8 @@ function HostBar({ archiveMode, schedules }) {
 }
 
 function Preview() {
+  // Like the installed views (`ui-chunk.client.tsx`), the board draws with the preset the display setting picks.
+  const shown = usePaletteTheme(theme);
   useSyncExternalStore(subscribeFixtureChanges, getFixtureRevision, getFixtureRevision);
   const [archiveMode, setArchiveMode] = useState(search.get("archives") === "1");
   // ?surface=schedules opens 定时运行; an Agent's 「查看全部运行」 switches here like the host's openSurface.
@@ -52,13 +56,13 @@ function Preview() {
   const layout = { compact: innerWidth < 700, platform: "web" };
   if (surface === "schedules") return <QueryClientProvider client={client}>
     <HostBar schedules />
-    <div className="plugin-frame"><ScheduleSurface theme={theme} host={host} navigation={navigation} layout={layout} /></div>
+    <div className="plugin-frame"><ScheduleSurface theme={shown} host={host} navigation={navigation} layout={layout} /></div>
     <ToastHost />
   </QueryClientProvider>;
   return <QueryClientProvider client={client}>
     <HostBar archiveMode={archiveMode} />
     <div className="plugin-frame">
-      <DashboardView key={archiveMode ? "archives" : "overview"} theme={theme} host={host} navigation={navigation} layout={{ compact: innerWidth < 700, platform: "web" }}
+      <DashboardView key={archiveMode ? "archives" : "overview"} theme={shown} host={host} navigation={navigation} layout={{ compact: innerWidth < 700, platform: "web" }}
         data={data} telemetry={telemetry} background={background} analytics={fixtureAnalytics} readReceipts={fixtureReadReceipts} archiveOrigins={fixtureArchiveOrigins} archiveMode={archiveMode} onOpenArchive={() => setArchiveMode(true)} onOpenOverview={() => setArchiveMode(false)} onRefresh={refresh}
         onOpenSchedules={focus => { focusScheduleRuns(focus); setSurface("schedules"); }} />
     </div>

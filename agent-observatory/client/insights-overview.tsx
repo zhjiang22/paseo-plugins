@@ -9,7 +9,7 @@ import { suggestionWindowNote, type ActionFeedback, type FindingCategory, type F
   type SuggestionSummary, type SuggestionTheme } from "../shared/insight-overview";
 import type { AgentRecord } from "../shared/model";
 import { bigNumber, percent } from "../shared/stats-view";
-import { Badge, Banner, Button, EmptyState, IconButton, Segmented, Skeleton, fontSize, gradient, hue, isDarkTheme, radius, relativeTime, space, withAlpha, type Hue } from "./kit";
+import { Badge, Banner, Button, EmptyState, IconButton, Segmented, Skeleton, fontSize, gradient, hue, isDarkTheme, radius, relativeTime, space, withAlpha, onSolid, tint, vividOr, paletteMode, type Hue } from "./kit";
 import { Card, StackedColumns } from "./charts";
 import { GlassPill, IconDisk, trackFor } from "./stats-common";
 import { InfoButton, monoFont } from "./ui";
@@ -70,32 +70,33 @@ function Hero({ theme, overview, suggestion, running, narrow, onSuggest, onCance
   const totals = overview.totals, fresh = overview.reportsSinceSuggestions;
   const headline = suggestion?.headline ?? fallbackHeadline(overview);
   const cta = !suggestion ? t("coreInsightsOverview.generateSuggestions") : fresh ? t("coreInsightsOverview.updateSuggestionsNewReports", { value1: fresh }) : t("coreInsightsOverview.regenerateSuggestions");
-  return <View style={[{ borderRadius: 20, padding: space.lg, gap: space.md, overflow: "hidden" }, gradient(theme, ["#14B8A6", "#06B6D4", "#8B5CF6"], { angle: 125 })]}>
+  const stops = [vividOr(theme, "#14B8A6", "teal"), vividOr(theme, "#06B6D4", "cyan"), vividOr(theme, "#8B5CF6", "violet")].map(color => tint(theme, color)), ink = onSolid(theme, stops), ctaInk = paletteMode(theme) === "preset" ? onSolid(theme, ink) : "#0E7490";
+  return <View style={[{ borderRadius: 20, padding: space.lg, gap: space.md, overflow: "hidden" }, gradient(theme, stops, { angle: 125 })]}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-      <Icon name="Sparkles" size={15} color="#ffffff" />
-      <Text style={{ flex: 1, color: withAlpha("#ffffff", 0.9), fontSize: fontSize.small, fontWeight: "700" }}>{t("coreInsightsOverview.analysisOverviewLastDays", { value1: overview.days })}</Text>
-      {suggestion ? <Text style={{ color: withAlpha("#ffffff", 0.8), fontSize: 11 }}>{t("coreInsightsOverview.suggestionsWritten", { value1: relativeTime(suggestion.updatedAt) })}</Text> : null}
+      <Icon name="Sparkles" size={15} color={ink} />
+      <Text style={{ flex: 1, color: withAlpha(ink, 0.9), fontSize: fontSize.small, fontWeight: "700" }}>{t("coreInsightsOverview.analysisOverviewLastDays", { value1: overview.days })}</Text>
+      {suggestion ? <Text style={{ color: withAlpha(ink, 0.8), fontSize: 11 }}>{t("coreInsightsOverview.suggestionsWritten", { value1: relativeTime(suggestion.updatedAt) })}</Text> : null}
     </View>
-    <Text style={{ color: "#ffffff", fontSize: narrow ? fontSize.heading : 22, lineHeight: narrow ? 26 : 30, fontWeight: "800" }}>{headline}</Text>
+    <Text style={{ color: ink, fontSize: narrow ? fontSize.heading : 22, lineHeight: narrow ? 26 : 30, fontWeight: "800" }}>{headline}</Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-      <GlassPill label={overview.autoEnabled ? t("coreInsightsOverview.automaticAnalysisOn") : t("coreInsightsOverview.automaticAnalysisOff")} icon={overview.autoEnabled ? "Zap" : "PauseCircle"} onPress={onSettings} />
-      <GlassPill label={overview.runnerLabel} icon="Bot" onPress={onSettings} />
-      <GlassPill label={t("coreInsightsOverview.reports")} value={totals.reports} icon="FileText" />
-      {totals.tokens ? <GlassPill label={t("coreInsightsOverview.analysisUsage")} value={bigNumber(totals.tokens)} icon="Coins" /> : null}
+      <GlassPill ink={ink} label={overview.autoEnabled ? t("coreInsightsOverview.automaticAnalysisOn") : t("coreInsightsOverview.automaticAnalysisOff")} icon={overview.autoEnabled ? "Zap" : "PauseCircle"} onPress={onSettings} />
+      <GlassPill ink={ink} label={overview.runnerLabel} icon="Bot" onPress={onSettings} />
+      <GlassPill ink={ink} label={t("coreInsightsOverview.reports")} value={totals.reports} icon="FileText" />
+      {totals.tokens ? <GlassPill ink={ink} label={t("coreInsightsOverview.analysisUsage")} value={bigNumber(totals.tokens)} icon="Coins" /> : null}
     </View>
-    {running ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.sm, borderRadius: radius.lg, backgroundColor: withAlpha("#000000", 0.18) }}>
-      <Spinner size={16} color="#ffffff" />
-      <Text numberOfLines={2} style={{ flex: 1, color: "#ffffff", fontSize: fontSize.small, fontWeight: "600" }}>{running.stage || t("coreInsightsOverview.generatingSuggestions")}</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel={t("coreInsightsOverview.cancelSuggestionGeneration")} onPress={onCancel} style={state => ({ paddingHorizontal: space.sm, paddingVertical: 4, borderRadius: radius.full, backgroundColor: withAlpha("#ffffff", state.pressed ? 0.3 : 0.2) })}>
-        <Text style={{ color: "#ffffff", fontSize: fontSize.meta, fontWeight: "700" }}>{t("coreInsightsOverview.cancel")}</Text>
+    {running ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.sm, borderRadius: radius.lg, backgroundColor: withAlpha(ink === "#ffffff" ? "#000000" : "#ffffff", 0.18) }}>
+      <Spinner size={16} color={ink} />
+      <Text numberOfLines={2} style={{ flex: 1, color: ink, fontSize: fontSize.small, fontWeight: "600" }}>{running.stage || t("coreInsightsOverview.generatingSuggestions")}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("coreInsightsOverview.cancelSuggestionGeneration")} onPress={onCancel} style={state => ({ paddingHorizontal: space.sm, paddingVertical: 4, borderRadius: radius.full, backgroundColor: withAlpha(ink, state.pressed ? 0.3 : 0.2) })}>
+        <Text style={{ color: ink, fontSize: fontSize.meta, fontWeight: "700" }}>{t("coreInsightsOverview.cancel")}</Text>
       </Pressable>
     </View> : <Pressable accessibilityRole="button" accessibilityLabel={cta} disabled={pending || totals.reports < 2} onPress={onSuggest}
       style={state => ({ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: space.sm, height: 38, paddingHorizontal: space.lg, borderRadius: radius.full,
-        backgroundColor: "#ffffff", opacity: totals.reports < 2 ? 0.55 : state.pressed || pending ? 0.8 : 1 })}>
-      <Icon name="Lightbulb" size={16} color="#0E7490" />
-      <Text style={{ color: "#0E7490", fontSize: fontSize.body, fontWeight: "800" }}>{pending ? t("coreInsightsOverview.starting") : cta}</Text>
+        backgroundColor: ink, opacity: totals.reports < 2 ? 0.55 : state.pressed || pending ? 0.8 : 1 })}>
+      <Icon name="Lightbulb" size={16} color={ctaInk} />
+      <Text style={{ color: ctaInk, fontSize: fontSize.body, fontWeight: "800" }}>{pending ? t("coreInsightsOverview.starting") : cta}</Text>
     </Pressable>}
-    {!running && totals.reports < 2 ? <Text style={{ color: withAlpha("#ffffff", 0.85), fontSize: fontSize.meta }}>{t("coreInsightsOverview.atLeast2ReportsAreNeededTo")}</Text> : null}
+    {!running && totals.reports < 2 ? <Text style={{ color: withAlpha(ink, 0.85), fontSize: fontSize.meta }}>{t("coreInsightsOverview.atLeast2ReportsAreNeededTo")}</Text> : null}
   </View>;
 }
 
@@ -129,7 +130,7 @@ function ActionCard({ theme, compact, job, action, index, onOpenReport, onFeedba
     <Pressable accessibilityRole="button" accessibilityLabel={t("coreInsightsOverview.suggestion", { value1: open ? t("coreInsightsOverview.collapse") : t("coreInsightsOverview.expand"), value2: action.title })} aria-expanded={open} onPress={() => setOpen(!open)}
       style={state => ({ flexDirection: "row", alignItems: "flex-start", gap: space.md, padding: space.md, opacity: state.pressed ? 0.8 : 1 })}>
       <View style={[{ width: 28, height: 28, borderRadius: 10, alignItems: "center", justifyContent: "center" }, gradient(theme, [impact.hue, impact.hue === "pink" ? "orange" : impact.hue === "violet" ? "blue" : "gray"], { angle: 135 })]}>
-        <Text style={{ color: "#ffffff", fontSize: fontSize.small, fontWeight: "900" }}>{index + 1}</Text>
+        <Text style={{ color: onSolid(theme, [hue(theme, impact.hue), hue(theme, impact.hue === "pink" ? "orange" : impact.hue === "violet" ? "blue" : "gray")]), fontSize: fontSize.small, fontWeight: "900" }}>{index + 1}</Text>
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "800", lineHeight: 21, textDecorationLine: status === "dismissed" ? "line-through" : "none" }}>{action.title}</Text>

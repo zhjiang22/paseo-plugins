@@ -10,7 +10,7 @@ import { RecapLine } from "./recap";
 import type { DashboardGroup, DashboardRow } from "../shared/dashboard-model";
 import { reasonLine, type AttentionPhase, type ReasonLine } from "../shared/attention";
 import type { HeartbeatSummary } from "../shared/schedules";
-import { HueDot, MetaLine, aria, fontSize, hairline, hueFor, radius, relativeTime, space } from "./kit";
+import { HueDot, MetaLine, aria, fontSize, hairline, hueFor, radius, relativeTime, space, onSolid } from "./kit";
 import { providerLine, readLabel, shortDuration, stateName } from "./ui";
 import { Flash, Pop, useChangeCount } from "./motion";
 import { LiveTimer, PhasePill, PhaseTag, Spinner, StatusGlyph, activePhases, hueColor, loudPhases, phaseOf, phases, tint, tintAlpha, type Hue, type Phase } from "./status";
@@ -188,8 +188,8 @@ function TodoChip({ theme, todo }: { theme: PluginTheme; todo: AgentTodo }) {
 function ContextChip({ theme, percent, critical }: { theme: PluginTheme; percent: number; critical: boolean }) {
   const hue: Hue = critical ? "red" : "amber", color = hueColor(theme, hue);
   return <View accessibilityLabel={t("secondarySessionList.contextUsed", { value1: percent, value2: critical ? t("secondarySessionList.almostFull") : "" })} style={{ flexDirection: "row", alignItems: "center", gap: 3, height: 18, paddingHorizontal: 6, borderRadius: radius.full, backgroundColor: critical ? color : tint(color, tintAlpha(theme)) }}>
-    <Icon name="Gauge" size={10} color={critical ? "#ffffff" : color} />
-    <Text style={{ color: critical ? "#ffffff" : hueColor(theme, hue, "text"), fontSize: 11, fontWeight: "800", fontVariant: ["tabular-nums"] }}>{t("secondarySessionList.context", { value1: percent })}</Text>
+    <Icon name="Gauge" size={10} color={critical ? onSolid(theme, color) : color} />
+    <Text style={{ color: critical ? onSolid(theme, color) : hueColor(theme, hue, "text"), fontSize: 11, fontWeight: "800", fontVariant: ["tabular-nums"] }}>{t("secondarySessionList.context", { value1: percent })}</Text>
   </View>;
 }
 

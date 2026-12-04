@@ -2,7 +2,7 @@ import { t } from "../shared/text";
 import { Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/react-native";
-import { formatDuration, radius, type Tone } from "./kit";
+import { formatDuration, radius, onSolid, type Tone } from "./kit";
 import { Spinner, hueColor, tint, tintAlpha, type Hue } from "./status";
 import { parseTime, type RunStatus, type ScheduleRunRow } from "../shared/schedules";
 
@@ -22,7 +22,7 @@ export function RunGlyph({ theme, status, size = 16 }: { theme: PluginTheme; sta
   if (status === "running") return <Spinner size={size} color={color} />;
   if (look.hue === "muted") return <Icon name={look.icon} size={size} color={theme.colors.foregroundMuted} />;
   return <View style={{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center", backgroundColor: color }}>
-    <Icon name={look.icon} size={Math.round(size * 0.62)} color="#ffffff" />
+    <Icon name={look.icon} size={Math.round(size * 0.62)} color={onSolid(theme, color)} />
   </View>;
 }
 

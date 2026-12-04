@@ -76,7 +76,7 @@ test("the stub hands one set of 需要处理 stores to the badge, the schedule c
   assert.match(stub, /client\.addWorkspacePanel\(\{ id, title, icon, context, Component: surface\(id\) \}\)/);
   assert.doesNotMatch(stub, /Component: lazy\(/, "every screen and panel gets the stores");
   assert.match(chunk, /<AttentionStoresContext\.Provider value=\{props\.attentionStores \?\? null\}>/);
-  for (const surface of ["observatory: provide(clocked(Overview))", "archives: provide(Archives)", "\"workspace-observatory\": provide(clocked(Workspace))", "\"agent-inspector\": provide(clocked(Inspector))"])
+  for (const surface of ["observatory: themed(provide(clocked(Overview)))", "archives: themed(provide(Archives))", "\"workspace-observatory\": themed(provide(clocked(Workspace)))", "\"agent-inspector\": themed(provide(clocked(Inspector)))"])
     assert.ok(chunk.includes(surface), surface);
   assert.match(source("agent-detail.tsx"), /invalidateAttention = useInvalidateAttention\(\)/);
   assert.doesNotMatch(source("use-attention.ts"), /globalThis/);

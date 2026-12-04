@@ -3132,7 +3132,21 @@
   "displaySettings": {
     "title": "표시",
     "runningBar": "실행 중인 세션 상단 진행 표시줄",
-    "runningBarHint": "세션이 실행되는 동안 상세 화면 상단에 얇은 진행 표시줄이 흐릅니다. 꺼도 상태 배지와 타이머는 그대로 표시됩니다."
+    "runningBarHint": "세션이 실행되는 동안 상세 화면 상단에 얇은 진행 표시줄이 흐릅니다. 꺼도 상태 배지와 타이머는 그대로 표시됩니다.",
+    "palette": "색상",
+    "paletteHint": "상태, 분류, 차트 색상입니다. 어떤 것을 골라도 모든 상태에는 아이콘과 이름이 붙습니다.",
+    "paletteVivid": "선명 (기본)",
+    "paletteVividHint": "플러그인 자체의 선명한 색상입니다.",
+    "paletteTheme": "Paseo 테마 사용",
+    "paletteThemeHint": "현재 테마의 상태 색상과 강조 색상을 쓰고, 나머지는 그에 맞춥니다.",
+    "palettePastel": "파스텔",
+    "palettePastelHint": "부드럽고 밝은 색입니다.",
+    "paletteEarth": "어스 톤",
+    "paletteEarthHint": "따뜻한 자연색입니다.",
+    "paletteColorblind": "색각 이상 친화",
+    "paletteColorblindHint": "Okabe–Ito 색상으로, 색각 이상이 있어도 상태를 구분할 수 있습니다.",
+    "paletteMono": "모노",
+    "paletteMonoHint": "회색 위주이며 실행 중, 완료, 처리 필요, 오류만 색으로 표시합니다."
   },
   "coreAllHosts": {
     "tab": "모든 Host",

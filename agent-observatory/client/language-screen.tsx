@@ -10,7 +10,7 @@ export function LanguageScreen({ theme }: PluginSurfaceProps) {
     <Text style={{ color: theme.colors.foreground, fontSize: 20, fontWeight: "600" }}>{t("boot.screenTitle")}</Text>
     <Text style={{ color: theme.colors.foregroundMuted }}>{t("language.description")}</Text>
     <LanguageSettings />
-    <DisplaySettingsSection />
+    <DisplaySettingsSection theme={theme} />
     <AlertSettingsSections theme={theme} />
   </View>;
 }

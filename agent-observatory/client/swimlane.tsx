@@ -7,7 +7,7 @@ import { Icon } from "@getpaseo/plugin/client/react-native";
 import type { AgentRecord } from "../shared/model";
 import type { TelemetryEvent } from "../shared/telemetry";
 import { buildSwimlanes, swimTicks, type SwimKind } from "../shared/swimlane";
-import { Segmented, fontSize, gradient, hairline, hue, isDarkTheme, radius, space, withAlpha, type Hue } from "./kit";
+import { Segmented, fontSize, gradient, hairline, hue, isDarkTheme, radius, space, withAlpha, onSolid, type Hue } from "./kit";
 import { Ping } from "./motion";
 import { shortDuration } from "./ui";
 
@@ -43,7 +43,7 @@ export const Swimlane = memo(function Swimlane({ theme, events, agents, now, com
   if (!events.length && !lanes.length) return null;
   return <View style={{ marginHorizontal: inset, marginTop: space.md, padding: space.md, gap: space.sm, borderRadius: 16, borderWidth: hairline, borderColor: withAlpha(hue(theme, "blue"), 0.3), backgroundColor: isDarkTheme(theme) ? theme.colors.surface1 : theme.colors.surface0 }}>
     <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
-      <View style={[{ width: 24, height: 24, borderRadius: 8, alignItems: "center", justifyContent: "center" }, gradient(theme, ["blue", "violet"])]}><Icon name="ChartGantt" size={14} color="#ffffff" /></View>
+      <View style={[{ width: 24, height: 24, borderRadius: 8, alignItems: "center", justifyContent: "center" }, gradient(theme, ["blue", "violet"])]}><Icon name="ChartGantt" size={14} color={onSolid(theme, [hue(theme, "blue"), hue(theme, "violet")])} /></View>
       <Text style={{ flexGrow: 1, color: theme.colors.foreground, fontSize: fontSize.title, fontWeight: "700" }}>{t("secondarySwimlane.parallelLanes")}</Text>
       <Segmented theme={theme} size="sm" value={range} onChange={setRange} accessibilityLabel={t("secondarySwimlane.laneTimeWindow")} options={[{ value: "1h", label: t("secondarySwimlane.hour") }, { value: "6h", label: t("secondarySwimlane.hours") }, { value: "24h", label: t("secondarySwimlane.hours2") }]} />
     </View>

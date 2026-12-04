@@ -7,7 +7,7 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { object, prettyValue, projectTimelineRows, string, timelineSummary, type TimelineRow } from "../shared/timeline";
 import { FIND_MAX_HITS, createHitJumper, createTimelineFind, findTerms, highlightParts, hitKey, hitLineOffset, hitLineSplit, rowLayout, toolDetails, type FindHit, type FindRange, type FindSnapshot, type HitScroll, type TimelineFind } from "../shared/timeline-find";
-import { Badge, Banner, Button, EmptyState, IconButton, MetaLine, SearchField, Segmented, Skeleton, Spacer, SyncStatus, aria, fontSize, hairline, hue, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
+import { Badge, Banner, Button, EmptyState, IconButton, MetaLine, SearchField, Segmented, Skeleton, Spacer, SyncStatus, aria, fontSize, hairline, hue, isDarkTheme, onSolid, paletteMode, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
 import { Enter, Flash } from "./motion";
 import { monoFont } from "./ui";
 import { Spinner, hueColor } from "./status";
@@ -19,7 +19,7 @@ type FindLooks = { hit: TextStyle; current: TextStyle };
 function findLooks(theme: PluginTheme): FindLooks {
   const amber = hue(theme, "amber");
   return { hit: { backgroundColor: withAlpha(amber, isDarkTheme(theme) ? 0.42 : 0.3), color: theme.colors.foreground },
-    current: { backgroundColor: amber, color: "#1c1917", textDecorationLine: "underline", textDecorationColor: hue(theme, "blue") } };
+    current: { backgroundColor: amber, color: paletteMode(theme) === "preset" ? onSolid(theme, amber) : "#1c1917", textDecorationLine: "underline", textDecorationColor: hue(theme, "blue") } };
 }
 /**
  * A text with its find hits marked as nested Text (phones have no DOM ranges); the plain text when it has none. `offset`: where

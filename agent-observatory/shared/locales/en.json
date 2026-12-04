@@ -3366,7 +3366,21 @@
   "displaySettings": {
     "title": "Display",
     "runningBar": "Running session progress bar",
-    "runningBarHint": "A thin bar sweeps across the top of a session's detail while it runs. Turning it off leaves the status pill and timer in place."
+    "runningBarHint": "A thin bar sweeps across the top of a session's detail while it runs. Turning it off leaves the status pill and timer in place.",
+    "palette": "Colors",
+    "paletteHint": "States, categories and charts. Whichever you pick, every state keeps its icon and label.",
+    "paletteVivid": "Vivid (default)",
+    "paletteVividHint": "The plugin's own bright set.",
+    "paletteTheme": "Use Paseo theme",
+    "paletteThemeHint": "Your theme's status and accent colors, the rest made to match.",
+    "palettePastel": "Pastel",
+    "palettePastelHint": "Soft and light.",
+    "paletteEarth": "Earth tones",
+    "paletteEarthHint": "Warm, natural tones.",
+    "paletteColorblind": "Colorblind-safe",
+    "paletteColorblindHint": "Okabe–Ito colors, kept apart for color-blind eyes.",
+    "paletteMono": "Mono",
+    "paletteMonoHint": "Gray, with color only for running, done, needs you and errors."
   },
   "coreAllHosts": {
     "tab": "All hosts",

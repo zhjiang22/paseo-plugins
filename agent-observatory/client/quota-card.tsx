@@ -6,7 +6,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { QUOTA_ERRORS, quotaAccountCurrent, quotaChipSummary, quotaForecastText, quotaWhen, quotaWindowReset, tightestQuota, type QuotaAccount, type QuotaSnapshot, type QuotaTone, type QuotaWindow } from "../shared/quota";
 import { vendorOf } from "../shared/stats";
-import { Badge, SyncStatus, aria, fontSize, gradient, hue, isDarkTheme, radius, relativeTime, space, withAlpha, type Hue } from "./kit";
+import { Badge, SyncStatus, aria, fontSize, gradient, hue, isDarkTheme, radius, relativeTime, space, withAlpha, onSolid, type Hue } from "./kit";
 import { Card } from "./charts";
 import { Breathe, Ping } from "./motion";
 import { trackFor, vendorHue } from "./stats-common";
@@ -139,7 +139,7 @@ function AccountBlock({ theme, account, now, compact }: { theme: PluginTheme; ac
   return <View style={{ gap: space.sm }}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
       <View style={[{ width: 22, height: 22, borderRadius: 7, alignItems: "center", justifyContent: "center" }, gradient(theme, [color, color === "orange" ? "amber" : color === "green" ? "teal" : "violet"], { angle: 135 })]}>
-        <Text style={{ color: "#ffffff", fontSize: 12, lineHeight: 22, fontWeight: "800" }}>{initial}</Text>
+        <Text style={{ color: onSolid(theme, [hue(theme, color), hue(theme, color === "orange" ? "amber" : color === "green" ? "teal" : "violet")]), fontSize: 12, lineHeight: 22, fontWeight: "800" }}>{initial}</Text>
       </View>
       <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{account.name}</Text>
       {account.hint ? <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{account.hint}</Text> : null}
@@ -199,27 +199,27 @@ export function QuotaCard({ theme, compact = false, data, loading, error, onRefr
  * and without the pulse (codex-F8). Renders nothing without any value. `glass` matches the hero's frosted pills;
  * `plain` suits a regular surface.
  */
-export function QuotaChip({ theme, quota, onPress, variant = "glass" }: { theme: PluginTheme; quota?: Pick<QuotaSnapshot, "accounts">; onPress?: () => void; variant?: "glass" | "plain" }) {
+export function QuotaChip({ theme, quota, onPress, variant = "glass", ink = "#ffffff" }: { theme: PluginTheme; quota?: Pick<QuotaSnapshot, "accounts">; onPress?: () => void; variant?: "glass" | "plain"; ink?: string }) {
   const now = useClock(60_000), pick = tightestQuota(quota, now);
   if (!pick) return null;
   const view = quotaChipSummary(pick, quota?.accounts.length ?? 0, now), glass = variant === "glass", color = hue(theme, toneHues[view.tone]), alarm = view.alarm;
-  const text = glass ? "#ffffff" : theme.colors.foreground, stale = view.stale;
-  const tailColor = glass ? withAlpha("#ffffff", stale ? 0.85 : 1) : hue(theme, stale ? "amber" : "red", "text");
+  const text = glass ? ink : theme.colors.foreground, stale = view.stale;
+  const tailColor = glass ? withAlpha(ink, stale ? 0.85 : 1) : hue(theme, stale ? "amber" : "red", "text");
   const body = <>
     <View style={{ width: 10, height: 10, alignItems: "center", justifyContent: "center" }}>
-      <Ping size={10} color={glass ? "#ffffff" : hue(theme, "red")} active={alarm} />
-      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color, borderWidth: glass ? 1.5 : 0, borderColor: "#ffffff" }} />
+      <Ping size={10} color={glass ? ink : hue(theme, "red")} active={alarm} />
+      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color, borderWidth: glass ? 1.5 : 0, borderColor: ink }} />
     </View>
     <Text numberOfLines={1} style={{ flexShrink: 1, color: text, fontSize: fontSize.small, fontWeight: "600" }}>{view.label}</Text>
-    <Text style={{ color: glass ? withAlpha("#ffffff", stale ? 0.85 : 1) : hue(theme, toneHues[view.tone], "text"), fontSize: fontSize.small, fontWeight: "800", fontVariant: ["tabular-nums"] }}>{view.value}</Text>
+    <Text style={{ color: glass ? withAlpha(ink, stale ? 0.85 : 1) : hue(theme, toneHues[view.tone], "text"), fontSize: fontSize.small, fontWeight: "800", fontVariant: ["tabular-nums"] }}>{view.value}</Text>
     {view.tail ? <View style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 1 }}>
       {stale ? <Icon name="History" size={12} color={tailColor} /> : null}
       <Text numberOfLines={1} style={{ flexShrink: 1, color: tailColor, fontSize: fontSize.small, fontWeight: "700" }}>{stale ? view.tail.text : `· ${view.tail.text}`}</Text>
     </View> : null}
   </>;
   const style = { flexDirection: "row" as const, alignItems: "center" as const, gap: 5, minHeight: 30, maxWidth: "100%" as const, paddingHorizontal: 11, borderRadius: radius.full, borderWidth: 1,
-    backgroundColor: glass ? withAlpha("#ffffff", alarm ? 0.26 : 0.18) : alarm ? hue(theme, "red", "soft") : theme.colors.surface1,
-    borderColor: glass ? withAlpha("#ffffff", alarm ? 0.6 : 0.28) : alarm ? hue(theme, "red", "line") : withAlpha(color, 0.45), borderStyle: stale ? "dashed" as const : "solid" as const };
+    backgroundColor: glass ? withAlpha(ink, alarm ? 0.26 : 0.18) : alarm ? hue(theme, "red", "soft") : theme.colors.surface1,
+    borderColor: glass ? withAlpha(ink, alarm ? 0.6 : 0.28) : alarm ? hue(theme, "red", "line") : withAlpha(color, 0.45), borderStyle: stale ? "dashed" as const : "solid" as const };
   return onPress ? <Pressable accessibilityRole="button" accessibilityLabel={view.accessibilityLabel} onPress={onPress} hitSlop={{ top: 6, bottom: 6 }} style={state => [style, { opacity: state.pressed ? 0.75 : 1 }]}>{body}</Pressable>
     : <View accessibilityLabel={view.accessibilityLabel} style={style}>{body}</View>;
 }

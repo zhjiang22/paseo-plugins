@@ -3132,7 +3132,21 @@
   "displaySettings": {
     "title": "显示",
     "runningBar": "执行中的会话顶部进度条",
-    "runningBarHint": "会话执行期间，详情顶部会有一条扫过的细进度条。关掉后状态标签和计时器照常显示。"
+    "runningBarHint": "会话执行期间，详情顶部会有一条扫过的细进度条。关掉后状态标签和计时器照常显示。",
+    "palette": "颜色",
+    "paletteHint": "状态、分类和图表的颜色。无论选哪种，每个状态始终带有图标和文字。",
+    "paletteVivid": "鲜艳（默认）",
+    "paletteVividHint": "插件自带的鲜艳配色。",
+    "paletteTheme": "使用 Paseo 主题",
+    "paletteThemeHint": "采用当前主题的状态色和强调色，其余颜色随之调配。",
+    "palettePastel": "粉彩",
+    "palettePastelHint": "柔和明亮。",
+    "paletteEarth": "大地色",
+    "paletteEarthHint": "温暖的自然色调。",
+    "paletteColorblind": "色盲友好",
+    "paletteColorblindHint": "Okabe–Ito 配色，色觉异常也能分清各个状态。",
+    "paletteMono": "单色",
+    "paletteMonoHint": "以灰色为主，只有执行中、已完成、需要处理和错误带颜色。"
   },
   "coreAllHosts": {
     "tab": "所有主机",

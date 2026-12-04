@@ -5,7 +5,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { ScrollView } from "@getpaseo/plugin/client/react-native";
 import type { StatsBreakdownRow, StatsSnapshot, StatsTool, ToolKind } from "../shared/stats";
 import { averageTurnMs, bigNumber, observedParallelism, percent, shortHours, successRate } from "../shared/stats-view";
-import { ProjectMark, Segmented, fontSize, gradient, hue, radius, space, withAlpha, type Hue } from "./kit";
+import { ProjectMark, Segmented, fontSize, gradient, hue, isDarkTheme, radius, space, withAlpha, onSolid, over, tint, type Hue } from "./kit";
 import { Card, CompositionBar, InlineBar } from "./charts";
 import { IconDisk, StatsGate, StatsHeader, rowHues, trackFor, vendorLabel, type StatsViewProps } from "./stats-common";
 
@@ -76,18 +76,18 @@ function Podium({ theme, rows, colors, metric, total, compact }: { theme: Plugin
   const top = rows.filter(row => row.key !== "__other__" && row.key !== "unknown" && row[metric] > 0).slice(0, 3);
   if (top.length < 2) return null;
   return <View style={{ flexDirection: "row", gap: space.sm }}>
-    {top.map((row, index) => { const color = colors.get(row.key) ?? "violet", next: Hue = color === "gray" ? "violet" : color;
-      return <View key={row.key} style={[{ flex: 1, minWidth: 0, borderRadius: 14, padding: compact ? space.sm + 2 : space.md, gap: 4 }, gradient(theme, [next, withAlpha(hue(theme, next), 0.55)], { angle: 150 })]}>
+    {top.map((row, index) => { const color = colors.get(row.key) ?? "violet", next: Hue = color === "gray" ? "violet" : color, fill = tint(theme, next), ink = onSolid(theme, [fill, over(fill, 0.55, isDarkTheme(theme) ? theme.colors.surface1 : theme.colors.surface0)]), medalInk = onSolid(theme, medals[index]!.map(name => hue(theme, name)));
+      return <View key={row.key} style={[{ flex: 1, minWidth: 0, borderRadius: 14, padding: compact ? space.sm + 2 : space.md, gap: 4 }, gradient(theme, [fill, withAlpha(fill, 0.55)], { angle: 150 })]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <View style={[{ width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", borderWidth: 1.5, borderColor: withAlpha("#ffffff", 0.7) }, gradient(theme, medals[index]!, { angle: 135 })]}>
-            <Text style={{ color: "#ffffff", fontSize: 12, fontWeight: "900" }}>{index + 1}</Text>
+          <View style={[{ width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", borderWidth: 1.5, borderColor: withAlpha(medalInk, 0.7) }, gradient(theme, medals[index]!, { angle: 135 })]}>
+            <Text style={{ color: medalInk, fontSize: 12, fontWeight: "900" }}>{index + 1}</Text>
           </View>
-          {compact ? null : <Text numberOfLines={1} style={{ flex: 1, color: withAlpha("#ffffff", 0.85), fontSize: 11, fontWeight: "700" }}>{row.vendor ? vendorLabel(row.vendor) : t("secondaryStatsBreakdown.activeDays", { value1: row.activeDays })}</Text>}
+          {compact ? null : <Text numberOfLines={1} style={{ flex: 1, color: withAlpha(ink, 0.85), fontSize: 11, fontWeight: "700" }}>{row.vendor ? vendorLabel(row.vendor) : t("secondaryStatsBreakdown.activeDays", { value1: row.activeDays })}</Text>}
         </View>
-        <Text numberOfLines={compact ? 2 : 1} style={{ color: "#ffffff", fontSize: compact ? fontSize.small : fontSize.body, fontWeight: "800", lineHeight: compact ? 17 : 20 }}>{row.label}</Text>
+        <Text numberOfLines={compact ? 2 : 1} style={{ color: ink, fontSize: compact ? fontSize.small : fontSize.body, fontWeight: "800", lineHeight: compact ? 17 : 20 }}>{row.label}</Text>
         <View style={{ flex: 1 }} />
-        <Text numberOfLines={1} style={{ color: "#ffffff", fontSize: compact ? fontSize.title : 22, fontWeight: "900", fontVariant: ["tabular-nums"] }}>{rowMetrics[metric].format(row[metric])}</Text>
-        <Text numberOfLines={1} style={{ color: withAlpha("#ffffff", 0.85), fontSize: 11, fontWeight: "700" }}>{t("secondaryStatsBreakdown.share2", { value1: percent(total ? row[metric] / total : 0) })}</Text>
+        <Text numberOfLines={1} style={{ color: ink, fontSize: compact ? fontSize.title : 22, fontWeight: "900", fontVariant: ["tabular-nums"] }}>{rowMetrics[metric].format(row[metric])}</Text>
+        <Text numberOfLines={1} style={{ color: withAlpha(ink, 0.85), fontSize: 11, fontWeight: "700" }}>{t("secondaryStatsBreakdown.share2", { value1: percent(total ? row[metric] / total : 0) })}</Text>
       </View>; })}
   </View>;
 }

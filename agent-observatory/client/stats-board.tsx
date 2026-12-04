@@ -5,7 +5,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import type { StatsDay, StatsMetrics, StatsSnapshot } from "../shared/stats";
 import { achievements, averageTurnMs, bigNumber, dayPart, hasContent, level, observedParallelism, peakOf, percent, shortHours, successRate, weekdayForecast, weekdayNames, type Achievement } from "../shared/stats-view";
-import { Segmented, Sheet, fontSize, gradient, hue, isDarkTheme, radius, relativeTime, space, withAlpha, type Hue } from "./kit";
+import { Segmented, Sheet, fontSize, gradient, hue, isDarkTheme, radius, relativeTime, space, withAlpha, onSolid, tint, vividOr, type Hue } from "./kit";
 import { CalendarHeatmap, Card, DeltaChip, Donut, HeatLegend, Punchcard, Ring, Sparkline, TrendChart } from "./charts";
 import { GlassPill, IconDisk, StatsGate, StatsHeader, rowHues, trackFor, type StatsViewProps } from "./stats-common";
 import { Spinner } from "./status";
@@ -57,39 +57,43 @@ export function KpiTile({ theme, tile, width }: { theme: PluginTheme; tile: Tile
 export interface TokenShortcut { today: number; onOpen: () => void }
 /** The page's own live counts (its directory, the list's rules, 稍后处理 excluded): what a tapped pill then shows (opus-F14). */
 export interface LiveCounts { running: number; approvals: number; unread: number; idle: number }
+const heroStops = (theme: PluginTheme) => [vividOr(theme, "#FF4FB8", "pink"), vividOr(theme, "#8B5CF6", "violet"), vividOr(theme, "#3B82F6", "blue")].map(color => tint(theme, color));
+/** Text on the 看板 hero's gradient, for content drawn into it from outside (the quota chip). */
+export const boardHeroInk = (theme: PluginTheme) => onSolid(theme, heroStops(theme));
 function Hero({ theme, stats, badges, narrow, onOpenScope, tokens, live: counted, quota }: { theme: PluginTheme; stats: StatsSnapshot; badges: Achievement[]; narrow: boolean; onOpenScope?: (scope: SessionScopeTarget) => void; tokens?: TokenShortcut; live?: LiveCounts; quota?: ReactNode }) {
   const today = stats.daily.at(-1), { streak } = stats, live = counted ?? stats.live, lv = level(badges);
   const hour = new Date().getHours();
-  return <View style={[{ borderRadius: 20, padding: space.lg, gap: space.md, overflow: "hidden" }, gradient(theme, ["#FF4FB8", "#8B5CF6", "#3B82F6"], { angle: 125 })]}>
+  const stops = heroStops(theme), ink = onSolid(theme, stops);
+  return <View style={[{ borderRadius: 20, padding: space.lg, gap: space.md, overflow: "hidden" }, gradient(theme, stops, { angle: 125 })]}>
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.md }}>
       <View style={{ flex: 1, gap: 4 }}>
-        <Text style={{ color: withAlpha("#ffffff", 0.85), fontSize: fontSize.small, fontWeight: "600" }}>{t("secondaryStatsBoard.youVeSentOutAgentsToday", { value1: greeting(hour), value2: today?.sessions ?? 0 })}</Text>
-        <Text style={{ color: "#ffffff", fontSize: narrow ? 23 : 28, lineHeight: narrow ? 29 : 34, fontWeight: "900", letterSpacing: -0.6 }}>{t("secondaryStatsBoard.conversationTurns2", { value1: bigNumber(today?.turns ?? 0), value2: today?.runMs ? ` · ${shortHours(today.runMs)}` : "" })}</Text>
-        <Text style={{ color: withAlpha("#ffffff", 0.8), fontSize: fontSize.meta }}>{t("secondaryStatsBoard.sessionsTurnsInTheLastDays", { value1: stats.daily.length, value2: bigNumber(stats.totals.sessions), value3: bigNumber(stats.totals.turns) })}</Text>
+        <Text style={{ color: withAlpha(ink, 0.85), fontSize: fontSize.small, fontWeight: "600" }}>{t("secondaryStatsBoard.youVeSentOutAgentsToday", { value1: greeting(hour), value2: today?.sessions ?? 0 })}</Text>
+        <Text style={{ color: ink, fontSize: narrow ? 23 : 28, lineHeight: narrow ? 29 : 34, fontWeight: "900", letterSpacing: -0.6 }}>{t("secondaryStatsBoard.conversationTurns2", { value1: bigNumber(today?.turns ?? 0), value2: today?.runMs ? ` · ${shortHours(today.runMs)}` : "" })}</Text>
+        <Text style={{ color: withAlpha(ink, 0.8), fontSize: fontSize.meta }}>{t("secondaryStatsBoard.sessionsTurnsInTheLastDays", { value1: stats.daily.length, value2: bigNumber(stats.totals.sessions), value3: bigNumber(stats.totals.turns) })}</Text>
       </View>
       <View style={{ alignItems: "center", gap: 2, minWidth: 64 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}><Icon name="Flame" size={22} color="#FFE08A" /><Text style={{ color: "#ffffff", fontSize: 26, fontWeight: "900", fontVariant: ["tabular-nums"] }}>{streak.current}</Text></View>
-        <Text style={{ color: withAlpha("#ffffff", 0.85), fontSize: fontSize.meta, fontWeight: "600" }}>{t("secondaryStatsBoard.dayStreak")}</Text>
-        <View style={{ marginTop: 4, paddingHorizontal: 8, height: 20, borderRadius: 10, justifyContent: "center", backgroundColor: withAlpha("#000000", 0.2) }}><Text style={{ color: "#ffffff", fontSize: 11, fontWeight: "800" }}>{t("secondaryStatsBoard.lv")}{lv.level} · {lv.unlocked}/{lv.total}</Text></View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}><Icon name="Flame" size={22} color={vividOr(theme, "#FFE08A", "amber", "text")} /><Text style={{ color: ink, fontSize: 26, fontWeight: "900", fontVariant: ["tabular-nums"] }}>{streak.current}</Text></View>
+        <Text style={{ color: withAlpha(ink, 0.85), fontSize: fontSize.meta, fontWeight: "600" }}>{t("secondaryStatsBoard.dayStreak")}</Text>
+        <View style={{ marginTop: 4, paddingHorizontal: 8, height: 20, borderRadius: 10, justifyContent: "center", backgroundColor: withAlpha(ink === "#ffffff" ? "#000000" : "#ffffff", 0.2) }}><Text style={{ color: ink, fontSize: 11, fontWeight: "800" }}>{t("secondaryStatsBoard.lv")}{lv.level} · {lv.unlocked}/{lv.total}</Text></View>
       </View>
     </View>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-      <GlassPill label={t("secondaryStatsBoard.running")} value={live.running} mark={<Spinner size={12} color="#ffffff" active={live.running > 0} />} onPress={onOpenScope ? () => onOpenScope("running") : undefined} />
-      <GlassPill label={t("secondaryStatsBoard.waitingForApproval")} value={live.approvals} icon="Hand" onPress={onOpenScope ? () => onOpenScope("approval") : undefined} />
-      <GlassPill label={t("secondaryStatsBoard.unread")} value={live.unread} icon="Mail" onPress={onOpenScope ? () => onOpenScope("unread") : undefined} />
-      <GlassPill label={t("secondaryStatsBoard.waitingForReply")} value={live.idle} icon="MessageCircleMore" onPress={onOpenScope ? () => onOpenScope("idle") : undefined} />
-      {tokens ? <GlassPill label={t("secondaryStatsBoard.todaySTokens")} value={bigNumber(tokens.today)} icon="Coins" onPress={tokens.onOpen} /> : null}
+      <GlassPill ink={ink} label={t("secondaryStatsBoard.running")} value={live.running} mark={<Spinner size={12} color={ink} active={live.running > 0} />} onPress={onOpenScope ? () => onOpenScope("running") : undefined} />
+      <GlassPill ink={ink} label={t("secondaryStatsBoard.waitingForApproval")} value={live.approvals} icon="Hand" onPress={onOpenScope ? () => onOpenScope("approval") : undefined} />
+      <GlassPill ink={ink} label={t("secondaryStatsBoard.unread")} value={live.unread} icon="Mail" onPress={onOpenScope ? () => onOpenScope("unread") : undefined} />
+      <GlassPill ink={ink} label={t("secondaryStatsBoard.waitingForReply")} value={live.idle} icon="MessageCircleMore" onPress={onOpenScope ? () => onOpenScope("idle") : undefined} />
+      {tokens ? <GlassPill ink={ink} label={t("secondaryStatsBoard.todaySTokens")} value={bigNumber(tokens.today)} icon="Coins" onPress={tokens.onOpen} /> : null}
       {quota}
     </View>
   </View>;
 }
 
 function BadgeView({ theme, badge, wide = false }: { theme: PluginTheme; badge: Achievement; wide?: boolean }) {
-  const { colors } = theme;
-  if (badge.unlocked) return <View style={[{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32, paddingLeft: 6, paddingRight: 11, borderRadius: radius.full }, gradient(theme, badge.colors, { angle: 120 }), wide ? { alignSelf: "stretch" } : null]}>
-    <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: withAlpha("#ffffff", 0.25) }}><Icon name={badge.icon} size={13} color="#ffffff" /></View>
-    <Text numberOfLines={1} style={{ color: "#ffffff", fontSize: fontSize.small, fontWeight: "700" }}>{badge.title}</Text>
-    {wide ? <Text numberOfLines={1} style={{ flex: 1, color: withAlpha("#ffffff", 0.85), fontSize: fontSize.meta, textAlign: "right" }}>{badge.description}</Text> : null}
+  const { colors } = theme, fills = badge.colors.map(name => tint(theme, name as Hue)), ink = onSolid(theme, fills);
+  if (badge.unlocked) return <View style={[{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32, paddingLeft: 6, paddingRight: 11, borderRadius: radius.full }, gradient(theme, fills, { angle: 120 }), wide ? { alignSelf: "stretch" } : null]}>
+    <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: withAlpha(ink, 0.25) }}><Icon name={badge.icon} size={13} color={ink} /></View>
+    <Text numberOfLines={1} style={{ color: ink, fontSize: fontSize.small, fontWeight: "700" }}>{badge.title}</Text>
+    {wide ? <Text numberOfLines={1} style={{ flex: 1, color: withAlpha(ink, 0.85), fontSize: fontSize.meta, textAlign: "right" }}>{badge.description}</Text> : null}
   </View>;
   return <View style={[{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32, paddingLeft: 6, paddingRight: 11, borderRadius: radius.full, borderWidth: 1, borderStyle: "dashed", borderColor: colors.border }, wide ? { alignSelf: "stretch" } : null]}>
     <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface2 }}><Icon name={badge.icon} size={13} color={colors.foregroundMuted} /></View>
@@ -104,7 +108,7 @@ function GrowthCard({ theme, badges }: { theme: PluginTheme; badges: Achievement
   return <Card theme={theme} title={t("secondaryStatsBoard.growthProfile")} icon="Trophy" color="amber" trailing={<Pressable accessibilityRole="button" accessibilityLabel={t("secondaryStatsBoard.viewAllBadges")} onPress={() => setOpen(true)} hitSlop={8} style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
     <Text style={{ color: hue(theme, "amber", "text"), fontSize: fontSize.small, fontWeight: "700" }}>{t("secondaryStatsBoard.allBadges")}</Text><Icon name="ChevronRight" size={14} color={hue(theme, "amber")} /></Pressable>}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.md }}>
-      <View style={[{ paddingHorizontal: 12, height: 30, borderRadius: 15, justifyContent: "center" }, gradient(theme, ["amber", "pink"], { angle: 120 })]}><Text style={{ color: "#ffffff", fontSize: fontSize.title, fontWeight: "900" }}>{t("secondaryStatsBoard.lv")}{lv.level}</Text></View>
+      <View style={[{ paddingHorizontal: 12, height: 30, borderRadius: 15, justifyContent: "center" }, gradient(theme, [tint(theme, "amber"), tint(theme, "pink")], { angle: 120 })]}><Text style={{ color: onSolid(theme, [tint(theme, "amber"), tint(theme, "pink")]), fontSize: fontSize.title, fontWeight: "900" }}>{t("secondaryStatsBoard.lv")}{lv.level}</Text></View>
       <View style={{ flex: 1, gap: 4 }}>
         <View style={{ height: 8, borderRadius: 4, backgroundColor: trackFor(theme), overflow: "hidden" }}><View style={[{ height: 8, width: `${Math.max(4, lv.progress * 100)}%`, borderRadius: 4 }, gradient(theme, ["amber", "pink"], { angle: 90 })]} /></View>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("secondaryStatsBoard.earnedOneLevelPerBadges", { value1: lv.unlocked, value2: lv.total })}</Text>

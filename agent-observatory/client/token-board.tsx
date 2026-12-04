@@ -7,7 +7,7 @@ import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { vendorOf, type StatsBreakdownRow, type StatsRange } from "../shared/stats";
 import { bigNumber, percent, weekdayNames } from "../shared/stats-view";
 import { cacheHitRate, isArchivedLogRoot, outputSpeed, TOKEN_SOURCES, TOKEN_UNMATCHED, tokenInput, tokenSourceNames, tokenTotal, tokenTruncationNotice, type TokenCounts, type TokenLive, type TokenRow, type TokenSnapshot, type TokenSource } from "../shared/tokens";
-import { Banner, EmptyState, ProjectMark, Segmented, Skeleton, aria, fontSize, gradient, hairline, hue, hueFor, radius, relativeTime, space, withAlpha, type Hue } from "./kit";
+import { Banner, EmptyState, ProjectMark, Segmented, Skeleton, aria, fontSize, gradient, hairline, hue, hueFor, radius, relativeTime, space, withAlpha, onSolid, tint, vividOr, type Hue } from "./kit";
 import { Card, CompositionBar, Donut, InlineBar, StackedColumns, TrendChart } from "./charts";
 import { GlassPill, IconDisk, StatsHeader, rowHues, trackFor, vendorHue, vendorLabel } from "./stats-common";
 import { KpiTile, type Tile } from "./stats-board";
@@ -42,29 +42,30 @@ function Hero({ theme, snapshot, live, narrow }: { theme: PluginTheme; snapshot:
   const today = snapshot.daily.at(-1), todayTotal = live?.today.total ?? (today ? tokenTotal(today) : 0), todayOutput = live?.today.output ?? today?.output ?? 0;
   const rate = live?.now.outputPerSec ?? 0, writing = live?.agents.filter(agent => agent.outputPerSec > 0).length ?? 0, hit = today ? cacheHitRate(today) : null;
   const total = tokenTotal(snapshot.totals), n = days[snapshot.range];
-  return <View style={[{ borderRadius: 20, padding: space.lg, gap: space.md, overflow: "hidden" }, gradient(theme, ["#F59E0B", "#EC4899", "#8B5CF6"], { angle: 125 })]}>
+  const stops = [vividOr(theme, "#F59E0B", "amber"), vividOr(theme, "#EC4899", "pink"), vividOr(theme, "#8B5CF6", "violet")].map(color => tint(theme, color)), ink = onSolid(theme, stops);
+  return <View style={[{ borderRadius: 20, padding: space.lg, gap: space.md, overflow: "hidden" }, gradient(theme, stops, { angle: 125 })]}>
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.md }}>
       <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
-        <Text style={{ color: withAlpha("#ffffff", 0.88), fontSize: fontSize.small, fontWeight: "700" }}>{t("secondaryTokenBoard.consumedToday")}</Text>
-        <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: "#ffffff", fontSize: narrow ? 30 : 38, lineHeight: narrow ? 36 : 44, fontWeight: "900", letterSpacing: -1, fontVariant: ["tabular-nums"] }}>
+        <Text style={{ color: withAlpha(ink, 0.88), fontSize: fontSize.small, fontWeight: "700" }}>{t("secondaryTokenBoard.consumedToday")}</Text>
+        <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: ink, fontSize: narrow ? 30 : 38, lineHeight: narrow ? 36 : 44, fontWeight: "900", letterSpacing: -1, fontVariant: ["tabular-nums"] }}>
           {tParts("secondaryTokenBoard.tokenCount", { count: bigNumber(todayTotal) }).map((part, index) => part.param === "count" ? part.text : <Text key={index} style={{ fontSize: fontSize.title, fontWeight: "800" }}>{part.text}</Text>)}</Text>
-        <Text numberOfLines={2} style={{ color: withAlpha("#ffffff", 0.85), fontSize: fontSize.meta }}>{t("secondaryTokenBoard.outputCalls", { value1: bigNumber(todayOutput), value2: bigNumber(live?.today.calls ?? today?.calls ?? 0), value3: hit !== null ? t("secondaryTokenBoard.cacheHit", { value1: percent(hit) }) : "" })}</Text>
+        <Text numberOfLines={2} style={{ color: withAlpha(ink, 0.85), fontSize: fontSize.meta }}>{t("secondaryTokenBoard.outputCalls", { value1: bigNumber(todayOutput), value2: bigNumber(live?.today.calls ?? today?.calls ?? 0), value3: hit !== null ? t("secondaryTokenBoard.cacheHit", { value1: percent(hit) }) : "" })}</Text>
       </View>
       <View accessibilityLabel={t("secondaryTokenBoard.tokensPerSecondLive", { value1: perSecond(rate) })} style={{ alignItems: "flex-end", gap: 2, minWidth: 92 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-          <View style={{ width: 10, height: 10, alignItems: "center", justifyContent: "center" }}><Ping size={10} color="#ffffff" active={rate > 0} /><View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: rate > 0 ? "#ffffff" : withAlpha("#ffffff", 0.5) }} /></View>
-          <Icon name="Zap" size={18} color="#FFF3B0" />
-          <Text style={{ color: "#ffffff", fontSize: 26, fontWeight: "900", fontVariant: ["tabular-nums"] }}>{perSecond(rate)}</Text>
+          <View style={{ width: 10, height: 10, alignItems: "center", justifyContent: "center" }}><Ping size={10} color={ink} active={rate > 0} /><View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: rate > 0 ? ink : withAlpha(ink, 0.5) }} /></View>
+          <Icon name="Zap" size={18} color={vividOr(theme, "#FFF3B0", "amber", "text")} />
+          <Text style={{ color: ink, fontSize: 26, fontWeight: "900", fontVariant: ["tabular-nums"] }}>{perSecond(rate)}</Text>
         </View>
-        <Text style={{ color: withAlpha("#ffffff", 0.88), fontSize: fontSize.meta, fontWeight: "700" }}>{t("secondaryTokenBoard.tokSLive")}</Text>
-        <Text style={{ color: withAlpha("#ffffff", 0.8), fontSize: 11 }}>{writing ? t("secondaryTokenBoard.sessionsOutputting", { count: writing }) : t("secondaryTokenBoard.noOutputRightNow")}</Text>
+        <Text style={{ color: withAlpha(ink, 0.88), fontSize: fontSize.meta, fontWeight: "700" }}>{t("secondaryTokenBoard.tokSLive")}</Text>
+        <Text style={{ color: withAlpha(ink, 0.8), fontSize: 11 }}>{writing ? t("secondaryTokenBoard.sessionsOutputting", { count: writing }) : t("secondaryTokenBoard.noOutputRightNow")}</Text>
       </View>
     </View>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-      <GlassPill label={t("secondaryTokenBoard.lastDays", { count: n })} value={bigNumber(total)} icon="Coins" />
-      <GlassPill label={t("secondaryTokenBoard.dailyAverage")} value={bigNumber(total / n)} icon="CalendarDays" />
-      {snapshot.speed.p50 !== null ? <GlassPill label={t("secondaryTokenBoard.medianRate")} value={t("secondaryTokenBoard.tokenRate", { rate: perSecond(snapshot.speed.p50) })} icon="Gauge" /> : null}
-      {snapshot.paseoShare !== null ? <GlassPill label={t("secondaryTokenBoard.paseoSessions")} value={percent(snapshot.paseoShare)} icon="Orbit" /> : null}
+      <GlassPill ink={ink} label={t("secondaryTokenBoard.lastDays", { count: n })} value={bigNumber(total)} icon="Coins" />
+      <GlassPill ink={ink} label={t("secondaryTokenBoard.dailyAverage")} value={bigNumber(total / n)} icon="CalendarDays" />
+      {snapshot.speed.p50 !== null ? <GlassPill ink={ink} label={t("secondaryTokenBoard.medianRate")} value={t("secondaryTokenBoard.tokenRate", { rate: perSecond(snapshot.speed.p50) })} icon="Gauge" /> : null}
+      {snapshot.paseoShare !== null ? <GlassPill ink={ink} label={t("secondaryTokenBoard.paseoSessions")} value={percent(snapshot.paseoShare)} icon="Orbit" /> : null}
     </View>
   </View>;
 }

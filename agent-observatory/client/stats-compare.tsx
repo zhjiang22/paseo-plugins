@@ -5,7 +5,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import type { StatsBreakdownRow, StatsSnapshot } from "../shared/stats";
 import { averageTurnMs, bigNumber, hasContent, percent, shortHours, successRate } from "../shared/stats-view";
-import { IconButton, Segmented, Sheet, fontSize, gradient, hue, isDarkTheme, radius, space, withAlpha, type Hue } from "./kit";
+import { IconButton, Segmented, Sheet, fontSize, gradient, hue, isDarkTheme, radius, space, withAlpha, onSolid, tint, type Hue } from "./kit";
 import { Card, Radar } from "./charts";
 import { ChoiceList } from "./ui";
 import { StatsGate, StatsHeader, trackFor, vendorLabel, type StatsViewProps } from "./stats-common";
@@ -70,16 +70,19 @@ function radarScore(axis: (typeof radarAxes)[number], row: StatsBreakdownRow, ot
 }
 const allMetrics = groups.flatMap(group => group.metrics);
 
+/** A card or pill filled with a gradient of palette hues, and the text colour on it. */
+const fillsOf = (theme: PluginTheme, names: readonly Hue[]) => names.map(name => tint(theme, name));
+const inkOn = (theme: PluginTheme, names: readonly Hue[]) => onSolid(theme, fillsOf(theme, names));
 function Fighter({ theme, row, side, onPress }: { theme: PluginTheme; row: StatsBreakdownRow; side: 0 | 1; onPress: () => void }) {
-  const color = sides[side];
+  const color = sides[side], ink = inkOn(theme, side === 0 ? [color, "fuchsia"] : ["blue", color]);
   return <Pressable accessibilityRole="button" accessibilityLabel={t("secondaryStatsCompare.selectCurrently", { value1: side === 0 ? t("secondaryStatsCompare.left") : t("secondaryStatsCompare.right"), value2: row.label })} onPress={onPress}
-    style={state => [{ flex: 1, minWidth: 0, borderRadius: 18, padding: space.md, gap: 4, opacity: state.pressed ? 0.8 : 1 }, gradient(theme, side === 0 ? [color, "fuchsia"] : ["blue", color], { angle: side === 0 ? 135 : 225 })]}>
+    style={state => [{ flex: 1, minWidth: 0, borderRadius: 18, padding: space.md, gap: 4, opacity: state.pressed ? 0.8 : 1 }, gradient(theme, fillsOf(theme, side === 0 ? [color, "fuchsia"] : ["blue", color]), { angle: side === 0 ? 135 : 225 })]}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-      <Text style={{ color: withAlpha("#ffffff", 0.85), fontSize: 11, fontWeight: "800" }}>{side === 0 ? "A" : "B"} · {vendorLabel(row.vendor)}</Text>
-      <View style={{ flex: 1 }} /><Icon name="ChevronsUpDown" size={14} color="#ffffff" />
+      <Text style={{ color: withAlpha(ink, 0.85), fontSize: 11, fontWeight: "800" }}>{side === 0 ? "A" : "B"} · {vendorLabel(row.vendor)}</Text>
+      <View style={{ flex: 1 }} /><Icon name="ChevronsUpDown" size={14} color={ink} />
     </View>
-    <Text numberOfLines={2} style={{ color: "#ffffff", fontSize: fontSize.title, fontWeight: "900", lineHeight: 21 }}>{row.label}</Text>
-    <Text style={{ color: withAlpha("#ffffff", 0.85), fontSize: fontSize.meta }}>{t("secondaryStatsCompare.sessionsTurns", { value1: bigNumber(row.sessions), value2: bigNumber(row.turns) })}</Text>
+    <Text numberOfLines={2} style={{ color: ink, fontSize: fontSize.title, fontWeight: "900", lineHeight: 21 }}>{row.label}</Text>
+    <Text style={{ color: withAlpha(ink, 0.85), fontSize: fontSize.meta }}>{t("secondaryStatsCompare.sessionsTurns", { value1: bigNumber(row.sessions), value2: bigNumber(row.turns) })}</Text>
   </Pressable>;
 }
 
@@ -104,8 +107,8 @@ function Picker({ theme, open, rows, value, onChange, onClose, title }: { theme:
 
 const sideGradient = (side: 0 | 1): readonly Hue[] => side === 0 ? [sides[0], "fuchsia"] : ["blue", sides[1]];
 function SideMark({ theme, side, size = 18 }: { theme: PluginTheme; side: 0 | 1; size?: number }) {
-  return <View style={[{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center", borderWidth: 1.5, borderColor: withAlpha("#ffffff", 0.75) }, gradient(theme, sideGradient(side), { angle: 135 })]}>
-    <Text style={{ color: "#ffffff", fontSize: size * 0.55, fontWeight: "900" }}>{side === 0 ? "A" : "B"}</Text>
+  return <View style={[{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center", borderWidth: 1.5, borderColor: withAlpha(inkOn(theme, sideGradient(side)), 0.75) }, gradient(theme, fillsOf(theme, sideGradient(side)), { angle: 135 })]}>
+    <Text style={{ color: inkOn(theme, sideGradient(side)), fontSize: size * 0.55, fontWeight: "900" }}>{side === 0 ? "A" : "B"}</Text>
   </View>;
 }
 type Earned = (typeof titles)[number] & { side: 0 | 1 };
@@ -124,10 +127,10 @@ function RadarCard({ theme, a, b, wide, earned }: { theme: PluginTheme; a: Stats
       <View style={{ flex: wide ? 1 : undefined, alignSelf: wide ? "center" : "stretch", gap: space.sm, minWidth: 0 }}>
         {legend(a, 0)}{legend(b, 1)}
         {earned.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm, marginTop: space.xs }}>
-          {earned.map(title => <View key={title.key} accessibilityLabel={t("secondaryStatsCompare.message", { value1: title.label, value2: title.side === 0 ? a.label : b.label })} style={[{ flexDirection: "row", alignItems: "center", gap: 5, height: 30, paddingLeft: 4, paddingRight: 11, borderRadius: radius.full }, gradient(theme, sideGradient(title.side), { angle: 120 })]}>
+          {earned.map(title => <View key={title.key} accessibilityLabel={t("secondaryStatsCompare.message", { value1: title.label, value2: title.side === 0 ? a.label : b.label })} style={[{ flexDirection: "row", alignItems: "center", gap: 5, height: 30, paddingLeft: 4, paddingRight: 11, borderRadius: radius.full }, gradient(theme, fillsOf(theme, sideGradient(title.side)), { angle: 120 })]}>
             <SideMark theme={theme} side={title.side} size={22} />
-            <Icon name={title.icon} size={13} color="#ffffff" />
-            <Text numberOfLines={1} style={{ color: "#ffffff", fontSize: fontSize.small, fontWeight: "800" }}>{title.label}</Text>
+            <Icon name={title.icon} size={13} color={inkOn(theme, sideGradient(title.side))} />
+            <Text numberOfLines={1} style={{ color: inkOn(theme, sideGradient(title.side)), fontSize: fontSize.small, fontWeight: "800" }}>{title.label}</Text>
           </View>)}
         </View> : null}
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("secondaryStatsCompare.fartherOutIsBetterOutputMeasures")}</Text>
@@ -150,7 +153,7 @@ function Duel({ theme, stats, dimension, wide }: { theme: PluginTheme; stats: St
     <View style={{ flexDirection: "row", alignItems: "stretch", gap: space.sm }}>
       <Fighter theme={theme} row={a} side={0} onPress={() => setPicking(0)} />
       <View style={{ alignItems: "center", justifyContent: "center", gap: 6 }}>
-        <View style={[{ width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center" }, gradient(theme, ["amber", "orange"], { angle: 135 })]}><Text style={{ color: "#ffffff", fontSize: fontSize.title, fontWeight: "900", fontStyle: "italic" }}>{t("secondaryStatsCompare.vs")}</Text></View>
+        <View style={[{ width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center" }, gradient(theme, fillsOf(theme, ["amber", "orange"]), { angle: 135 })]}><Text style={{ color: inkOn(theme, ["amber", "orange"]), fontSize: fontSize.title, fontWeight: "900", fontStyle: "italic" }}>{t("secondaryStatsCompare.vs")}</Text></View>
         <Text style={{ color: theme.colors.foreground, fontSize: fontSize.title, fontWeight: "900", fontVariant: ["tabular-nums"] }}><Text style={{ color: hue(theme, sides[0], "text") }}>{wins[0]}</Text> : <Text style={{ color: hue(theme, sides[1], "text") }}>{wins[1]}</Text></Text>
         <IconButton theme={theme} icon="ArrowLeftRight" label={t("secondaryStatsCompare.swapSides")} size="sm" onPress={() => setPair([keys[1], keys[0]])} />
       </View>

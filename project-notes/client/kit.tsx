@@ -11,8 +11,7 @@ import { kitTime, kitUi } from "../shared/locales/kit/zh-CN.json";
  * never one plugin's copy.
  * Scales mirror the host app: 4-pt spacing, 12/13/14/16 type, 8 px control radius, 28/32 px controls,
  * regular-weight button text, one primary action per view. Surfaces, text and the primary button come from the
- * host theme; states and categories use the vivid palette below (`hue`, `toneColor`, `hueFor`), unless a plugin hands
- * down a theme carrying its own palette (`withPalette`; only Agent Observatory does, for its Colors setting).
+ * host theme; states and categories use the vivid palette below (`hue`, `toneColor`, `hueFor`).
  * Words come from `../shared/i18n` (`kitUi`, `kitTime`): the plugin's language once it binds one, else Chinese.
  */
 addDefaults({ kitUi, kitTime });
@@ -69,65 +68,8 @@ const palette: Record<Hue, readonly [lightSolid: string, lightText: string, dark
   indigo: ["#6366F1", "#4F46E5", "#818CF8", "#818CF8"], gray: ["#71717A", "#52525B", "#A1A1AA", "#D4D4D8"],
 };
 export function hue(theme: PluginTheme, name: Hue, use: "solid" | "text" | "soft" | "line" = "solid"): string {
-  const dark = isDarkTheme(theme), [lightSolid, lightText, darkSolid, darkText] = palette[name];
-  const [solid, text] = (theme as PaletteTheme).kitPalette?.[name] ?? (dark ? [darkSolid, darkText] : [lightSolid, lightText]);
-  return use === "text" ? text : use === "soft" ? withAlpha(solid, dark ? 0.22 : 0.13) : use === "line" ? withAlpha(solid, dark ? 0.55 : 0.4) : solid;
-}
-
-/**
- * A preset palette: the same fourteen hues with a plugin's own `[solid, text]` pair each, in place of the vivid set
- * (a plugin's display setting, applied with `withPalette`). The plugin picks the dark or light set for the theme and
- * keeps the guarantees the vivid set documents; the kit only draws with it. It travels on the theme object, so it reaches
- * every component (and every bundle) that is handed the theme.
- */
-export type KitPalette = Readonly<Record<Hue, readonly [solid: string, text: string]>>;
-export type PaletteMode = "vivid" | "preset";
-type PaletteTheme = PluginTheme & { readonly kitPalette?: KitPalette };
-const paletteCopies = new WeakMap<PluginTheme, WeakMap<KitPalette, PluginTheme>>();
-/** The theme to hand down: unchanged for the vivid palette, else one copy per host theme and preset, so identity is stable. */
-export function withPalette<T extends PluginTheme | undefined>(theme: T, preset: KitPalette | null | undefined): T {
-  if (!theme) return theme;
-  const base = ((theme as PaletteTheme & { kitBase?: PluginTheme }).kitBase ?? theme) as PluginTheme;
-  if (!preset) return base as T;
-  let copies = paletteCopies.get(base);
-  if (!copies) paletteCopies.set(base, copies = new WeakMap());
-  let copy = copies.get(preset);
-  if (!copy) copies.set(preset, copy = { ...base, kitPalette: preset, kitBase: base } as PaletteTheme);
-  return copy as T;
-}
-export const paletteMode = (theme: PluginTheme): PaletteMode => (theme as PaletteTheme).kitPalette ? "preset" : "vivid";
-/** A colour the vivid design picks by hand (a hero gradient stop, a highlight): kept as is, or the named hue of the preset. */
-export function vividOr(theme: PluginTheme, color: string, name: Hue, use: "solid" | "text" = "solid"): string {
-  return paletteMode(theme) === "preset" ? hue(theme, name, use) : color;
-}
-// How much of a hue a large fill keeps under a preset, laid over the theme's raised surface.
-const tintShare = { dark: 0.3, light: 0.2 } as const;
-/**
- * A large or repeated coloured fill: a hero card, a badge pill, the selected tab. The vivid design paints it with the
- * colour itself; a preset lays the colour over the theme's raised surface, so a banner reads as a tint of the theme
- * rather than a block of paint. Text on it still goes through `onSolid`, which then picks the theme's own ink.
- */
-export function tint(theme: PluginTheme, color: Hue | string): string {
-  const solid = color in palette ? hue(theme, color as Hue) : color;
-  return paletteMode(theme) === "preset" ? over(solid, tintShare[isDarkTheme(theme) ? "dark" : "light"], theme.colors.surface1) : solid;
-}
-/** `color` at `alpha` composited over the opaque `ground`; other formats return `color` unchanged. */
-export function over(color: string, alpha: number, ground: string): string {
-  const channels = (hex: string) => /^#[0-9a-f]{6}/i.test(hex) ? [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16)) : null;
-  const top = channels(color), bottom = channels(ground);
-  if (!top || !bottom) return color;
-  return `#${top.map((channel, index) => Math.round(channel * alpha + bottom[index]! * (1 - alpha)).toString(16).padStart(2, "0")).join("").toUpperCase()}`;
-}
-/**
- * Text and icons on a solid fill, or on every stop of a gradient. The vivid design uses white; under a preset it is
- * white, else the theme's dark ink, else black, whichever first reads at 4.5:1 (preset fills on a dark theme are often
- * light), and the most readable of them when none does.
- */
-export function onSolid(theme: PluginTheme, fill: string | readonly string[]): string {
-  if (paletteMode(theme) !== "preset") return "#ffffff";
-  const fills = typeof fill === "string" ? [fill] : fill, inks = ["#ffffff", isDarkTheme(theme) ? theme.colors.surface0 : theme.colors.foreground, "#000000"];
-  const worst = (color: string) => Math.min(...fills.map(item => contrast(color, item)));
-  return inks.find(ink => worst(ink) >= 4.5) ?? inks.reduce((best, ink) => worst(ink) > worst(best) ? ink : best);
+  const [lightSolid, lightText, darkSolid, darkText] = palette[name], dark = isDarkTheme(theme), solid = dark ? darkSolid : lightSolid;
+  return use === "text" ? dark ? darkText : lightText : use === "soft" ? withAlpha(solid, dark ? 0.22 : 0.13) : use === "line" ? withAlpha(solid, dark ? 0.55 : 0.4) : solid;
 }
 /**
  * Linear gradient background. Native (new architecture) uses `experimental_backgroundImage`, web a CSS `backgroundImage`.
@@ -295,7 +237,7 @@ export function Chip({ theme, label, icon, count, tone, selected = false, onPres
 
 /** Small label: state, count or category, on a ground tinted with its tone (`solid` for the loudest ones). */
 export function Badge({ theme, label, tone = "neutral", icon, solid = false }: { theme: PluginTheme; label: string; tone?: Tone; icon?: string; solid?: boolean }) {
-  const loud = solid && tone !== "neutral", color = loud ? onSolid(theme, toneColor(theme, tone, "mark")) : toneColor(theme, tone);
+  const loud = solid && tone !== "neutral", color = loud ? "#ffffff" : toneColor(theme, tone);
   return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, alignSelf: "flex-start", minHeight: 20, paddingHorizontal: space.xs + 2, borderRadius: radius.sm - 2, backgroundColor: loud ? toneColor(theme, tone, "mark") : toneColor(theme, tone, "soft") }}>
     {icon ? <Icon name={icon} size={12} color={loud ? color : toneColor(theme, tone, "mark")} /> : null}
     <Text numberOfLines={1} style={{ color: tone === "neutral" ? theme.colors.foregroundMuted : color, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
@@ -314,7 +256,7 @@ export function HueDot({ theme, hue: name, size = 8 }: { theme: PluginTheme; hue
 export function ProjectMark({ theme, name, size = 18 }: { theme: PluginTheme; name: string; size?: number }) {
   const initial = Array.from(name.trim().replace(/^[^\p{L}\p{N}]+/u, ""))[0]?.toUpperCase() ?? "#";
   return <View accessibilityElementsHidden importantForAccessibility="no" style={{ width: size, height: size, borderRadius: Math.round(size * 0.3), alignItems: "center", justifyContent: "center", backgroundColor: hue(theme, hueFor(name)) }}>
-    <Text style={{ color: onSolid(theme, hue(theme, hueFor(name))), fontSize: Math.round(size * 0.6), lineHeight: size, fontWeight: "600", textAlign: "center" }}>{initial}</Text>
+    <Text style={{ color: "#ffffff", fontSize: Math.round(size * 0.6), lineHeight: size, fontWeight: "600", textAlign: "center" }}>{initial}</Text>
   </View>;
 }
 

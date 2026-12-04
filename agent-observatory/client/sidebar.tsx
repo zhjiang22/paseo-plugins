@@ -35,10 +35,19 @@ let lastChoice: PaletteChoice = DISPLAY_DEFAULTS.palette;
 function useBadgeColors(theme: PluginTheme) {
   const settings = useSettings(displaySettings);
   if (settings.status === "ready") lastChoice = settings.values.palette;
-  const preset = presetFor(lastChoice), dark = darkTheme(theme), white = luminance("#ffffff")!;
-  const ink = (fill: string) => { const value = luminance(fill) ?? 0; return (white + 0.05) / (value + 0.05) >= 4.5 ? "#ffffff" : dark ? theme.colors.surface0 : theme.colors.foreground; };
-  // `theme` keeps the theme's own warning and danger colours; the dashboards keep them exactly wherever they read.
-  if (lastChoice === "theme") return { amber: theme.colors.statusWarning, red: theme.colors.statusDanger, redText: theme.colors.statusDanger, ink };
+  return badgeColors(theme, lastChoice);
+}
+const isHex = (color: string) => /^#[0-9a-f]{6}$/i.test(color);
+/**
+ * The badge colours for one choice. Every one is `#rrggbb`, so the schedule badge can add an alpha to it. `theme` keeps
+ * the theme's own warning and danger colours (the dashboards keep them exactly wherever they read), but only when every
+ * colour the dashboards' theme set is built from is `#rrggbb` (themePalette's rule); else they keep vivid, and so do the badges.
+ */
+export function badgeColors(theme: PluginTheme, choice: PaletteChoice) {
+  const c = theme.colors, preset = presetFor(choice), dark = darkTheme(theme), white = luminance("#ffffff")!;
+  const ink = (fill: string) => { const value = luminance(fill) ?? 0; return (white + 0.05) / (value + 0.05) >= 4.5 ? "#ffffff" : dark ? c.surface0 : c.foreground; };
+  if (choice === "theme" && [c.statusSuccess, c.statusWarning, c.statusDanger, c.surface0, c.surface1, c.surface2].every(isHex))
+    return { amber: c.statusWarning, red: c.statusDanger, redText: c.statusDanger, ink };
   if (!preset) return { amber: hueColor(theme, "amber"), red: hueColor(theme, "red"), redText: hueColor(theme, "red", true), ink: (_fill: string) => "#ffffff" };
   const [amber, red, redText] = PRESET_BADGES[preset][dark ? "dark" : "light"];
   return { amber, red, redText, ink };

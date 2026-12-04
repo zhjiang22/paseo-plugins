@@ -196,7 +196,31 @@ test("the sidebar badges use each preset's own amber and red, and follow the col
   assert.match(sidebar, /useSettings\(displaySettings\)/);
   assert.equal(sidebar.match(/useBadgeColors\(theme\)/g)?.length, 2);
   assert.doesNotMatch(sidebar, /from "\.\/kit"|palette-presets|theme-palette/);
-  assert.match(sidebar, /lastChoice === "theme"\) return \{ amber: theme\.colors\.statusWarning, red: theme\.colors\.statusDanger/);
+  assert.match(sidebar, /return badgeColors\(theme, lastChoice\)/);
+});
+
+test("under Use Paseo theme the sidebar badges keep the theme's warning and danger only where the dashboards do, else vivid", () => {
+  const { badgeColors } = require("../client/sidebar") as typeof import("../client/sidebar");
+  const shades = (badge: ReturnType<typeof badgeColors>) => [badge.amber, badge.red, badge.redText];
+  for (const base of [paseoDark, paseoLight]) {
+    const { statusWarning, statusDanger } = base.colors;
+    assert.deepEqual(shades(badgeColors(base, "theme")), [statusWarning, statusDanger, statusDanger]);
+    // Colours the theme palette cannot build from: the dashboards keep vivid (themePalette is null), and so do the badges,
+    // with white digits, never a colour the schedule badge's alpha suffix would make invalid.
+    for (const [name, change] of [["rgb() danger", { statusDanger: "rgb(216, 132, 123)" }], ["#rgb warning", { statusWarning: "#c96" }], ["#rrggbbaa danger", { statusDanger: "#d8847bff" }],
+      ["named warning", { statusWarning: "orange" }], ["oklch() success", { statusSuccess: "oklch(0.7 0.1 150)" }], ["hsl() raised surface", { surface1: "hsl(160 6% 12%)" }]] as const) {
+      const theme: PluginTheme = { colors: { ...base.colors, ...change } }, badge = badgeColors(theme, "theme"), label = `${isDarkTheme(base) ? "dark" : "light"} ${name}`;
+      assert.equal(themePalette(theme), null, label);
+      assert.deepEqual(shades(badge), shades(badgeColors(theme, "vivid")), label);
+      assert.equal(badge.ink(badge.red), "#ffffff", label);
+    }
+  }
+  // On every known theme, every choice gives `#rrggbb` shades, and `theme` the theme's own exactly when its palette is built.
+  for (const [id, { theme }] of Object.entries(themes)) for (const choice of PALETTE_CHOICES) {
+    const badge = badgeColors(theme, choice);
+    for (const color of shades(badge)) assert.match(color, /^#[0-9a-f]{6}$/i, `${id} ${choice}`);
+    if (choice === "theme") assert.equal(badge.red === theme.colors.statusDanger, themePalette(theme) !== null, id);
+  }
 });
 
 test("every board view, and the attention popover, draws with the palette the display setting picks", () => {

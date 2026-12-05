@@ -2,7 +2,7 @@ import type { Dirent, Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setImmediate as yieldLoop } from "node:timers/promises";
-import { GROK_USAGE_FILE, initialParser, subagentParent } from "./parser";
+import { GROK_USAGE_FILE, initialParser, isCommandCodeLog, subagentParent } from "./parser";
 import { ANTIGRAVITY_TRANSCRIPT_FILE } from "./antigravity-parser";
 import { HERMES_DB_FILE, isHermesDb, readHermesStateDb } from "./hermes-db";
 import { isMimoDb, isOpendencodeDb, MIMO_DB_FILE, OPENCODE_DB_FILE, readOpendencodeDb } from "./opencode-db";
@@ -39,11 +39,13 @@ const isTaskMessages = (source: LogRoot["source"], name: string): boolean =>
 /**
  * Which files of a root are logs: Claude Code and Pi write one `.jsonl` per session, Codex `rollout-*.jsonl`. Grok
  * keeps a directory per session and is walked apart (`scanGrok`). Cline / Roo / Kilo write one `ui_messages.json`
- * per task, walked normally. dsh: its cost ledger, and each session's format-4 log (./dsh-log).
+ * per task, walked normally. dsh: its cost ledger, and each session's format-4 log (./dsh-log). Command Code: `<session>.jsonl`,
+ * never the `<session>.<kind>.jsonl` sidecars beside it.
  */
 const isLog = (source: LogRoot["source"], name: string): boolean =>
   source === "zcode" ? name === "db.sqlite" : source === "kimi" ? name === "wire.jsonl"
   : source === "antigravity" ? name === ANTIGRAVITY_TRANSCRIPT_FILE
+  : source === "commandcode" ? isCommandCodeLog(name)
   : source === "dsh" ? name === "ledger.json" || isDshLogName(name)
   : name.endsWith(".jsonl") && (source !== "codex" || name.startsWith("rollout-")) || isTaskMessages(source, name);
 /** The dsh ledger is read before the dsh session logs (`dshClaim`); otherwise the order is kept. */
@@ -419,8 +421,8 @@ export class TokenIngester {
   }
   /**
    * Originals across all files win before copied fork history; the second pass only visits files with forks: Claude's lines
-   * marked `forkedFrom`, and the entries a Pi fork copied (older than the fork itself, see the parser), so a fork read first
-   * (older on disk than the session it came from) does not take the replies that session wrote.
+   * marked `forkedFrom`, and the entries a Pi or Command Code fork copied (older than the fork itself, see the parser), so a fork
+   * read first (older on disk than the session it came from) does not take the replies that session wrote.
    */
   private async importFiles(files: LogFile[], progress = false): Promise<void> {
     for (const file of files) {
@@ -431,7 +433,7 @@ export class TokenIngester {
     for (const file of files) {
       if (this.closed) return;
       if (file.imported) continue;
-      if (file.state.hasForks && (file.source === "claude" || file.source === "pi" || file.source === "omp")) {
+      if (file.state.hasForks && (file.source === "claude" || file.source === "pi" || file.source === "omp" || file.source === "commandcode")) {
         const second: LogFile = { ...file, offset: 0, state: initialParser(file.path, file.parentSession, file.source) };
         await this.read(second, "fork");
         if (second.state.open?.accepted) file.state.open = second.state.open;

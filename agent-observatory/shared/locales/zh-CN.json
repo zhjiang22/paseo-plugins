@@ -1919,7 +1919,7 @@
     "message4": "；",
     "tokenStatisticsAreTemporarilyUnavailable": "Token 统计暂时读不到",
     "noTokenDataYet": "还没有 Token 数据",
-    "localClaudeCodeCodexGrokCli": "本机 Claude Code、Codex、Grok CLI、Pi、oh-my-pi（omp）、OpenCode、CodeBuddy、Qoder、Gemini CLI、Qwen Code、Cline、Roo Code、Kilo Code、Hermes、MiMoCode、DeepSeek Harness、Kimi Code、ZCode 和 Antigravity CLI 的会话日志会在这里汇总",
+    "localClaudeCodeCodexGrokCli": "本机 Claude Code、Codex、Grok CLI、Pi、oh-my-pi（omp）、OpenCode、CodeBuddy、Qoder、Gemini CLI、Qwen Code、Cline、Roo Code、Kilo Code、Hermes、MiMoCode、DeepSeek Harness、Kimi Code、ZCode、Antigravity CLI 和 Command Code 的会话日志会在这里汇总",
     "retry": "重试",
     "tokenStatisticsSyncFailedShowingThe": "Token 统计同步失败，显示的是上次结果：{value1}",
     "modelUsage": "模型用量",

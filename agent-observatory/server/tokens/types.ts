@@ -26,6 +26,8 @@ export interface ParserState {
   day?: string;
   /** dsh session log (./dsh-log): its header and the usage fold's open slot; absent until the header is read. */
   dshLog?: DshLogState;
+  /** Command Code: when a forked or cloned session's log was written (its header's timestamp); the entries older than it are copies. */
+  forkedAt?: number;
   /** ZCode SQLite part cursor and database/WAL identity; no message content. */
   zcode?: { row: number; signature: string; anchor?: string };
 }

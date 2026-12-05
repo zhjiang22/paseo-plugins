@@ -9,7 +9,7 @@ import type { LogRoot } from "./types";
  * Where provider session logs live. The defaults cover Claude Code, Codex, Grok CLI, Pi and oh-my-pi as installed; custom Paseo
  * providers built on them (`extends: "claude" | "codex" | "pi" | "omp"`, or `extends: "acp"` running the `grok` CLI) can move
  * their logs with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `GROK_HOME` / `PI_CODING_AGENT_SESSION_DIR` /
- * `PI_CODING_AGENT_DIR` / `PI_CONFIG_DIR` (dsh: `DSH_HOME`), set in the provider's `env`, on its command line or in its launcher script. All are read here
+ * `PI_CODING_AGENT_DIR` / `PI_CONFIG_DIR` (dsh: `DSH_HOME`; Command Code: the observatory's own `COMMANDCODE_HOME`), set in the provider's `env`, on its command line or in its launcher script. All are read here
  * without running anything, in the order the provider's process gets them (codex-obs-roots-F1): the daemon's own
  * environment, the provider's `env` over it (the spawn's starting environment), then `env NAME=…` or an inline script on
  * the command line, then the launcher's assignments, each replacing what came before. Values count only as literal paths;
@@ -51,6 +51,10 @@ const CONFIG_ENV: Record<TokenSource, ReadonlyArray<{ name: string; folders: rea
   // dsh's session logs (./dsh-log) are under its home, which `DSH_HOME` moves; every dsh profile shares them (`dshProfileRoots`).
   dsh: [{ name: "DSH_HOME", folders: ["sessions"], standard: home => join(home, ".dsh") }],
   antigravity: [],
+  // Command Code keeps its home under the user's home directory (`HOME`, `USERPROFILE` on Windows) and has no variable of its own
+  // that moves it; `COMMANDCODE_HOME` is the observatory's: a directory set there (in the daemon's or a provider's environment, or
+  // a launcher) is read as a Command Code home besides the standard one. The CLI never reads it.
+  commandcode: [{ name: "COMMANDCODE_HOME", folders: ["projects"], standard: home => join(home, ".commandcode") }],
 };
 /** Directories one variable may name when the text cannot tell which assignment wins (the latest ones are kept). */
 const MAX_CANDIDATES = 3;
@@ -157,6 +161,9 @@ export function defaultRoots(context: Pick<RootContext, "home" | "env"> = { home
     { source: "zcode", path: join(env.ZCODE_HOME || join(home, ".zcode"), "cli", "db") },
     { source: "zcode", path: join(home, ".zcode", "cli", "db") },
     { source: "antigravity", path: join(home, ".gemini", "antigravity-cli", "brain") },
+    // Command Code: one log per session under `projects/<cwd slug>/` (#47). `COMMANDCODE_HOME` is the observatory's own setting (CONFIG_ENV).
+    { source: "commandcode", path: join(env.COMMANDCODE_HOME || join(home, ".commandcode"), "projects") },
+    { source: "commandcode", path: join(home, ".commandcode", "projects") },
   ];
   return roots.filter((root, index) => roots.findIndex(other => resolve(other.path) === resolve(root.path)) === index);
 }
@@ -259,15 +266,18 @@ function commandPrograms(command: unknown): string[] {
 /** An ACP provider's CLI by its command's name: `grok`, `grok-cli`, a renamed `grok-…` binary or script. */
 const ACP_COMMANDS: ReadonlyArray<[RegExp, TokenSource]> = [[/^kimi(?:$|[-_.])/i, "kimi"], [/^zcode(?:$|[-_.])/i, "zcode"], [/^grok(?:$|[-_.])/i, "grok"], [/^pi(?:$|[-_.])/, "pi"], [/^omp(?:$|[-_.])/, "omp"],
   // `dsh --profile acp` (and a Windows `dsh.cmd`).
-  [/^dsh(?:$|[-_.])/i, "dsh"], [/^agy(?:$|[-_.])/i, "antigravity"], [/^antigravity(?:$|[-_.])/i, "antigravity"]];
+  [/^dsh(?:$|[-_.])/i, "dsh"], [/^agy(?:$|[-_.])/i, "antigravity"], [/^antigravity(?:$|[-_.])/i, "antigravity"],
+  // `commandcode acp`, by any of the names Command Code installs except `cmd` (Windows' own shell): `commandcode`, `command-code`, `cmdc`.
+  [/^commandcode(?:$|[-_.])/i, "commandcode"], [/^command-code(?:$|[-_.])/i, "commandcode"], [/^cmdc(?:$|[-_.])/i, "commandcode"]];
 /**
  * The log format a provider writes: its own id or the built-in it extends (`claude`, `codex`, `pi`, `omp`); for an ACP
  * provider (`extends: "acp"`) the CLI its command runs (2.14), past `env`, assignments and interpreters (`commandPrograms`).
- * Null for the others (their logs are not read).
+ * Command Code's provider plugin (`commandcode`) extends nothing, so its id is what names it. Null for the others (their logs
+ * are not read).
  */
 export function providerSource(id: string, entry: { extends?: unknown; command?: unknown }): TokenSource | null {
   const base = typeof entry.extends === "string" && entry.extends.trim() ? entry.extends.trim() : id;
-  if (base === "claude" || base === "codex" || base === "pi" || base === "omp" || base === "opencode" || base === "codebuddy" || base === "qoder" || base === "gemini" || base === "qwen" || base === "cline" || base === "roo" || base === "kilo" || base === "hermes" || base === "mimo" || base === "dsh" || base === "kimi" || base === "zcode" || base === "antigravity") return base;
+  if (base === "claude" || base === "codex" || base === "pi" || base === "omp" || base === "opencode" || base === "codebuddy" || base === "qoder" || base === "gemini" || base === "qwen" || base === "cline" || base === "roo" || base === "kilo" || base === "hermes" || base === "mimo" || base === "dsh" || base === "kimi" || base === "zcode" || base === "antigravity" || base === "commandcode") return base;
   if (base !== "acp") return null;
   for (const word of commandPrograms(entry.command)) {
     const name = basename(word), source = ACP_COMMANDS.find(([pattern]) => pattern.test(name))?.[1];

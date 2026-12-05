@@ -34,8 +34,8 @@ export const tokenInfo = () => [
   t("secondaryTokenBoard.onlyCountsModelsWorkingDirectoriesAnd"),
   ...quotaInfo,
 ];
-/** Each log source's colour in the source rows: the vendor family it mostly runs (Claude orange, Codex teal, Grok violet), Pi pink, oh-my-pi sky, OpenCode cyan, CodeBuddy blue, Qoder green, Gemini CLI fuchsia, Qwen Code lime. */
-const sourceHues: Record<TokenSource, Hue> = { claude: "orange", codex: "teal", grok: "violet", pi: "pink", omp: "sky", opencode: "cyan", codebuddy: "blue", qoder: "green", gemini: "fuchsia", qwen: "lime", cline: "amber", roo: "red", kilo: "gray", hermes: "indigo", mimo: "teal", dsh: "violet", kimi: "violet", zcode: "orange", antigravity: "sky" };
+/** Each log source's colour in the source rows: the vendor family it mostly runs (Claude orange, Codex teal, Grok violet), Pi pink, oh-my-pi sky, OpenCode cyan, CodeBuddy blue, Qoder green, Gemini CLI fuchsia, Qwen Code lime, Command Code green. */
+const sourceHues: Record<TokenSource, Hue> = { claude: "orange", codex: "teal", grok: "violet", pi: "pink", omp: "sky", opencode: "cyan", codebuddy: "blue", qoder: "green", gemini: "fuchsia", qwen: "lime", cline: "amber", roo: "red", kilo: "gray", hermes: "indigo", mimo: "teal", dsh: "violet", kimi: "violet", zcode: "orange", antigravity: "sky", commandcode: "green" };
 const isTokenSource = (key: string): key is TokenSource => (TOKEN_SOURCES as readonly string[]).includes(key);
 
 function Hero({ theme, snapshot, live, narrow }: { theme: PluginTheme; snapshot: TokenSnapshot; live?: TokenLive; narrow: boolean }) {

@@ -2254,7 +2254,7 @@
     "message4": "; ",
     "tokenStatisticsAreTemporarilyUnavailable": "Статистика токенов временно недоступна",
     "noTokenDataYet": "Данных о токенах пока нет",
-    "localClaudeCodeCodexGrokCli": "Здесь собрана статистика из локальных журналов сеансов Claude Code, Codex, Grok CLI, Pi, oh-my-pi, OpenCode, CodeBuddy, Qoder, Gemini CLI, Qwen Code, Cline, Roo Code, Kilo Code, Hermes, MiMoCode, DeepSeek Harness, Kimi Code, ZCode и Antigravity CLI",
+    "localClaudeCodeCodexGrokCli": "Здесь собрана статистика из локальных журналов сеансов Claude Code, Codex, Grok CLI, Pi, oh-my-pi, OpenCode, CodeBuddy, Qoder, Gemini CLI, Qwen Code, Cline, Roo Code, Kilo Code, Hermes, MiMoCode, DeepSeek Harness, Kimi Code, ZCode, Antigravity CLI и Command Code",
     "retry": "Повторить",
     "tokenStatisticsSyncFailedShowingThe": "Не удалось синхронизировать статистику токенов. Показан предыдущий результат: {value1}",
     "modelUsage": "Расход по моделям",

@@ -70,6 +70,20 @@ export function emit(file: LogFile, candidate: Candidate, start: number | null, 
 }
 
 /**
+ * A Pi-shaped `session` header (Pi, oh-my-pi, Command Code): the session's id and working directory and, in a fork or clone, the
+ * log of the session it copied (`parentSession`, `<dir>/[<time>_]<id>.jsonl`), which is returned ("" for none).
+ */
+function piHeader(row: ObjectValue, state: ParserState): string {
+  state.sessionId = text(row.id) || state.sessionId; state.legacySessionId = state.sessionId; remember(state.sessions, state.sessionId);
+  state.cwd = text(row.cwd, 4096) || state.cwd;
+  const parentPath = text(row.parentSession, 4096), parent = piParent(parentPath);
+  if (parent !== state.sessionId) remember(state.links, parent);
+  // A /fork or /clone names the session it came from, and the entries it copied keep their own, earlier timestamps.
+  state.hasForks ||= !!parentPath;
+  return parentPath;
+}
+
+/**
  * Pi (2.14) and oh-my-pi (2.18), counted as each totals a session (`core/usage-totals`): every assistant message, a tool
  * result carrying the usage of LLM work it did, a compaction or branch summary's own usage and, in oh-my-pi, a
  * `model_usage` entry's (a call outside the transcript, under the model it names). A compaction's `retainedTail` holds
@@ -83,15 +97,7 @@ function parsePiLine(line: string, file: LogFile, sink: CallSink): void {
   let row: ObjectValue;
   try { row = object(JSON.parse(line)); } catch { return; }
   const state = file.state;
-  if (row.type === "session") {
-    state.sessionId = text(row.id) || state.sessionId; state.legacySessionId = state.sessionId; remember(state.sessions, state.sessionId);
-    state.cwd = text(row.cwd, 4096) || state.cwd;
-    const parentPath = text(row.parentSession, 4096), parent = piParent(parentPath);
-    if (parent !== state.sessionId) remember(state.links, parent);
-    // A /fork or /clone names the session it came from, and the entries it copied keep their own, earlier timestamps.
-    state.hasForks ||= !!parentPath;
-    return;
-  }
+  if (row.type === "session") { piHeader(row, state); return; }
   if (row.type === "model_change") { state.model = text(row.modelId, 240) || state.model; return; }
   const at = stamp(row.timestamp), entry = text(row.id, 64);
   if (at === null) return;
@@ -116,6 +122,40 @@ function parsePiLine(line: string, file: LogFile, sink: CallSink): void {
   // carries no time has every entry treated so; its own replies are still counted, only after the originals.
   const created = state.hasForks ? piCreatedAt(file.path) : null;
   emit(file, { call, forked: state.hasForks && (created === null || at < created) }, call.start, sink);
+}
+
+/** A Command Code session log is `<session id>.jsonl`; the sidecars beside it (`<id>.checkpoints.jsonl`, `<id>.prompts.jsonl`) carry no usage. */
+export const isCommandCodeLog = (name: string): boolean => /^[^.]+\.jsonl$/.test(name);
+/**
+ * Command Code (#47), Pi's transcript shape: a `session` header (see piHeader), then `message` entries. An assistant message
+ * carries the `usage` of the one model request that wrote it, and its `model`: `inputTokens` includes the cache reads and writes,
+ * which are split out as Grok's are, and reasoning is not reported. A step's messages are written together once its tools have
+ * run, so an entry's `timestamp` is that write, shared by the step's prompt, reply and tool results: the reply ended at its
+ * message's `meta.createdAt`, and the request began at the prompt's `meta.createdAt` or, after a tool step, at that step's write.
+ * Without `meta.createdAt` a call ends at its timestamp, with no response time. A fork or clone copies entries into a new log
+ * with their ids and timestamps, which key a call, so a copy counts once; the copies are older than the new log's header, and
+ * are read after every original (ingester `importFiles`), so they stay the original session's.
+ */
+function parseCommandCodeLine(line: string, file: LogFile, sink: CallSink): void {
+  if (!/"type"\s*:\s*"(?:session|message)"/.test(line)) return;
+  let row: ObjectValue;
+  try { row = object(JSON.parse(line)); } catch { return; }
+  const state = file.state;
+  if (row.type === "session") { if (piHeader(row, state)) state.forkedAt = stamp(row.timestamp) ?? undefined; return; }
+  const written = stamp(row.timestamp), message = object(row.message), created = stamp(object(message.meta).createdAt);
+  if (row.type !== "message" || written === null) return;
+  if (message.role !== "assistant") { state.inputAt = created ?? written; return; }
+  const ended = created !== null && created <= written ? created : null, at = ended ?? written, start = ended === null ? null : state.inputAt;
+  state.inputAt = null;
+  const usage = object(row.usage), entry = text(row.id, 64);
+  const all = count(usage.inputTokens), cacheRead = Math.min(all, count(usage.cacheReadTokens)), cacheWrite = Math.min(all - cacheRead, count(usage.cacheWriteTokens));
+  const output = count(usage.outputTokens);
+  // A reply without usage (an interrupted request) or with an all-zero one is not a call.
+  if (!entry || (!all && !output)) return;
+  const model = text(row.model, 240) || state.model; state.model = model;
+  const call: LedgerCall = { key: callKey([file.source, entry, text(row.timestamp, 64)]), source: file.source, sessionId: state.sessionId, cwd: state.cwd,
+    model, at, start: validStart(start, at), input: all - cacheRead - cacheWrite, cacheWrite, cacheRead, output, reasoning: 0, subagent: false };
+  emit(file, { call, forked: state.hasForks && (state.forkedAt === undefined || at < state.forkedAt) }, call.start, sink);
 }
 
 /**
@@ -432,6 +472,7 @@ export function parseLine(line: string, file: LogFile, sink: CallSink): void {
   // dsh: a session log written as plain lines (`compression: none`); its Zstandard form is read frame by frame (reader.ts).
   if (file.source === "dsh") { parseDshLogLine(line, file, sink); return; }
   if (file.source === "pi" || file.source === "omp") { parsePiLine(line, file, sink); return; }
+  if (file.source === "commandcode") { parseCommandCodeLine(line, file, sink); return; }
   if (file.source === "qoder") { parseQoderLine(line, file, sink); return; }
   if (file.source === "codebuddy") { parseCodebuddyLine(line, file, sink); return; }
   if (file.source === "gemini") { parseGeminiLine(line, file, sink); return; }

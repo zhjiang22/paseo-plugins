@@ -28,6 +28,11 @@ import { STATS_RANGES, statsTimeZoneSchema } from "./stats";
  * - ZCode: `$ZCODE_HOME/cli/db/db.sqlite`, read-only completed steps including WAL (default `~/.zcode`).
  * - Antigravity CLI: `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`,
  *   with read-only workspace and parent-conversation metadata from `~/.gemini/antigravity-cli/conversation_summaries.db`.
+ * - Command Code: `~/.commandcode/projects/<cwd slug>/<session>.jsonl` (also `$COMMANDCODE_HOME/projects`, an observatory setting
+ *   the CLI itself does not read), Pi's transcript shape: one call per assistant message carrying `usage`, ended at its
+ *   `meta.createdAt` (lines are written when a step's tools have run); deduplicated by entry id and timestamp, which a fork or
+ *   clone keeps when it copies entries. The sidecars beside a log (`<session>.checkpoints.jsonl`, `<session>.prompts.jsonl`) are
+ *   not read.
  * The directories are the standard ones plus any a custom provider sets in its config or launcher (server/tokens/roots).
  * Everything on the host is counted (not only Paseo-started sessions); sessions are matched to Paseo agents through
  * `persistence.sessionId`. Only counters, model names, working directories and session ids are retained — never
@@ -35,8 +40,8 @@ import { STATS_RANGES, statsTimeZoneSchema } from "./stats";
  *
  * Normalisation: `input` is fresh input only (neither written to nor read from the prompt cache); `cacheWrite` and
  * `cacheRead` are the cached parts, so input + cacheWrite + cacheRead is everything the model read and
- * input + cacheWrite + cacheRead + output is the total. Codex and Grok report cached tokens inside their input count;
- * they are split out. `reasoning` is the part of `output` the provider reports as reasoning.
+ * input + cacheWrite + cacheRead + output is the total. Codex, Grok and Command Code report cached tokens inside their input
+ * count; they are split out. `reasoning` is the part of `output` the provider reports as reasoning.
  *
  * Days and hours (2.14) are the device's, as on the statistics pages (shared/stats): its IANA `timeZone` when the server
  * knows that zone, each UTC hour converted with its own offset (exact across daylight-saving changes), else the fixed
@@ -48,16 +53,16 @@ const iso = z.iso.datetime();
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const rate = z.number().nonnegative().finite();
 
-export const TOKEN_SOURCES = ["claude", "codex", "grok", "pi", "omp", "opencode", "codebuddy", "qoder", "gemini", "qwen", "cline", "roo", "kilo", "hermes", "mimo", "dsh", "kimi", "zcode", "antigravity"] as const;
+export const TOKEN_SOURCES = ["claude", "codex", "grok", "pi", "omp", "opencode", "codebuddy", "qoder", "gemini", "qwen", "cline", "roo", "kilo", "hermes", "mimo", "dsh", "kimi", "zcode", "antigravity", "commandcode"] as const;
 export type TokenSource = typeof TOKEN_SOURCES[number];
-export const tokenSourceNames: Record<TokenSource, string> = { claude: "Claude Code", codex: "Codex", grok: "Grok CLI", pi: "Pi", omp: "oh-my-pi", opencode: "OpenCode", codebuddy: "CodeBuddy", qoder: "Qoder", gemini: "Gemini CLI", qwen: "Qwen Code", cline: "Cline", roo: "Roo Code", kilo: "Kilo Code", hermes: "Hermes", mimo: "MiMoCode", dsh: "DeepSeek Harness", kimi: "Kimi Code", zcode: "ZCode", antigravity: "Antigravity" };
+export const tokenSourceNames: Record<TokenSource, string> = { claude: "Claude Code", codex: "Codex", grok: "Grok CLI", pi: "Pi", omp: "oh-my-pi", opencode: "OpenCode", codebuddy: "CodeBuddy", qoder: "Qoder", gemini: "Gemini CLI", qwen: "Qwen Code", cline: "Cline", roo: "Roo Code", kilo: "Kilo Code", hermes: "Hermes", mimo: "MiMoCode", dsh: "DeepSeek Harness", kimi: "Kimi Code", zcode: "ZCode", antigravity: "Antigravity", commandcode: "Command Code" };
 /** Provider breakdown row of the sessions no Paseo agent matches (run in a terminal, or the agent was deleted). */
 export const TOKEN_UNMATCHED = "__unmatched__";
 /** Sources whose records are written once when the work ends, with no response time: they count in totals but stay out
  * of the live speed and the fastest list. Every source must appear, so adding one forces the decision. */
-export const WHOLE_TURN_SOURCES: Readonly<Record<TokenSource, boolean>> = { claude: false, codex: false, grok: true, pi: false, omp: false, opencode: false, codebuddy: true, qoder: false, gemini: true, qwen: false, cline: true, roo: true, kilo: true, hermes: true, mimo: false, dsh: true, kimi: false, zcode: false, antigravity: true };
+export const WHOLE_TURN_SOURCES: Readonly<Record<TokenSource, boolean>> = { claude: false, codex: false, grok: true, pi: false, omp: false, opencode: false, codebuddy: true, qoder: false, gemini: true, qwen: false, cline: true, roo: true, kilo: true, hermes: true, mimo: false, dsh: true, kimi: false, zcode: false, antigravity: true, commandcode: false };
 /** Log roots watched at once: the standard ones plus custom providers' config directories (server/tokens/roots). With
- * nineteen sources the defaults can reach 52 (platform host directories included), and the cap must stay above that (a
+ * twenty sources the defaults can reach 54 (platform host directories included), and the cap must stay above that (a
  * reader capped lower quarantines such a ledger and imports its logs again; a Provider whose discovered roots do not
  * fit is skipped without a notice). */
 export const MAX_TOKEN_ROOTS = 64;

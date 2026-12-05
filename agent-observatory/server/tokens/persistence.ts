@@ -27,6 +27,8 @@ const parser = z.object({ sessionId: id, cwd, model, inputAt: time.nullable(), l
   // 2.13: a Codex rollout's own thread and the parent thread of a subagent rollout (null: not a subagent; absent: saved before 2.13).
   zcode: z.object({ row: count, signature: z.string().max(512), anchor: hash.optional() }).optional(),
   day: z.string().max(32).optional(),
+  // Command Code: a fork's or clone's own start (its header's timestamp).
+  forkedAt: time.optional(),
   // dsh session log: header facts and the open usage slot (./dsh-log).
   dshLog: z.object({ ok: z.boolean(), createdAt: time, seeded: z.boolean(), cut: z.boolean(), subagent: z.boolean(),
     slot: z.object({ turn: count, step: count, retry: count }).nullable() }).optional(),

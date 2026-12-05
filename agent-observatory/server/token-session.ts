@@ -7,6 +7,11 @@ import { ZcodeSessions, type ZcodeSessionOptions } from "./zcode-session";
 
 const OTHER_BUILTINS = new Set(["claude", "codex", "grok", "pi", "kimi", "antigravity"]);
 /**
+ * Providers whose agents keep their log's session id in Paseo's plugin envelope, `plugin:{"version":1,"data":{"sessionId":…}}`:
+ * ZCode, Antigravity and Command Code (the `commandcode` provider plugin, #47).
+ */
+const ENVELOPE_PROVIDERS = new Set(["zcode", "antigravity", "commandcode"]);
+/**
  * Pure provider id decoding. Reading ZCode's bridge map belongs to the owning service's TokenSessions. Paseo's antigravity
  * provider still opens agents saved before Paseo 0.16.2, whose envelope holds `conversationId` instead of `sessionId`
  * (COMPAT(antigravityStreamJson), until 2027-11-19): for that provider only, it is read when `sessionId` is absent.
@@ -15,7 +20,7 @@ export function tokenSessionId(provider: unknown, persistence: unknown): string 
   const record = object(persistence);
   if (typeof record.sessionId !== "string") return null;
   const id = record.sessionId.trim();
-  if ((provider !== "zcode" && provider !== "antigravity") || !id.startsWith("plugin:")) return id.slice(0, 256) || null;
+  if (typeof provider !== "string" || !ENVELOPE_PROVIDERS.has(provider) || !id.startsWith("plugin:")) return id.slice(0, 256) || null;
   if (id.length > 8192) return null;
   try {
     const envelope = object(JSON.parse(id.slice(7))), data = envelope.version === 1 ? object(envelope.data) : null;

@@ -210,9 +210,13 @@ export class BrowserManager{
  }
  private async executable():Promise<string>{
   if(this.executableOverride){try{await access(this.executableOverride);}catch{throw new Error(t('runtime.executableMissing'));}return this.executableOverride;}
-  const cache=process.env.PLAYWRIGHT_BROWSERS_PATH??path.join(homedir(),'.cache/ms-playwright');
-  const shell=headlessShellExecutable(),candidates=shell?(await readdir(cache).catch(()=>[] as string[])).filter(item=>/^chromium_headless_shell-\d+$/.test(item)).sort((a,b)=>Number(b.split('-').at(-1))-Number(a.split('-').at(-1))):[];
-  for(const candidate of candidates){const file=path.join(cache,candidate,shell!);try{await access(file);return file;}catch{}}
+  const defaultCaches=[path.join(homedir(),'.cache/ms-playwright')];
+  if(process.platform==='win32'&&process.env.LOCALAPPDATA)defaultCaches.unshift(path.join(process.env.LOCALAPPDATA,'ms-playwright'));
+  const shell=headlessShellExecutable();
+  if(shell)for(const cache of process.env.PLAYWRIGHT_BROWSERS_PATH?[process.env.PLAYWRIGHT_BROWSERS_PATH]:defaultCaches){
+   const builds=(await readdir(cache).catch(()=>[])).filter(item=>/^chromium_headless_shell-\d+$/.test(item)).sort((a,b)=>Number(b.split('-').at(-1))-Number(a.split('-').at(-1)));
+   for(const build of builds){const file=path.join(cache,build,shell);try{await access(file);return file;}catch{}}
+  }
   const file=this.playwright().chromium.executablePath();try{await access(file);}catch{throw new Error(missingChromium());}return file;
  }
  private async atomicPrivate(file:string,content:string):Promise<void>{const directory=path.dirname(file);await ensurePrivateDirectory(directory,directory===this.dataRoot?t('runtime.dataDirectory'):t('runtime.workspaceDirectory'));const tmp=`${file}.${randomUUID()}.tmp`;await writeFile(tmp,content,{mode:0o600});await rename(tmp,file);await chmod(file,0o600);}

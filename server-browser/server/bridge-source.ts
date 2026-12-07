@@ -52,7 +52,8 @@ export const bridgeMessages=()=>({
  selectionFailed:t('bridge.selectionFailed'),
 });
 
-export const bridgeSource = String.raw`import {spawn} from 'node:child_process';
+export const bridgeSource = String.raw`import {execFile,spawn} from 'node:child_process';
+import {promisify} from 'node:util';
 import {constants} from 'node:fs';
 import {lstat,open,readFile,realpath,stat} from 'node:fs/promises';
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
@@ -98,6 +99,13 @@ async function browserRunning(value){
  const pid=value.browserPid;if(!Number.isInteger(pid)||pid<1)return false;
  try{
   process.kill(pid,0);
+  if(process.platform==='win32'){
+   const ps=join(process.env.SystemRoot||process.env.SYSTEMROOT||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+   const query="$p=Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+"'; if($p -and (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value){[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Write($p.CommandLine)}";
+   const {stdout}=await promisify(execFile)(ps,['-NoProfile','-NonInteractive','-Command',query],{windowsHide:true,timeout:5000});
+   const args=(stdout.match(/(?:[^"\s]+|"[^"]*")+/g)||[]).map(arg=>arg.replace(/"/g,''));
+   return args.includes('--user-data-dir='+join(dirname(metadataPath),'profile'))&&args.includes('--remote-debugging-address=127.0.0.1');
+  }
   const info=await lstat('/proc/'+pid);if(process.getuid&&info.uid!==process.getuid())return false;
   const command=await readFile('/proc/'+pid+'/cmdline','utf8'),args=command.split('\0'),spaced=' '+command.replace(/\0/g,' ')+' ';
   return ['--user-data-dir='+join(dirname(metadataPath),'profile'),'--remote-debugging-address=127.0.0.1'].every(argument=>args.includes(argument)||spaced.includes(' '+argument+' '));
@@ -145,6 +153,7 @@ async function workspaceRoot(){
 function childEnvironment(){
  const names=new Set(mcpEnvironment.names),env={};
  for(const [key,value] of Object.entries(process.env))if(value!==undefined&&(names.has(key)||mcpEnvironment.prefixes.some(prefix=>key.startsWith(prefix))))env[key]=value;
+ if(process.versions.electron)env.ELECTRON_RUN_AS_NODE='1';
  return env;
 }
 async function launch(value){

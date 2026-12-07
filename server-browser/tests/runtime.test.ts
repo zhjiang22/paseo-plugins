@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -130,4 +131,29 @@ test('the cached headless shell is looked up under the folder Playwright uses fo
     await manager.close();
     await rm(runtimeRoot, { recursive: true, force: true });
   }
+});
+
+test('Windows setup and browser launch find a headless shell in LocalAppData', { skip: process.platform !== 'win32' }, async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'browser-cache-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'ms-playwright', 'chromium_headless_shell-9999', headlessShellExecutable()!);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, '');
+  const { dependencies } = JSON.parse(await readFile(path.join('runtime-deps', 'package.json'), 'utf8'));
+  for (const name of [...Object.keys(dependencies), 'playwright']) {
+    const dir = path.join(root, 'node_modules', name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'index.js'), "exports.chromium = { executablePath: () => 'missing' };");
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env, LOCALAPPDATA: root, PASEO_SERVER_BROWSER_RUNTIME: root };
+  delete env.PLAYWRIGHT_BROWSERS_PATH;
+  delete env.PASEO_SERVER_BROWSER_EXECUTABLE;
+  t.mock.property(process, 'env', env);
+  const manager = new BrowserManager({ dataRoot: root });
+  t.after(() => manager.close());
+  const executable = await (manager as unknown as { executable(): Promise<string> }).executable();
+  assert.equal(executable, file);
+  const check = spawnSync(process.execPath, ['scripts/setup-runtime.mjs', '--check'], { encoding: 'utf8', env });
+  assert.equal(check.status, 0, check.stderr);
+  assert.ok(check.stdout.includes(file), check.stdout);
 });

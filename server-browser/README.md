@@ -173,7 +173,7 @@ node scripts/setup-runtime.mjs --check  # 只检查，不安装
   它不下载 Chromium，也不修改 Agent 配置或创建浏览器 Profile。
 - 插件会从运行时目录加载代码，所以它必须是当前用户自己的真实目录（不能是符号链接）；脚本和插件都会把它设为 0700，
   不符合时拒绝使用并说明原因。
-- **Chromium**：插件依次使用 `PASEO_SERVER_BROWSER_EXECUTABLE`、Playwright 缓存（`~/.cache/ms-playwright` 或 `PLAYWRIGHT_BROWSERS_PATH`）
+- **Chromium**：插件依次使用 `PASEO_SERVER_BROWSER_EXECUTABLE`、Playwright 缓存（`%LOCALAPPDATA%\ms-playwright`（Windows）、`~/.cache/ms-playwright` 或 `PLAYWRIGHT_BROWSERS_PATH`）
   中最新的 `chromium-headless-shell`、运行时 Playwright 自带版本。没有时可以用运行时里的 Playwright 安装 headless shell
   （从 Playwright 的下载源获取）：`node <运行时目录>/node_modules/playwright/cli.js install chromium-headless-shell`。
 - **系统库与字体**：Chromium 使用主机的系统库和字体。缺少的动态库（例如 `libgbm.so.1`）可以放进运行时目录的 `lib/`，

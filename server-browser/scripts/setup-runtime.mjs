@@ -31,7 +31,10 @@ if(!process.argv.includes('--check')){
  await checkRuntimeDirectory(true);
  // The shipped manifest replaces whatever package.json the runtime had; npm ci then installs exactly the shipped lockfile.
  for(const file of ['package.json','package-lock.json'])await writeFile(path.join(runtime,file),await readFile(path.join(locked,file)),{mode:0o600});
- const child=spawn('npm',['ci','--ignore-scripts','--no-audit','--no-fund'],{cwd:runtime,stdio:'inherit'});
+ const options={cwd:runtime,stdio:'inherit'};
+ const child=process.platform==='win32'
+  ?spawn('cmd.exe',['/d','/c','npm.cmd ci --ignore-scripts --no-audit --no-fund'],options)
+  :spawn('npm',['ci','--ignore-scripts','--no-audit','--no-fund'],options);
  const code=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('exit',resolve);});
  if(code!==0)throw new Error('Runtime dependency installation failed.');
 }
@@ -51,9 +54,13 @@ function headlessShell(){
 async function findChromium(){
  const configured=process.env.PASEO_SERVER_BROWSER_EXECUTABLE;
  if(configured)return await exists(configured)?`${configured} (PASEO_SERVER_BROWSER_EXECUTABLE)`:null;
- const cache=process.env.PLAYWRIGHT_BROWSERS_PATH||path.join(homedir(),'.cache/ms-playwright');
- const shell=headlessShell(),builds=shell?(await readdir(cache).catch(()=>[])).filter(item=>/^chromium_headless_shell-\d+$/.test(item)).sort((a,b)=>Number(b.split('-').at(-1))-Number(a.split('-').at(-1))):[];
- for(const build of builds){const file=path.join(cache,build,shell);if(await exists(file))return file;}
+ const defaultCaches=[path.join(homedir(),'.cache/ms-playwright')];
+ if(process.platform==='win32'&&process.env.LOCALAPPDATA)defaultCaches.unshift(path.join(process.env.LOCALAPPDATA,'ms-playwright'));
+ const shell=headlessShell();
+ if(shell)for(const cache of process.env.PLAYWRIGHT_BROWSERS_PATH?[process.env.PLAYWRIGHT_BROWSERS_PATH]:defaultCaches){
+  const builds=(await readdir(cache).catch(()=>[])).filter(item=>/^chromium_headless_shell-\d+$/.test(item)).sort((a,b)=>Number(b.split('-').at(-1))-Number(a.split('-').at(-1)));
+  for(const build of builds){const file=path.join(cache,build,shell);if(await exists(file))return file;}
+ }
  const own=chromium.executablePath();return await exists(own)?own:null;
 }
 const browser=await findChromium();

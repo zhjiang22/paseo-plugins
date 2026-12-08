@@ -9,7 +9,7 @@ import type { SessionTrajectory } from "../shared/trajectory";
 import type { InsightJob, InsightReport } from "../shared/insights";
 import type { SuggestionJob, SuggestionReport } from "../shared/insight-overview";
 import { InsightStorage } from "../server/insight-storage";
-import { InsightManager, type InsightManagerOptions } from "../server/insights";
+import type { InsightManagerOptions } from "../server/insights";
 import { GrokTurnLimitError } from "../server/grok-runner";
 import { deferred, until, watchedManager } from "./insight-wait";
 

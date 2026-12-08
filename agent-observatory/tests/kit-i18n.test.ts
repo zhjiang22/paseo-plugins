@@ -156,22 +156,6 @@ function fakeServer(initial = "auto"): FakeServer {
   };
 }
 
-/** Reads a JSON file until `ready` accepts it, for files a service writes in the background. Returns the last value read on timeout. */
-async function waitForJson(path: string, ready: (value: any) => boolean, timeoutMs = 5000): Promise<any> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    let value: any;
-    try {
-      value = JSON.parse(await readFile(path, "utf8"));
-    } catch {
-      value = undefined;
-    }
-    if (value !== undefined && ready(value)) return value;
-    if (Date.now() >= deadline) return value;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
-
 async function readCatalog(server: FakeServer, device: string): Promise<{ language: string; hash: string; catalog: any }> {
   const first = await server.call("i18n.catalog", { device, part: 0 });
   let text = first.text;
@@ -234,9 +218,9 @@ test("the locale service serves the chosen language, the user's files and keeps 
   await server.setLanguage("en");
   assert.equal(service.language(), "en");
   assert.equal(t("kitUi.search"), "Search");
-  // The service saves the choice in the background; wait for the file rather than a fixed pause.
-  const state = await waitForJson(join(home, "plugin-data", "demo", "i18n-state.json"), (value) => value?.setting === "en");
-  assert.deepEqual(state, { device: "ko-KR", setting: "en" });
+  // The service saves each choice in the background, one save after the other: once they have ended the file holds the last.
+  await service.saved();
+  assert.deepEqual(JSON.parse(await readFile(join(home, "plugin-data", "demo", "i18n-state.json"), "utf8")), { device: "ko-KR", setting: "en" });
 
   // A link in the folder is never followed, a broken file is listed with its problem.
   await writeFile(join(home, "outside.json"), JSON.stringify({ boot: { title: "secret" } }));
@@ -248,6 +232,31 @@ test("the locale service serves the chosen language, the user's files and keeps 
   assert.deepEqual(fr.issues, [{ code: "link" }]);
   assert.equal(after.languages.find((language: { code: string }) => language.code === "de").issues[0].code, "badJson");
   assert.equal((await readCatalog(server, "fr-FR")).language, "en");
+  service.dispose();
+  bindTranslator(null);
+});
+
+// Each change saves the state in the background. Saves that overlapped used to write through one temporary file and end in
+// any order: the file could keep an earlier choice, and the save that lost the temporary file failed.
+test("changes in quick succession are saved one after the other: the file ends with the last one and no save fails", async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "kit-i18n-"));
+  context.after(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }));
+  const server = fakeServer();
+  const failures: string[] = [];
+  const service = createLocaleService(server.context, { pluginId: "demo", home, builtins: { "zh-CN": [zhPlugin, kitZh as Catalog], en: [enPlugin, kitEn as Catalog] },
+    log: (message, details) => failures.push(`${message} ${JSON.stringify(details)}`) });
+  await service.ready;
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  // A new choice while the save of the one before is at any of its steps: before it starts, reading, writing, renaming.
+  for (let round = 0; round < 24; round++) {
+    void server.setLanguage(round % 2 ? "en" : "zh-CN");
+    for (let step = 0; step < round % 8; step++) await turn();
+  }
+  void server.setLanguage("auto");
+  await server.call("i18n.catalog", { device: "ko-KR", part: 0 });
+  await service.saved();
+  assert.deepEqual(JSON.parse(await readFile(join(home, "plugin-data", "demo", "i18n-state.json"), "utf8")), { device: "ko-KR", setting: "auto" });
+  assert.deepEqual(failures, []);
   service.dispose();
   bindTranslator(null);
 });

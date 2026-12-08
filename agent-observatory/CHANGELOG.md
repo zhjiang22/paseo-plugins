@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**The saved language state keeps the latest choice**
+- A change of the Language setting, or of the device a client asks from, saves `plugin-data/agent-observatory/i18n-state.json` in the background, for the language the server writes in before the setting has loaded after a restart. Two changes in quick succession were saved side by side through one temporary file, so the earlier state could be the one left on disk and the other save failed (`ENOENT` on its rename). Saves now run one after the other, each writing the state as it is at its turn.
+- Kit: the change is in this plugin's `server/i18n-server.ts`, with a `saved()` on the locale service that resolves once the saves asked for so far have ended. The other plugins' copies are unchanged and still save side by side.
+
 **Command Code token counts** (#47, format research by @skyscribe-yf)
 - Command Code is a new token source for the Token page, its live card and execution reviews. Each session's `~/.commandcode/projects/<project>/<session>.jsonl` is read; the sidecars beside it (`<session>.checkpoints.jsonl`, `<session>.prompts.jsonl` and the rest) are not. The project folder is Command Code's shortened, lossy name for the working directory, so the working directory comes from the log's `session` header instead.
 - One call per assistant message that carries `usage` (one model request each, not running totals). Command Code's `inputTokens` already includes the cache reads and writes, so `cacheReadTokens` and `cacheWriteTokens` are taken out of it and the rest is fresh input, as for Grok CLI; without that the cache hit rate would read about half its real value and totals would roughly double. Reasoning tokens are not reported.

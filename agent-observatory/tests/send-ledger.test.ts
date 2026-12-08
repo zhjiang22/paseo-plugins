@@ -52,7 +52,7 @@ test("observatory.deferred.* are registered, and every RPC of the plugin hands t
     // Everything else reaches the host context unchanged, called on the context itself.
     server.on("agent.turn_ended" as never, (() => undefined) as never);
     assert.deepEqual(hooks, ["agent.turn_ended:true"]);
-  } finally { ledger.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { ledger.stop(); await ledger.settled(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("the five calls drive the ledger: a queued message is listed, goes out once the turn ends, and its row reads sent", async () => {
@@ -80,7 +80,7 @@ test("the five calls drive the ledger: a queued message is listed, goes out once
     assert.equal(((await call("list", { agentId: "a" })) as Array<{ state: string }>)[0]!.state, "sent");
     // Cancel and resume of a message that is gone answer with what it is.
     assert.equal((await call("cancel", { messageId: "message-0002" }) as { state: string } | null)?.state, "sent");
-  } finally { ledger.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { ledger.stop(); await ledger.settled(); await rm(root, { recursive: true, force: true }); }
 });
 
 // The entry wires the ledger in; loading it would start every store, so its wiring is read from the source.
@@ -164,7 +164,7 @@ test("two devices tap different quick replies of one turn: one goes out through 
     const stale = await call({ ...tap("先别动。", "message-0103"), group: undefined }) as { status: string; message: string };
     assert.deepEqual([stale.status, stale.message], ["refused", "「整理发布说明」已经开始新的一轮，这条快捷回复不再适用，没有发送。"]);
     assert.equal(sent.length, 1);
-  } finally { ledger.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { ledger.stop(); await ledger.settled(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("a quick reply bound to a round the plugin's own record can no longer vouch for is never sent and never dropped: the real store rebuilt from a damaged file answers busy, a queued one is held (codex-obs-attn-R3-remaining)", async () => {

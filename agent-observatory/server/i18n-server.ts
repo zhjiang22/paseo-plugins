@@ -48,6 +48,8 @@ export interface LocaleService {
   folder: string;
   /** Resolves once the setting, the folder and the server's translator are in place. */
   ready: Promise<void>;
+  /** Resolves once every save of the language state asked for so far has ended: the state file then holds the latest one. */
+  saved(): Promise<void>;
   dispose(): void;
 }
 
@@ -166,8 +168,13 @@ export function createLocaleService(server: PluginServerContext, options: Locale
   }
   let disposed = false;
 
+  // One save at a time, each writing the state as it is when its turn comes. Saves that ran side by side shared one
+  // temporary file and could end in any order, so two changes in quick succession (a setting, then another; a device, then
+  // a setting) could leave the earlier state on disk for the next start.
+  let saving: Promise<void> = Promise.resolve();
   const remember = () => {
-    void mkdir(base, { recursive: true })
+    saving = saving
+      .then(() => mkdir(base, { recursive: true }))
       .then(() => writeIfChanged(statePath, `${JSON.stringify({ device, setting })}\n`))
       .catch((error) => log("i18n: cannot save the language state", { error: errorText(error) }));
   };
@@ -341,6 +348,7 @@ export function createLocaleService(server: PluginServerContext, options: Locale
     language: () => serverLanguage,
     folder,
     ready,
+    saved: () => saving,
     dispose() {
       disposed = true;
       stopSettings();

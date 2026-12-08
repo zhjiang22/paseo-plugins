@@ -524,11 +524,13 @@ test("a nudge records for an Agent a schedule points at, ignores other Agents, a
   try {
     await f.write("hb", schedule("hb", { target: { type: "agent", agentId: "a-hb" }, runs: [] }));
     const index = f.make(), sync = index.sync.bind(index);
-    let syncs = 0;
-    index.sync = async () => { syncs++; await sync(); };
+    let syncs = 0, ended = 0;
+    index.sync = async () => { syncs++; await sync(); ended++; };
     const recorder = new ScheduleRecorder(index, { debounceMs: 10, pollMs: 60_000, watch: quietWatch });
     recorder.start();
-    await until(() => syncs === 1, "the first recording");
+    // Until the first recording has ended the index does not know which Agents the schedules point at, and a nudge for
+    // the heartbeat's Agent would be ignored like any other.
+    await until(() => ended === 1, "the end of the first recording");
     recorder.nudge("someone-else");
     await sleep(60);
     assert.equal(syncs, 1, "an Agent no schedule points at costs nothing");

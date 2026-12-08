@@ -10,6 +10,7 @@ import { suggestionJobSchema, type SuggestionJob, type SuggestionReport } from "
 import type { SessionTrajectory } from "../shared/trajectory";
 import { InsightManager, type InsightManagerOptions } from "../server/insights";
 import { InsightStorage } from "../server/insight-storage";
+import { deferred, reached, until, watchedManager } from "./insight-wait";
 
 const epoch = Date.parse("2026-09-23T12:00:00Z");
 const at = new Date(epoch).toISOString();
@@ -26,18 +27,15 @@ const trajectory = (id: string): SessionTrajectory => ({ agent: { id, title: id,
   coverage: { complete: true, hasOlder: false, hasNewer: false, gap: false, truncated: false, reason: null, projectedItems: 12, characters: 100, pages: 1, firstAt: at, lastAt: at, epoch: "e" },
   counts: { userTurns: 3, tools: 3, assistantMessages: 6, toolFailures: 0, errors: 0, observedTurnIds: 3 }, completionEvidence: { kind: "attention_finished", at } });
 const paseo = { agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) } } as unknown as PaseoApi;
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
-async function until<T>(read: () => Promise<T | undefined>, predicate: (value: T) => boolean): Promise<T> {
-  for (let n = 0; n < 10000; n++) { const value = await read(); if (value && predicate(value)) return value; await tick(); }
-  throw new Error("fake runner did not settle");
-}
-const waitReport = (manager: InsightManager, id: string, status = "completed") => until(async () => (await manager.report(id)).job ?? undefined, job => job.status === status);
-const waitSuggestion = (manager: InsightManager, id: string, status = "completed") => until(async () => (await manager.suggestions(id)).job ?? undefined, job => job.status === status);
+// The manager saves between queued jobs, and a save fsyncs: every wait below follows the manager's own change events
+// (insight-wait.ts) or an event a fake raises, so a slow disk only makes a test slower.
+const waitReport = (manager: InsightManager, id: string, status = "completed") => reached(manager, async () => (await manager.report(id)).job, status);
+const waitSuggestion = (manager: InsightManager, id: string, status = "completed") => reached(manager, async () => (await manager.suggestions(id)).job, status);
 async function fixture(options: InsightManagerOptions = {}, jobs = [seed("old1"), seed("old2", 1)]) {
   const directory = await mkdtemp(join(tmpdir(), "insight-queue-")); const storage = new InsightStorage(directory);
   const settings = { autoEnabled: false, minTurns: 3, minTools: 3, cooldownHours: 6, runner: { kind: "grok" as const } };
   await storage.saveSettings(settings); await storage.save({ settings, jobs, cooldowns: {}, activity: {}, revision: 1 }); await storage.close();
-  const manager = new InsightManager({ directory, now: () => epoch, findBinary: async () => "/fake/grok", fetch: async (_p, id) => trajectory(id),
+  const manager = watchedManager({ directory, now: () => epoch, findBinary: async () => "/fake/grok", fetch: async (_p, id) => trajectory(id),
     run: async ({ prompt }) => JSON.stringify(prompt.includes("<reports_data>") ? suggestion : report), ...options });
   return { directory, manager, close: async () => { await manager.close(); await rm(directory, { recursive: true, force: true }); } };
 }
@@ -95,15 +93,16 @@ test("canceling suggestion output cannot publish late data and allows the next r
 });
 test("auto suggestions require three new reports and twenty hours since the last automatic job", async () => {
   let now = epoch; const f = await fixture({ now: () => now }, []);
-  const runReport = async (id: string) => { now += 1000; const job = await f.manager.start(paseo, id); await waitReport(f.manager, job.id); };
+  // Idle: the report is done and so is whatever it set off, a suggestion job included, so the counts below are final.
+  const runReport = async (id: string) => { now += 1000; const job = await f.manager.start(paseo, id); await waitReport(f.manager, job.id); await f.manager.idle(); };
   try {
     await f.manager.configure(true);
     await runReport("a"); await runReport("b"); assert.equal((await f.manager.suggestions()).history.length, 0);
-    await runReport("c"); const first = await until(async () => (await f.manager.suggestions()).job ?? undefined, job => job.status === "completed"); assert.equal(first.trigger, "auto");
+    await runReport("c"); const first = (await f.manager.suggestions()).job; assert.ok(first, "the third report set off a suggestion job, which completed"); assert.equal(first.trigger, "auto");
     await runReport("d"); await runReport("e"); await runReport("f"); assert.equal((await f.manager.suggestions()).history.length, 1);
     const before = await f.manager.overview(paseo, 7, 0); if (before.mode === "full") { assert.equal(before.reportsSinceSuggestions, 3); assert.ok(before.nextSuggestionAt); }
     now += 20 * 3600000;
-    await runReport("g"); await until(async () => (await f.manager.suggestions()).job ?? undefined, job => job.id !== first.id && job.status === "completed");
+    await runReport("g"); const second = (await f.manager.suggestions()).job; assert.ok(second && second.id !== first.id, "a second suggestion job completed");
     assert.equal((await f.manager.suggestions()).history.length, 2);
   } finally { await f.close(); }
 });
@@ -194,7 +193,7 @@ test("suggestions on Claude Code, whose client drops the output schema, get it i
     const nearMiss = JSON.stringify({ ...suggestion, wins: [{ title: "验证有证据", detail: "两份报告附带了检查输出", evidence: ["R1"] }], watch: [{ title: "回归检查", detail: "还要再观察", evidence: ["R2#f1"] }],
       actions: [{ ...action, task: { project: "Project", goal: "统一验证入口", steps: ["确认命令"], acceptance: "检查通过即停止" } }] });
     replies.push(nearMiss, nearMiss);
-    const settled = (id: string) => until(async () => (await f.manager.suggestions(id)).job ?? undefined, job => job.status === "completed" || job.status === "failed");
+    const settled = (id: string) => until(f.manager, async () => (await f.manager.suggestions(id)).job, job => job.status === "completed" || job.status === "failed");
     const done = await settled((await f.manager.suggest(api, 7, { kind: "auto" })).id);
     assert.equal(done.error, null); assert.equal(done.status, "completed"); assert.equal(done.runner.provider, "claude"); assert.deepEqual([done.report?.wins, done.report?.watch], [["验证有证据: 两份报告附带了检查输出"], ["回归检查: 还要再观察"]]);
     assert.equal(done.report?.actions[0].instruction, null); assert.equal(done.report?.actions[0].task, "project: Project\ngoal: 统一验证入口\nsteps:\n- 确认命令\nacceptance: 检查通过即停止");
@@ -240,11 +239,11 @@ test("simultaneous starts coalesce even when binary discovery yields", async () 
   } finally { gate.resolve(JSON.stringify(report)); await f.close(); }
 });
 test("disabling auto during binary lookup cannot enqueue automatic work afterward", async () => {
-  const gate = deferred<string | null>(); let probes = 0, runs = 0;
-  const f = await fixture({ findBinary: async () => ++probes === 2 ? gate.promise : "/fake", run: async () => { runs++; return JSON.stringify(report); } });
+  const gate = deferred<string | null>(), lookup = deferred(); let probes = 0, runs = 0;
+  const f = await fixture({ findBinary: async () => { if (++probes !== 2) return "/fake"; lookup.resolve(); return gate.promise; }, run: async () => { runs++; return JSON.stringify(report); } });
   try {
     await f.manager.configure(true); const pending = f.manager.start(paseo, "late-auto", "auto");
-    await until(async () => probes, count => count === 2); await f.manager.configure(false); gate.resolve("/fake");
+    await lookup.promise; await f.manager.configure(false); gate.resolve("/fake");
     await assert.rejects(pending, /关闭/); assert.equal(runs, 0);
   } finally { gate.resolve("/fake"); await f.close(); }
 });

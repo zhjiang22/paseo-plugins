@@ -203,13 +203,15 @@ test("a group and a guard survive a reload; a file written before them loads as 
   const first = await ledger(h, { guard: roundGuard(rounds) });
   await first.deferred.enqueue({ agentId: "a", text: "继续", messageId: "msg-reload-1", key: "continue", group: "round-1", guard: { round: "r1" } }, h.paseo);
   first.deferred.stop();
+  await first.deferred.settled();
   const stored = JSON.parse(await readFile(first.file, "utf8")) as { messages: Array<{ group: string; guard: DeferredGuard }> };
   assert.deepEqual([stored.messages[0]?.group, stored.messages[0]?.guard], ["round-1", { round: "r1" }]);
   rounds.a = "r2";
   const second = await ledger(h, { guard: roundGuard(rounds) }, first.file);
   Object.assign(h.agents.a!, { status: "idle", activeTurn: null });
+  // Nobody flushes: the reloaded ledger looks by itself on its first daemon handle, and that look asks the guard.
   second.deferred.use(h.paseo);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await second.deferred.settled();
   assert.deepEqual([h.sent.length, (await second.deferred.list())[0]?.state], [0, "discarded"]);
   second.deferred.stop();
   // A queue file from before groups and guards: its message goes out as it always did.
@@ -221,7 +223,7 @@ test("a group and a guard survive a reload; a file written before them loads as 
   h.agents.b = idle();
   const third = await ledger(h, { guard: () => "never asked" }, old);
   third.deferred.use(h.paseo);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await third.deferred.settled();
   assert.deepEqual(h.sent.map((entry) => entry.options.messageId), ["msg-old-1"]);
   third.deferred.stop();
 });

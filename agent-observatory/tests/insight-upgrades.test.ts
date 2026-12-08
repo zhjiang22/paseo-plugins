@@ -10,6 +10,7 @@ import type { SessionTrajectory } from "../shared/trajectory";
 import { InsightManager, type InsightManagerOptions } from "../server/insights";
 import { fitInsightReport, MAX_REPORT_BYTES } from "../server/insight-storage";
 import { fetchTrajectory } from "../server/trajectory";
+import { deferred, reached, watchedManager } from "./insight-wait";
 
 const epoch = Date.parse("2026-09-17T12:00:00Z"), at = new Date(epoch).toISOString();
 const report = (ref = "r3"): InsightReport => ({ summary: "验证已完成，保持当前检查流程。", health: "healthy", confidence: "high",
@@ -21,14 +22,12 @@ const trajectory = (id = "a", start = 0, count = 12): SessionTrajectory => ({ ag
   counts: { userTurns: 3, tools: 3, assistantMessages: 6, toolFailures: 0, errors: 0, observedTurnIds: 3 }, completionEvidence: { kind: "attention_finished", at } });
 const makeJob = (id: string): InsightJob => ({ id, agentId: id, agentTitle: id, projectName: "p", createdAt: at, updatedAt: at, status: "completed", trigger: "manual", stage: "complete", eligibility: null, coverage: null, report: report(), model: "grok-4.6", effort: "xhigh", usage: null, error: null });
 const paseo = {} as PaseoApi;
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
-async function wait(manager: InsightManager, id: string, statuses: InsightJob["status"][] = ["completed", "failed", "skipped", "canceled"]) {
-  for (let index = 0; index < 1000; index++) { const job = (await manager.state()).jobs.find(item => item.id === id); if (job && statuses.includes(job.status)) return job; await new Promise(done => setTimeout(done, 2)); }
-  throw new Error("job did not settle");
-}
+/** Waits on the manager's change events (insight-wait.ts), not the clock: a job's saves fsync and take as long as the disk needs. */
+const wait = (manager: InsightManager, id: string, statuses: InsightJob["status"][] = ["completed", "failed", "skipped", "canceled"]) =>
+  reached(manager, async () => (await manager.state()).jobs.find(item => item.id === id), ...statuses);
 async function fixture(options: InsightManagerOptions = {}) {
   const directory = await mkdtemp(join(tmpdir(), "observatory-ai-upgrade-"));
-  const manager = new InsightManager({ directory, now: () => epoch, findBinary: async () => "/fake", fetch: async (_p, id) => trajectory(id), run: async () => JSON.stringify(report()), ...options });
+  const manager = watchedManager({ directory, now: () => epoch, findBinary: async () => "/fake", fetch: async (_p, id) => trajectory(id), run: async () => JSON.stringify(report()), ...options });
   return { directory, manager, async close() { await manager.close(); await rm(directory, { recursive: true, force: true }); } };
 }
 test("migrates legal legacy history over eight megabytes without losing disabled settings", async () => {

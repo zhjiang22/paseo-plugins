@@ -482,6 +482,10 @@ export class DeferredSend {
   private paseo: DeferredPaseo | null = null;
   private chain: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** The timer set is the look that is due now (`use()` on the first handle), not a later poll. */
+  private dueNow = false;
+  /** Looks nobody awaits: the poll's, and the one a `notify()` sets off. */
+  private readonly looks = new Set<Promise<unknown>>();
   /** One delivery or send now at a time per agent; later calls run after it, so a caller sees its outcome. */
   private readonly inflight = new Map<string, Promise<void>>();
   /** Messages between their claim and the end of their send. */
@@ -532,7 +536,7 @@ export class DeferredSend {
     this.use(paseo);
     if (this.stopped || this.hasMessages === false) return;
     // The hook can run before the snapshot turns idle; the poll covers a later turn of events.
-    const timer = setTimeout(() => void this.flush(agentId).catch((error) => this.log("delivery failed", error)), 400);
+    const timer = setTimeout(() => void this.background(this.flush(agentId).catch((error) => this.log("delivery failed", error))), 400);
     (timer as { unref?: () => void }).unref?.();
   }
 
@@ -541,6 +545,32 @@ export class DeferredSend {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     for (const name of [...this.locks.keys()]) this.closeLock(name);
+  }
+
+  /**
+   * Resolves once the ledger is at rest: the look that is due now has run (the one `use()` asks for on its first handle,
+   * run here at once instead of on its timer), and every look, delivery and send still going on has ended, with its
+   * writes. Later polls and a `notify()` that has not looked yet are not waited for. For a caller that has to know
+   * nothing more will happen by itself: before it removes the ledger's folder, or reads what a reload delivered.
+   */
+  async settled(): Promise<void> {
+    for (;;) {
+      if (this.timer && this.dueNow) {
+        clearTimeout(this.timer);
+        this.timer = null;
+        void this.background(this.tick());
+      }
+      const pending = [...this.looks, ...this.inflight.values()];
+      if (!pending.length) return;
+      await Promise.allSettled(pending);
+    }
+  }
+
+  private background<T>(look: Promise<T>): Promise<T> {
+    this.looks.add(look);
+    const done = () => void this.looks.delete(look);
+    look.then(done, done);
+    return look;
   }
 
   /**
@@ -1431,9 +1461,10 @@ export class DeferredSend {
 
   private schedule(delay: number): void {
     if (this.stopped || this.timer) return;
+    this.dueNow = delay <= 0;
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.tick();
+      void this.background(this.tick());
     }, delay);
     (this.timer as { unref?: () => void }).unref?.();
   }

@@ -4,6 +4,7 @@ import type { PluginHandlerContext } from '@getpaseo/plugin/server';
 import type { BrowserManager } from '../server/browser-manager';
 import { BrowserAgentService } from '../server/service';
 import type { BrowserAction, BrowserSession } from '../shared/browser';
+import { stubProperty } from './stub-property';
 
 type Paseo = PluginHandlerContext['paseo'];
 type Profile = { id: string; name: string; provider: string; model?: string; modeId?: string; thinkingOptionId?: string };
@@ -41,7 +42,9 @@ function fixture(profiles: Profile[], providers: Provider[], existing: { id: str
 
 const ready = (provider: string, models: string[] = []): Provider => ({ provider, status: 'ready', models: models.map((id, index) => ({ id, isDefault: index === 0 })) });
 
-test('a browser Agent uses the selected profile and gets only the shared-browser MCP bridge', async () => {
+test('a browser Agent uses the selected profile and gets only the shared-browser MCP bridge', async (t) => {
+  const { electron, ...nodeVersions } = process.versions;
+  stubProperty(t, process, 'versions', nodeVersions);
   const { service, paseo, created, sent, actions, linked } = fixture(
     [{ id: 'everyday', name: 'Everyday', provider: 'claude', model: 'claude-sonnet-4-5', modeId: 'default' }, { id: 'review', name: 'Review', provider: 'codex', model: 'gpt-5' }],
     [ready('claude', ['claude-sonnet-4-5']), ready('codex', ['gpt-5'])],
@@ -58,6 +61,13 @@ test('a browser Agent uses the selected profile and gets only the shared-browser
   assert.deepEqual(linked, ['agent-1']);
   assert.deepEqual(actions, [{ kind: 'mode', mode: 'agent' }]);
   assert.equal(sent.length, 1, 'one short setup message, no browsing task');
+});
+
+test('Electron starts the shared browser bridge in Node mode', async (t) => {
+  stubProperty(t, process, 'versions', { ...process.versions, electron: '42.0.0' });
+  const { service, paseo, created } = fixture([], [ready('codex', ['model'])]);
+  await service.create(paseo, 'ws-1');
+  assert.deepEqual(created[0].config.mcpServers.server_browser.env, { ELECTRON_RUN_AS_NODE: '1' });
 });
 
 test('without a selection the first usable profile is used, whatever its name', async () => {

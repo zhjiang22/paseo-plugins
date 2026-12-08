@@ -186,7 +186,7 @@ export class BrowserAgentService {
         ...(profile?.thinkingOptionId?{thinkingOptionId:profile.thinkingOptionId}:{}),
         ...(profile?.featureValues?{featureValues:profile.featureValues}:{}),
         systemPrompt:[t('serverAgent.systemPrompt'),t('serverAgent.responseLanguage',{language:currentLanguage()})].join('\n'),
-        mcpServers:{server_browser:{type:'stdio',command:process.execPath,args:[this.manager.bridgePath,this.manager.metadataPath(workspaceId)],alwaysLoad:true}},
+        mcpServers:{server_browser:{type:'stdio',command:process.execPath,args:[this.manager.bridgePath,this.manager.metadataPath(workspaceId)],...(process.versions.electron?{env:{ELECTRON_RUN_AS_NODE:"1"}}:{}),alwaysLoad:true}},
       },
       title:t('serverAgent.sharedTitle'),autoArchive:false,labels:{[label]:workspaceId},
     });

@@ -1054,19 +1054,26 @@ test("a request that first waited for another one with the same content still an
   const { deferred } = await queue(h, { rpcBudgetMs: 400, sendWaitMs: 300 });
   await firstLook(deferred, h);
   const ref = h.paseo.agents.ref;
-  const reads = calls();
+  const reads = calls(), claims = calls();
   h.paseo.agents.ref = (id) => ({ ...ref(id), refresh: async () => { reads.hit(); await new Promise((resolve) => setTimeout(resolve, 250)); return ref(id).refresh(); } });
+  // Every request for the content passes `claimKey`: the first to come takes the claim, one that comes meanwhile waits there.
+  const target = deferred as unknown as { claimKey: (...input: unknown[]) => Promise<unknown> };
+  const claimKey = target.claimKey.bind(deferred);
+  target.claimKey = (...input) => { const outcome = claimKey(...input); claims.hit(); return outcome; };
   const started = Date.now();
   const first = deferred.send({ agentId: "a", text: "same", messageId: "msg-pair-1", key: "pair" }, h.paseo);
+  // The first request holds the claim and reads the agent, which takes 250 ms. Which of two requests sent in one go would
+  // claim first is up to the disk, so the second is sent now: at the same reading of the clock, with the claim taken.
+  await reads.reached(1);
   const second = deferred.send({ agentId: "a", text: "same", messageId: "msg-pair-2", key: "pair" }, h.paseo).then(
     (value) => ({ value, at: Date.now() - started }),
     (error: unknown) => ({ error, at: Date.now() - started }),
   );
-  // The first request reads the agent for 250 ms and asks for a confirmation; the second waited for it all that time.
-  await reads.reached(1);
+  await claims.reached(2);
+  // The second waits for the first, which asks for a confirmation once its read is over.
   t.mock.timers.tick(250);
   assert.equal((await first).status, "confirm");
-  // Now the second reads the agent itself, another 250 ms, with 150 ms of its own budget left.
+  // The first sent nothing, so the second goes on by itself: it reads the agent, another 250 ms, with 150 ms of its budget left.
   await reads.reached(2);
   t.mock.timers.tick(150);
   const answered = await second;

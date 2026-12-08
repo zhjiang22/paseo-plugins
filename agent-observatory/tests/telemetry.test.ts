@@ -419,15 +419,24 @@ test("idle heartbeats never rewrite the ledger; coverage is saved lazily and ide
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test("lazy coverage writes run on their own timer and survive a reload", async () => {
+test("lazy coverage writes run on their own timer and survive a reload", async (t) => {
+  // The store's timers run on node:test's mock clock: its coverage timer fires when the test moves the clock by its 5 ms,
+  // and the test waits for the write that timer starts instead of pausing for it. The test never flushes itself.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const directory = await mkdtemp(join(tmpdir(), "observatory-lazy-coverage-"));
   let now = epoch;
   const store = new TelemetryStore({ directory, now: () => now, writeDelayMs: 60_000, coverageWriteMs: 5 });
   let restored: TelemetryStore | undefined;
   try {
+    const flush = store.flush.bind(store);
+    let write: Promise<void> | null = null;
+    store.flush = () => (write = flush());
     await store.analyticsSnapshot();
     now += 30_000; await store.analyticsSnapshot();
-    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(write, null, "nothing is written before the coverage timer fires");
+    t.mock.timers.tick(5);
+    assert.ok(write, "the coverage timer started a write");
+    await write;
     const saved = JSON.parse(await readFile(join(directory, "telemetry.json"), "utf8"));
     assert.equal(saved.analytics.coverageIntervals.at(-1).end, new Date(now).toISOString());
     await store.close();

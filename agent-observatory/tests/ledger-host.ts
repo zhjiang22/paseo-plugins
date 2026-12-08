@@ -17,6 +17,10 @@ export type Delivery = { text: string; options: { activeTurnBehavior?: "steer" |
  * answer get lost after the server handled it (an RPC timeout). The ledger checks a quick reply's turn as the plugin does
  * (`answeringGuard`), against `turns` (the plugin's telemetry) or, without them, the turn start `observe()` set last (a send
  * that went in starts one).
+ *
+ * The ledger acts only when a test calls it. Its one look of its own, the one it takes as soon as it has a daemon handle, has
+ * run on the empty ledger before this returns; `close()` waits for whatever the ledger still has going before it removes the
+ * folder.
  */
 export async function ledgerHost(initial: AgentState | null, capabilities: SendCapabilities = { steerable: [], slashSteerable: [], bases: {} },
   options: { turns?: Parameters<typeof answeringGuard>[0] } = {}) {
@@ -40,6 +44,8 @@ export async function ledgerHost(initial: AgentState | null, capabilities: SendC
   const turns = options.turns ?? { snapshot: async (agentId: string) => ({ agents: [{ agentId, turnStartedAt: observed }] }) };
   const ledger = new DeferredSend({ file: join(root, "plugin-data", "agent-observatory", "deferred-send.json"), capabilities: () => capabilities, pollMs: 3_600_000, log: () => undefined,
     guard: answeringGuard(turns) });
+  ledger.use(server);
+  await ledger.settled();
   const deliver: DeliverMessage = async input => {
     const answer = await ledger.send({ agentId: "a", ...input }, server);
     if (lostAnswers > 0) { lostAnswers--; throw new Error("rpc timeout"); }
@@ -54,7 +60,7 @@ export async function ledgerHost(initial: AgentState | null, capabilities: SendC
     observe(at: string | null) { observed = at; },
     enqueue: (input: Omit<Parameters<DeferredSend["enqueue"]>[0], "agentId">) => ledger.enqueue({ agentId: "a", ...input }, server),
     list: () => ledger.list({ agentId: "a" }),
-    async close() { ledger.stop(); await rm(root, { recursive: true, force: true }); },
+    async close() { ledger.stop(); await ledger.settled(); await rm(root, { recursive: true, force: true }); },
   };
 }
 export type LedgerHost = Awaited<ReturnType<typeof ledgerHost>>;

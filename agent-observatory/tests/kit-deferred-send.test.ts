@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { lstat, mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,6 +50,20 @@ async function queue(h: ReturnType<typeof host>, options: Partial<ConstructorPar
   const logs: string[] = [];
   const deferred = new DeferredSend({ file, pollMs: 3_600_000, now: h.now, log: (message) => logs.push(message), ...options });
   return { deferred, file, directory, logs };
+}
+
+/** Counts the calls of a fake and lets a test wait for the nth one: the event that the ledger got that far. */
+function calls() {
+  let count = 0;
+  let waiting: { n: number; resolve: () => void }[] = [];
+  return {
+    hit() {
+      count += 1;
+      for (const entry of waiting) if (entry.n <= count) entry.resolve();
+      waiting = waiting.filter((entry) => entry.n > count);
+    },
+    reached: (n: number) => (count >= n ? Promise.resolve() : new Promise<void>((resolve) => { waiting.push({ n, resolve }); })),
+  };
 }
 
 const idle = (extra: Partial<DeferredAgentSnapshot> = {}): DeferredAgentSnapshot => ({ status: "idle", lastUserMessageAt: "2026-10-12T09:00:00.000Z", ...extra });
@@ -216,10 +230,12 @@ test("the queue survives a reload, and an unreadable file is set aside instead o
   const { deferred, file, directory, logs } = await queue(h);
   await deferred.enqueue({ agentId: "a", text: "after reload", messageId: "msg-reload-1" }, h.paseo);
   deferred.stop();
+  await deferred.settled();
   Object.assign(h.agents.a!, { status: "idle", activeTurn: null });
   const reloaded = new DeferredSend({ file, pollMs: 3_600_000, now: h.now, log: (message) => logs.push(message) });
+  // Nobody flushes: the first daemon handle makes the reloaded ledger look by itself, and that look delivers.
   reloaded.use(h.paseo);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await reloaded.settled();
   assert.deepEqual(h.sent.map((entry) => entry.text), ["after reload"]);
   reloaded.stop();
 
@@ -344,21 +360,26 @@ test("「仍然发送」 takes the conversation as it is then; a message after t
   assert.equal(h.sent.length, 0);
 });
 
-test("enqueue answers within its wait even when the send is slow; the send still finishes and is recorded", async () => {
+test("enqueue answers within its wait even when the send is slow; the send still finishes and is recorded", async (t) => {
+  // The ledger's wait runs on a clock this test moves (`budgetClock`): the 50 ms end when it says so, however slow the disk is.
+  budgetClock(t);
   const h = host({ a: idle() });
   const directory = await mkdtemp(join(tmpdir(), "kit-deferred-slow-"));
   const deferred = new DeferredSend({ file: join(directory, "p", "deferred-send.json"), pollMs: 3_600_000, answerWaitMs: 50, now: h.now, log: () => undefined });
-  const release = gate();
+  await firstLook(deferred, h);
+  const sending = gate(), release = gate();
   const ref = h.paseo.agents.ref;
   h.paseo.agents.ref = (id) => {
     const handle = ref(id);
-    return { ...handle, send: async (text, options) => { await release.opened; await handle.send(text, options); } };
+    return { ...handle, send: async (text, options) => { sending.open(); await release.opened; await handle.send(text, options); } };
   };
-  const answered = await deferred.enqueue({ agentId: "a", text: "slow", messageId: "msg-slow-1" }, h.paseo);
-  assert.equal(answered.state, "sending");
+  const answer = deferred.enqueue({ agentId: "a", text: "slow", messageId: "msg-slow-1" }, h.paseo);
+  // The daemon has the message and does not answer; enqueue waits for it until its 50 ms are over.
+  await sending.opened;
+  t.mock.timers.tick(50);
+  assert.equal((await answer).state, "sending");
   release.open();
-  await deferred.flush();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await deferred.settled();
   assert.equal((await deferred.list())[0]?.state, "sent");
   assert.equal(h.sent.length, 1);
   deferred.stop();
@@ -451,7 +472,7 @@ test("a lock held by another process makes the queue wait; it is free again once
   const h = host({ a: running() });
   const { deferred, directory } = await queue(h);
   await deferred.enqueue({ agentId: "a", text: "x", messageId: "msg-proc-lock" }, h.paseo);
-  await new Promise((resolve) => setTimeout(resolve, 50)); // the queue's first look, while the agent still runs
+  await deferred.settled(); // the queue's first look, while the agent still runs
   await mkdir(join(directory, ".deferred-send-locks"), { recursive: true });
   const holder = spawn(process.execPath, ["--input-type=module", "-e", [
     `import { DatabaseSync } from "node:sqlite";`,
@@ -528,7 +549,7 @@ test("a lock file that cannot be used never lets a message out unguarded; after 
   const h = host({ a: running() });
   const { deferred, directory } = await queue(h);
   await deferred.enqueue({ agentId: "a", text: "x", messageId: "msg-bad-lock" }, h.paseo);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await deferred.settled(); // the queue's first look, while the agent still runs
   await mkdir(join(directory, ".deferred-send-locks"), { recursive: true });
   await writeFile(join(directory, ".deferred-send-locks", "a.lock.db"), "this is not a database, it only looks like one".repeat(200));
   Object.assign(h.agents.a!, { status: "idle", activeTurn: null });
@@ -861,17 +882,31 @@ test("sending now waits a little for another ledger's send to the same agent, th
   deferred.stop();
 });
 
+/**
+ * A clock the test moves, for tests of the ledger's time budgets: `setTimeout` and `Date` are node:test's mocks from here
+ * to the end of the test, so a budget of some hundred milliseconds ends exactly when the test calls `tick`, and real time
+ * spent on the disk or waiting for the CPU counts for nothing.
+ */
+function budgetClock(t: TestContext): void {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+}
+/** The ledger's look on its first daemon handle, taken here on the empty ledger: later it only acts when the test calls it. */
+async function firstLook(deferred: DeferredSend, h: ReturnType<typeof host>): Promise<void> {
+  deferred.use(h.paseo);
+  await deferred.settled();
+}
+
 // Third review round (codex-deferred r3): the plan follows the agent read last, a rebuilt timeline is not proof of
 // absence, every call that answers an RPC answers in time, and host errors read in Chinese.
 test("the daemon's capabilities are read before the agent: an approval that shows up meanwhile is asked about (r3-F2)", async () => {
   const h = host({ a: idle({ provider: "grok" }) });
-  let release!: () => void;
-  const slow = new Promise<void>((resolve) => { release = resolve; });
-  const { deferred } = await queue(h, { capabilities: async () => { await slow; return {}; } });
+  const reading = gate(), slow = gate();
+  const { deferred } = await queue(h, { capabilities: async () => { reading.open(); await slow.opened; return {}; } });
   const answer = deferred.send({ agentId: "a", text: "go", messageId: "msg-caps-slow" }, h.paseo);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  // While the capabilities are being read, the agent starts a turn that asks for an approval.
+  await reading.opened;
   Object.assign(h.agents.a!, { status: "running", activeTurn: { turnId: "t9" }, pendingPermissions: [{ id: "new-approval" }] });
-  release();
+  slow.open();
   const result = await answer;
   assert.equal(result.status, "confirm");
   assert.equal(h.sent.length, 0);
@@ -903,15 +938,26 @@ test("a timeline rebuilt from the provider's history (no client ids) is not take
   assert.equal(h.sent.length, 1);
 });
 
-test("calls that answer an RPC answer within their budget, and nothing goes out after they gave up (r3-F4)", async () => {
+test("calls that answer an RPC answer within their budget, and nothing goes out after they gave up (r3-F4)", async (t) => {
+  // Budgets and the fake daemon's delays run on a clock this test moves (`budgetClock`): a budget ends when the test says
+  // so, never because the disk was slow, and the times below are exact.
+  budgetClock(t);
   const h = host({ a: idle({ provider: "claude" }), b: idle({ provider: "claude" }) });
   const { deferred } = await queue(h, { rpcBudgetMs: 200 });
+  await firstLook(deferred, h);
   const ref = h.paseo.agents.ref;
-  h.paseo.agents.ref = (id) => ({ ...ref(id), refresh: async () => { await new Promise((resolve) => setTimeout(resolve, 400)); return ref(id).refresh(); } });
+  const reads = calls(), read = gate();
+  h.paseo.agents.ref = (id) => ({ ...ref(id), refresh: async () => { reads.hit(); await new Promise((resolve) => setTimeout(resolve, 400)); read.open(); return ref(id).refresh(); } });
   const started = Date.now();
-  await assert.rejects(deferred.send({ agentId: "a", text: "late", messageId: "msg-budget-1" }, h.paseo), /超时/);
-  assert.ok(Date.now() - started < 1_000);
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  const late = deferred.send({ agentId: "a", text: "late", messageId: "msg-budget-1" }, h.paseo);
+  // The request waits for the agent, whose read takes 400 ms. After 200 ms its budget is over and it answers.
+  await reads.reached(1);
+  t.mock.timers.tick(200);
+  await assert.rejects(late, /超时/);
+  assert.equal(Date.now() - started, 200, "answered at the end of its budget, while the read was still going on");
+  t.mock.timers.tick(200);
+  await read.opened;
+  await deferred.settled();
   assert.equal(h.sent.length, 0, "the slow read finished later, but nothing was sent");
   assert.deepEqual(await deferred.list(), []);
 
@@ -919,14 +965,23 @@ test("calls that answer an RPC answer within their budget, and nothing goes out 
   h.paseo.agents.ref = (id) => ({ ...ref(id), send: async () => { throw unknownOutcome(); } });
   assert.equal((await deferred.send({ agentId: "b", text: "far", messageId: "msg-budget-2" }, h.paseo)).status, "held");
   const later = new Date(h.now() + 1_000).toISOString();
+  const pages = calls();
   h.paseo.agents.ref = (id) => ({
     ...ref(id),
-    timeline: { refetch: async () => { await new Promise((resolve) => setTimeout(resolve, 80)); return { entries: [{ item: { type: "tool_call" }, timestamp: later }], hasOlder: true, startCursor: { epoch: "e", seq: 1 } }; } },
+    timeline: { refetch: async () => { pages.hit(); await new Promise((resolve) => setTimeout(resolve, 80)); return { entries: [{ item: { type: "tool_call" }, timestamp: later }], hasOlder: true, startCursor: { epoch: "e", seq: 1 } }; } },
   });
   h.tick(121_000);
   const begun = Date.now();
-  const view = await deferred.resume("msg-budget-2", h.paseo);
-  assert.ok(Date.now() - begun < 1_000);
+  const resuming = deferred.resume("msg-budget-2", h.paseo);
+  // Every page takes 80 ms and has an older one: the third is still being read when the 200 ms are over.
+  await pages.reached(1);
+  t.mock.timers.tick(80);
+  await pages.reached(2);
+  t.mock.timers.tick(80);
+  await pages.reached(3);
+  t.mock.timers.tick(40);
+  const view = await resuming;
+  assert.equal(Date.now() - begun, 200, "answered at the end of its budget, in the middle of the third page");
   assert.equal(view?.state, "held");
   assert.match(view?.note ?? "", /读不到会话记录/);
 });
@@ -968,38 +1023,55 @@ test("words like these from before the first send are an earlier message, not pr
   assert.equal(h.sent.length, 0);
 });
 
-test("a ledger write that ends past the request's budget takes the record back: nothing goes out (r4-F1)", async () => {
+test("a ledger write that ends past the request's budget takes the record back: nothing goes out (r4-F1)", async (t) => {
+  budgetClock(t);
   const h = host({ a: idle({ provider: "claude" }) });
   const { deferred } = await queue(h, { rpcBudgetMs: 150 });
+  await firstLook(deferred, h);
   const target = deferred as unknown as { change: (update: unknown) => Promise<unknown> };
   const change = target.change.bind(deferred);
   let slow = true;
+  const written = gate();
   target.change = async (update) => {
     const result = await change(update);
-    if (slow) { slow = false; await new Promise((resolve) => setTimeout(resolve, 300)); }
+    if (slow) { slow = false; written.open(); await new Promise((resolve) => setTimeout(resolve, 300)); }
     return result;
   };
-  const answer = await deferred.send({ agentId: "a", text: "too late", messageId: "msg-late-1" }, h.paseo);
+  const sending = deferred.send({ agentId: "a", text: "too late", messageId: "msg-late-1" }, h.paseo);
+  // The message's record is in the ledger, but the write takes 300 ms more to answer: twice the request's budget.
+  await written.opened;
+  t.mock.timers.tick(300);
+  const answer = await sending;
   assert.equal(answer.status, "busy");
   assert.equal(h.sent.length, 0);
   assert.deepEqual(await deferred.list(), [], "the record was taken back: the same id can be sent again");
   assert.equal((await deferred.send({ agentId: "a", text: "too late", messageId: "msg-late-1" }, h.paseo)).status, "sent");
 });
 
-test("a request that first waited for another one with the same content still answers within its own budget (r4-F1)", async () => {
+test("a request that first waited for another one with the same content still answers within its own budget (r4-F1)", async (t) => {
+  budgetClock(t);
   const h = host({ a: running({ provider: "grok" }) });
   const { deferred } = await queue(h, { rpcBudgetMs: 400, sendWaitMs: 300 });
+  await firstLook(deferred, h);
   const ref = h.paseo.agents.ref;
-  h.paseo.agents.ref = (id) => ({ ...ref(id), refresh: async () => { await new Promise((resolve) => setTimeout(resolve, 250)); return ref(id).refresh(); } });
+  const reads = calls();
+  h.paseo.agents.ref = (id) => ({ ...ref(id), refresh: async () => { reads.hit(); await new Promise((resolve) => setTimeout(resolve, 250)); return ref(id).refresh(); } });
   const started = Date.now();
   const first = deferred.send({ agentId: "a", text: "same", messageId: "msg-pair-1", key: "pair" }, h.paseo);
   const second = deferred.send({ agentId: "a", text: "same", messageId: "msg-pair-2", key: "pair" }, h.paseo).then(
     (value) => ({ value, at: Date.now() - started }),
     (error: unknown) => ({ error, at: Date.now() - started }),
   );
+  // The first request reads the agent for 250 ms and asks for a confirmation; the second waited for it all that time.
+  await reads.reached(1);
+  t.mock.timers.tick(250);
   assert.equal((await first).status, "confirm");
+  // Now the second reads the agent itself, another 250 ms, with 150 ms of its own budget left.
+  await reads.reached(2);
+  t.mock.timers.tick(150);
   const answered = await second;
-  assert.ok(answered.at < 400 + 200, `answered after ${answered.at} ms`);
+  assert.equal(answered.at, 400, "answered when its own 400 ms were over");
+  assert.ok("error" in answered && /超时/.test(String(answered.error)), "it says the agent could not be read in time");
   assert.equal(h.sent.length, 0);
 });
 

@@ -7,6 +7,8 @@
 - 地址栏有时停在旧地址：输入框获得焦点或留有未提交的输入时错过一次地址变化，之后就一直不再同步。现在地址栏空闲时总是显示当前页面地址，失焦时也会同步；未提交的输入保留到页面跳转为止。
 - 页面跳转、点击、切换标签页后画面不再先变黑：上一幅画面留在原处（不可点击，显示「正在获取画面…」），直到新画面加载完；画面图片关掉 Android 默认的 300 ms 淡入。
 - Android 上手动控制页面时，在画面上左右滑不再拉出 Paseo 的侧边抽屉：画面放进原生 ScrollView 抢先接管拖动，画面本身由原生驱动的反向位移固定不动，松手后换算成一次页面滚动。由 `client/swipe-shield.tsx` 实现。
+- Windows 主机（#49）：daemon 跑在 Electron 里时，MCP 桥和 Playwright MCP 以 Node 模式启动（`ELECTRON_RUN_AS_NODE=1`）；Chromium 也到 `%LOCALAPPDATA%\ms-playwright` 里找；`setup-runtime.mjs` 用 `npm.cmd` 安装运行时。
+- Windows 没有 `/proc`，`session.json` 里记录的 Chromium 是否还是本插件的，改问 PowerShell：进程属于当前用户（同一 SID），命令行里有完整的 `--user-data-dir=<工作区>\profile` 和 `--remote-debugging-address=127.0.0.1` 两个参数。插件因此能在 daemon 崩溃后认出遗留的 Chromium：保留它的 `session.json`，归档或清理时先停掉它，再删 Profile。MCP 桥确认过的进程 30 秒内不再重复询问（每次仍先探测进程是否还在；进程号变了、探测失败或 PowerShell 没确认时都重新询问），不再每个控制请求都启动一次 PowerShell。
 
 ## 0.13.5 - 2026-11-22
 

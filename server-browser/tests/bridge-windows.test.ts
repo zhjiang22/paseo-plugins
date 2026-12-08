@@ -11,10 +11,10 @@ import { bridgeScript } from '../server/bridge-source';
 import { BUDGETS } from '../server/budgets';
 import { isBrowserCommandLine, ownedCommandLineScript } from '../server/windows-process';
 
-// The bridge's Windows check, run on this host. A preload makes the bridge process alone say it is on Windows and lets the
-// test move that process's clock. %SystemRoot% leads to a stand-in for powershell.exe: it notes each run and its arguments,
-// then prints the command line the test chose. The "Chromium" is a plain process without any Profile argument, so the
-// /proc check would refuse it. On real Windows the stand-ins cannot run.
+// The bridge's Windows check, run on this host. A preload makes the bridge process alone say it is on Windows and gives it
+// a clock that stands still until the test moves it. %SystemRoot% leads to a stand-in for powershell.exe: it notes each run
+// and its arguments, then prints the command line the test chose. The "Chromium" is a plain process without any Profile
+// argument, so the /proc check would refuse it. On real Windows the stand-ins cannot run.
 const skip = process.platform === 'win32';
 const fakeMcp = `import {createInterface} from 'node:readline';
 createInterface({input:process.stdin}).on('line',line=>{const message=JSON.parse(line);if(message.id===undefined)return;
@@ -36,13 +36,13 @@ async function fixture(t: TestContext, folder = 'paseo bridge windows ') {
   await writeFile(cli, fakeMcp); await writeFile(file('bridge.mjs'), bridgeScript(file('runtime')));
   await writeFile(powershell, `#!/bin/sh\necho run >> '${file('runs')}'\nprintf '%s\\n' "$@" > '${file('arguments')}'\ncat '${file('commandline')}'\nexit "$(cat '${file('status')}')"\n`, { mode: 0o700 });
   await writeFile(file('preload.cjs'), `Object.defineProperty(process,'platform',{value:'win32'});
-const {readFileSync}=require('node:fs'),now=Date.now;
-Date.now=()=>now()+Number(readFileSync(${JSON.stringify(file('clock'))},'utf8'));\n`);
+const {readFileSync}=require('node:fs'),started=Date.now();
+Date.now=()=>started+Number(readFileSync(${JSON.stringify(file('clock'))},'utf8'));\n`);
   await writeFile(file('runs'), '');
   /** What PowerShell prints from now on, and its exit status. */
   const says = async (line: string, status = 0) => { await writeFile(file('commandline'), line); await writeFile(file('status'), String(status)); };
-  /** The bridge's clock, in milliseconds ahead of this host's. */
-  const clock = (ahead: number) => writeFile(file('clock'), String(ahead));
+  /** The bridge's clock, in milliseconds since the bridge started. It only moves here. */
+  const clock = (elapsed: number) => writeFile(file('clock'), String(elapsed));
   await clock(0);
   const runs = async () => (await readFile(file('runs'), 'utf8')).split('\n').filter(Boolean).length;
   const asked = async () => (await readFile(file('arguments'), 'utf8')).trimEnd().split('\n');
@@ -62,7 +62,8 @@ Date.now=()=>now()+Number(readFileSync(${JSON.stringify(file('clock'))},'utf8'))
     await once(child, 'spawn');
     return child;
   };
-  const connect = (browserPid: number) => writeFile(path.join(data, 'session.json'), JSON.stringify({ version: 2, workspaceId: 'workspace', endpoint, token: 'test-token', cdpEndpoint: 'http://127.0.0.1:9', mcpCli: cli, artifactDir: path.join(data, 'artifacts'), workspaceDirectory: null, browserPid, epoch: 1 }));
+  /** session.json as the plugin writes it: every browser it starts gets a new token and epoch. */
+  const connect = (browserPid: number, session = { token: 'test-token', epoch: 1 }) => writeFile(path.join(data, 'session.json'), JSON.stringify({ version: 2, workspaceId: 'workspace', endpoint, cdpEndpoint: 'http://127.0.0.1:9', mcpCli: cli, artifactDir: path.join(data, 'artifacts'), workspaceDirectory: null, browserPid, ...session }));
   const start = () => {
     const child = spawn(process.execPath, ['--require', file('preload.cjs'), file('bridge.mjs'), path.join(data, 'session.json')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, SystemRoot: root } });
     const stop = async () => { if (child.exitCode !== null || child.signalCode !== null) return; child.stdin.end(); const timer = setTimeout(() => child.kill('SIGKILL'), 5000); await once(child, 'exit'); clearTimeout(timer); };
@@ -126,17 +127,17 @@ test('on Windows the bridge asks PowerShell once per browser process, again afte
   // Every control request reads session.json again; PowerShell is not started again for the same process …
   for (let index = 0; index < 3; index++) assert.equal(await bridge.control(), true);
   assert.equal((await bridge.request('tools/list')).error, undefined);
-  await clock(ttl - 10_000); assert.equal(await bridge.control(), true);
+  await clock(ttl - 1); assert.equal(await bridge.control(), true);
   assert.equal(await runs(), 1);
   assert.deepEqual(controls, Array(4).fill('/diagnostics Bearer test-token'));
   // … until processCheckMs has passed.
-  await clock(ttl + 10_000); assert.equal(await bridge.control(), true);
+  await clock(ttl); assert.equal(await bridge.control(), true);
   assert.equal(await runs(), 2);
   // session.json names another process: asked at once.
   await connect(second.pid!); assert.equal(await bridge.control(), true);
   assert.equal(await runs(), 3); assert.equal((await asked())[3], ownedCommandLineScript(second.pid!));
   // A refusal is not kept: PowerShell is asked on every call, and the browser counts again as soon as it confirms.
-  await clock(2 * ttl + 20_000); await says(notepad);
+  await clock(2 * ttl); await says(notepad);
   assert.equal(await bridge.control(), false); assert.equal(await bridge.control(), false);
   assert.equal(await runs(), 5);
   await says(owned); assert.equal(await bridge.control(), true); assert.equal(await bridge.control(), true);
@@ -149,4 +150,27 @@ test('on Windows the bridge asks PowerShell once per browser process, again afte
   assert.equal(await runs(), 7);
   await connect(second.pid!); assert.equal(await bridge.control(), true);
   assert.equal(await runs(), 8);
+});
+
+test('on Windows a reused process id counts no longer than processCheckMs, and not at all once session.json describes another browser session', { skip, timeout: 60_000 }, async t => {
+  const { profile, says, clock, runs, standIn, connect, start } = await fixture(t);
+  const owned = commandLine(`"--user-data-dir=${profile}"`, debugging), ttl = BUDGETS.processCheckMs;
+  const pid = (await standIn()).pid!;
+  await says(owned); await connect(pid, { token: 'token-1', epoch: 1 });
+  const bridge = start();
+  assert.equal((await bridge.request('initialize', initialize)).error, undefined);
+  // The Chromium ends and its process id goes to another program. Until the answer runs out the bridge does not ask …
+  await says(notepad);
+  await clock(ttl - 1); assert.equal(await bridge.control(), true);
+  assert.equal(await runs(), 1);
+  // … and then it refuses.
+  await clock(ttl); assert.equal(await bridge.control(), false);
+  assert.equal(await runs(), 2);
+  // A session.json with the same process id and another token or epoch is another browser session: asked right away.
+  for (const [step, session] of [{ token: 'token-2', epoch: 1 }, { token: 'token-2', epoch: 2 }].entries()) {
+    await says(owned); assert.equal(await bridge.control(), true);
+    await says(notepad); await connect(pid, session);
+    assert.equal(await bridge.control(), false, JSON.stringify(session));
+    assert.equal(await runs(), 4 + 2 * step);
+  }
 });

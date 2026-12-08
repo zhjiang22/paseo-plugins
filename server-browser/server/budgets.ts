@@ -19,8 +19,11 @@ export const BUDGETS = {
   mcpCallMs: 90_000,
   /** Bridge: the tab list and selection the bridge sends Playwright MCP before each call. */
   mcpInternalMs: 30_000,
-  /** Bridge, on Windows: a browser process PowerShell confirmed as the plugin's own is not asked about again for this long. */
-  processCheckMs: 30_000,
+  /**
+   * Bridge, on Windows: a browser process PowerShell confirmed as the plugin's own is not asked about again for this long.
+   * Long enough for the several times one tool call reads session.json, short because Windows reuses process ids.
+   */
+  processCheckMs: 5_000,
   /** Server: a lease that is not renewed within this time is revoked. Longer than one MCP call plus a release. */
   leaseTtlMs: 120_000,
   /** Server: reading a page title. */

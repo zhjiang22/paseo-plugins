@@ -11,6 +11,7 @@ import type { SuggestionJob, SuggestionReport } from "../shared/insight-overview
 import { InsightStorage } from "../server/insight-storage";
 import { InsightManager, type InsightManagerOptions } from "../server/insights";
 import { GrokTurnLimitError } from "../server/grok-runner";
+import { deferred, until, watchedManager } from "./insight-wait";
 
 // opus-F72's other half (s5's runner throws GrokTurnLimitError on "max turns reached"): server/insights.ts gives that
 // failure the same one compact retry as a report that fails its checks, for analyses and suggestions alike.
@@ -37,26 +38,24 @@ async function fixture(options: InsightManagerOptions = {}, seeded: InsightJob[]
     const storage = new InsightStorage(directory), settings = { autoEnabled: false, minTurns: 3, minTools: 3, cooldownHours: 6, runner: { kind: "grok" as const } };
     await storage.saveSettings(settings); await storage.save({ settings, jobs: seeded, cooldowns: {}, activity: {}, revision: 1 }); await storage.close();
   }
-  const manager = new InsightManager({ directory, findBinary: async () => "/fake/grok", fetch: async () => trajectory(), run: async () => output(), ...options });
+  // Waits follow the manager's change events (`until`, see insight-wait.ts) or an event the fake runner raises, never the clock.
+  const manager = watchedManager({ directory, findBinary: async () => "/fake/grok", fetch: async () => trajectory(), run: async () => output(), ...options });
   return { manager, async close() { await manager.close(); await rm(directory, { recursive: true, force: true }); } };
-}
-async function until<T>(read: () => Promise<T | null | undefined>, done: (value: T) => boolean): Promise<T> {
-  for (let n = 0; n < 10_000; n++) { const value = await read(); if (value && done(value)) return value; await tick(); }
-  throw new Error("the fake runner did not settle");
 }
 const seed = (id: string): InsightJob => ({ id, agentId: id, agentTitle: id, projectName: "Project", createdAt: new Date(Date.now() - 3_600_000).toISOString(), updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
   status: "completed", trigger: "manual", stage: "完成", eligibility: null, coverage: null, report: report(), model: "grok-4.7", effort: "xhigh", usage: null, error: null });
 
 test("max turns reached retries once with the compact evidence and completes (opus-F72)", async () => {
-  let calls = 0, release!: () => void; const prompts: string[] = [], held = new Promise<void>(resolve => { release = resolve; });
-  const f = await fixture({ run: async ({ prompt }) => { prompts.push(prompt); if (++calls === 1) throw new GrokTurnLimitError(3); await held; return output(); } });
+  let calls = 0, release!: () => void; const prompts: string[] = [], held = new Promise<void>(resolve => { release = resolve; }), retried = deferred();
+  const f = await fixture({ run: async ({ prompt }) => { prompts.push(prompt); if (++calls === 1) throw new GrokTurnLimitError(3); retried.resolve(); await held; return output(); } });
   try {
     const job = await f.manager.start(paseo, "agent-a");
     // While the retry runs, the job says why it is running again.
-    const retrying = await until(async () => calls === 2 ? (await f.manager.state()).jobs.find(item => item.id === job.id) : null, () => true);
-    assert.equal(retrying.status, "analyzing"); assert.equal(retrying.stage, "Grok 用完轮次仍没有报告，使用精简证据重试一次");
+    await retried.promise;
+    const retrying = (await f.manager.state()).jobs.find(item => item.id === job.id);
+    assert.equal(retrying?.status, "analyzing"); assert.equal(retrying?.stage, "Grok 用完轮次仍没有报告，使用精简证据重试一次");
     release();
-    const done = await until(async () => (await f.manager.state()).jobs.find(item => item.id === job.id), current => current.status === "completed" || current.status === "failed");
+    const done = await until(f.manager, async () => (await f.manager.state()).jobs.find(item => item.id === job.id), current => current.status === "completed" || current.status === "failed");
     assert.equal(done.status, "completed"); assert.equal(calls, 2);
     assert.match(prompts[1]!, /上一次报告/, "the retry carries the compact evidence");
   } finally { release(); await f.close(); }
@@ -67,17 +66,18 @@ test("a second turn limit fails in Chinese; an abort is never retried", async ()
   const f = await fixture({ run: async () => { calls++; throw new GrokTurnLimitError(3); } });
   try {
     const job = await f.manager.start(paseo, "agent-a");
-    const done = await until(async () => (await f.manager.state()).jobs.find(item => item.id === job.id), current => current.status === "failed" || current.status === "completed");
+    const done = await until(f.manager, async () => (await f.manager.state()).jobs.find(item => item.id === job.id), current => current.status === "failed" || current.status === "completed");
     assert.equal(done.status, "failed"); assert.equal(calls, 2, "one retry, no more");
     assert.match(done.error ?? "", /Grok 用完 3 轮仍没有给出报告/);
   } finally { await f.close(); }
-  let started = 0;
-  const g = await fixture({ run: ({ signal }) => new Promise<string>((_resolve, reject) => { started++; signal.addEventListener("abort", () => reject(new GrokTurnLimitError(3))); }) });
+  let started = 0; const running = deferred();
+  const g = await fixture({ run: ({ signal }) => new Promise<string>((_resolve, reject) => { started++; running.resolve(); signal.addEventListener("abort", () => reject(new GrokTurnLimitError(3))); }) });
   try {
     const job = await g.manager.start(paseo, "agent-a");
-    await until(async () => started ? (await g.manager.state()).jobs.find(item => item.id === job.id) : null, current => current.status === "analyzing");
+    await running.promise;
+    assert.equal((await g.manager.state()).jobs.find(item => item.id === job.id)?.status, "analyzing");
     await g.manager.cancel(job.id);
-    const canceled = await until(async () => (await g.manager.state()).jobs.find(item => item.id === job.id), current => current.status === "canceled");
+    const canceled = await until(g.manager, async () => (await g.manager.state()).jobs.find(item => item.id === job.id), current => current.status === "canceled");
     assert.equal(canceled.status, "canceled"); await tick(); assert.equal(started, 1, "a canceled run is not retried");
   } finally { await g.close(); }
 });
@@ -87,7 +87,7 @@ test("a suggestion run that hits the turn limit is retried once with the compact
   const f = await fixture({ run: async ({ prompt }) => { prompts.push(prompt); if (++calls === 1) throw new GrokTurnLimitError(3); return JSON.stringify(suggestion); } }, [seed("first"), seed("second")]);
   try {
     const job = await f.manager.suggest(paseo, 7);
-    const done = await until<SuggestionJob>(async () => (await f.manager.suggestions(job.id)).job, current => !["queued", "collecting", "analyzing"].includes(current.status));
+    const done = await until<SuggestionJob>(f.manager, async () => (await f.manager.suggestions(job.id)).job, current => !["queued", "collecting", "analyzing"].includes(current.status));
     assert.equal(done.status, "completed"); assert.equal(calls, 2);
     assert.match(prompts[1]!, /上次输出未通过结构或引用检查/, "the second prompt is the compact one");
   } finally { await f.close(); }

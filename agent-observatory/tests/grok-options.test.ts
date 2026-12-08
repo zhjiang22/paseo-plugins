@@ -7,8 +7,8 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { SessionTrajectory } from "../shared/trajectory";
 import { GROK_EFFORTS, insightRunnerSchema, insightSettingsSchema, type InsightReport } from "../shared/insights";
 import { BUILTIN_INSIGHT_RUNNER, GROK_RUNNER_DETAIL, InsightRunnerRegistry } from "../server/insight-runner";
-import { InsightManager } from "../server/insights";
 import { runGrokAnalysis, type GrokRunOptions } from "../server/grok-runner";
+import { reached, watchedManager } from "./insight-wait";
 
 const paseo = {} as PaseoApi;
 function trajectory(): SessionTrajectory {
@@ -46,19 +46,19 @@ test("the analysis passes the saved Grok model and effort to the CLI, and the se
   const directory = await mkdtemp(join(tmpdir(), "observatory-grok-options-"));
   await writeFile(join(directory, "insight-settings.json"), JSON.stringify({ version: 2, settings: { autoEnabled: true, minTurns: 3, minTools: 3, cooldownHours: 6, runner: { kind: "grok" } } }));
   const calls: GrokRunOptions[] = [];
-  let manager = new InsightManager({ directory, findBinary: async () => "/fake/grok", fetch: async () => trajectory(), run: async options => { calls.push(options); return output(); } });
+  let manager = watchedManager({ directory, findBinary: async () => "/fake/grok", fetch: async () => trajectory(), run: async options => { calls.push(options); return output(); } });
   try {
     const state = await manager.state();
     assert.deepEqual(state.settings.runner, { kind: "grok" }); assert.equal((await manager.list()).runnerLabel, "Grok 4.7 · xhigh");
     const first = await manager.start(paseo, "agent-a");
-    for (let index = 0; index < 200 && (await manager.state()).jobs.find(job => job.id === first.id)?.status !== "completed"; index++) await new Promise(resolve => setTimeout(resolve, 2));
+    await reached(manager, async () => (await manager.state()).jobs.find(job => job.id === first.id), "completed");
     assert.deepEqual([calls[0].model, calls[0].effort], ["grok-4.7", "xhigh"]);
     assert.deepEqual([(await manager.state()).jobs[0].model, (await manager.state()).jobs[0].effort], ["grok-4.7", "xhigh"]);
     await manager.close();
     // Reading and saving an unchanged choice keeps the file's runner exactly as it was.
     assert.deepEqual(JSON.parse(await readFile(join(directory, "insight-settings.json"), "utf8")).settings.runner, { kind: "grok" });
 
-    manager = new InsightManager({ directory, findBinary: async () => "/fake/grok", fetch: async () => trajectory(), run: async options => { calls.push(options); return output(); } });
+    manager = watchedManager({ directory, findBinary: async () => "/fake/grok", fetch: async () => trajectory(), run: async options => { calls.push(options); return output(); } });
     await manager.configure({ runner: { kind: "grok", model: "grok-4.6", effort: "medium" } });
     assert.equal((await manager.list()).runnerLabel, "Grok 4.6 · medium");
     const runners = await manager.runners({ config: { get: async () => ({ config: { providers: {}, agentProfiles: [] } }) }, providers: { snapshot: async () => ({ entries: [] }) } } as unknown as PaseoApi);
@@ -66,7 +66,7 @@ test("the analysis passes the saved Grok model and effort to the CLI, and the se
     // Says what really happens (opus-F71, opus-F72): Grok does keep a session per run, which the observatory deletes.
     assert.equal(runners.builtin.detail, GROK_RUNNER_DETAIL); assert.match(runners.builtin.detail ?? "", /拒绝/); assert.match(runners.builtin.detail ?? "", /删除/);
     const second = await manager.start(paseo, "agent-b");
-    for (let index = 0; index < 200 && (await manager.state()).jobs.find(job => job.id === second.id)?.status !== "completed"; index++) await new Promise(resolve => setTimeout(resolve, 2));
+    await reached(manager, async () => (await manager.state()).jobs.find(job => job.id === second.id), "completed");
     assert.deepEqual([calls[1].model, calls[1].effort], ["grok-4.6", "medium"]);
     const job = (await manager.state()).jobs.find(item => item.id === second.id)!;
     assert.deepEqual([job.model, job.effort, job.runner?.label], ["grok-4.6", "medium", "Grok 4.6 · medium"]);

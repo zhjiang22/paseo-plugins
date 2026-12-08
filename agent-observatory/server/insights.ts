@@ -35,6 +35,8 @@ export interface InsightManagerOptions {
    * automatic suggestions in the background (grok-F3). Null or absent: UTC days, which the job then says.
    */
   zone?: () => string | null;
+  /** Called after every change to a job or the settings, lazy turn counters included. Tests wait on it instead of polling. */
+  onChange?: () => void;
 }
 export class InsightManager {
   private settings = structuredClone(defaults);
@@ -56,6 +58,7 @@ export class InsightManager {
   private readonly fetch: typeof fetchTrajectory;
   private readonly findBinary: typeof findGrokBinary;
   private readonly zone: () => string | null;
+  private readonly onChange: (() => void) | undefined;
   private binary: string | null = null;
   private ready: Promise<void>;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -70,7 +73,7 @@ export class InsightManager {
     this.storage = new InsightStorage(options.directory ?? telemetryDirectory());
     this.suggestionStorage = new SuggestionStorage(options.directory ?? telemetryDirectory()); this.now = options.now ?? Date.now;
     this.run = options.run ?? runGrokAnalysis; this.fetch = options.fetch ?? fetchTrajectory; this.findBinary = options.findBinary ?? findGrokBinary;
-    this.zone = options.zone ?? (() => null);
+    this.zone = options.zone ?? (() => null); this.onChange = options.onChange;
     this.ready = this.initialize();
   }
   private async initialize() {
@@ -136,7 +139,7 @@ export class InsightManager {
   private iso() { return new Date(this.now()).toISOString(); }
   /** Job changes persist promptly; turn-activity counters only feed freshness hints and are saved lazily. */
   private changed(lazy = false) {
-    this.revision++;
+    this.revision++; this.onChange?.();
     if (this.closed || this.saveTimer && (lazy || !this.saveLazy)) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveLazy = lazy;
@@ -243,6 +246,8 @@ export class InsightManager {
     const index = trigger === "manual" ? this.queue.findIndex(item => this.queuedJob(item)?.trigger === "auto") : -1;
     if (index < 0) this.queue.push(entry); else this.queue.splice(index, 0, entry);
   }
+  /** Resolves once nothing in the queue is running or waiting and the save after its last job has ended. */
+  async idle() { await this.ready; while (this.processing) await this.processing; }
   private kick() { if (this.processing || this.closed) return; this.processing = this.drain().finally(() => { this.processing = null; if (this.queue.length && !this.closed) this.kick(); }); }
   private async drain() {
     while (this.queue.length && !this.closed) {

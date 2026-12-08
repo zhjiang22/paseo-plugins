@@ -3,7 +3,6 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as tick } from "node:timers/promises";
 import type { PaseoApi } from "@getpaseo/client";
 import { getInsightOverview, startInsightSuggestions, suggestionJobSchema, suggestionWindowNote, type SuggestionJob, type SuggestionReport } from "../shared/insight-overview";
 import type { InsightJob, InsightReport } from "../shared/insights";
@@ -13,6 +12,7 @@ import { InsightManager, registerInsights } from "../server/insights";
 import { InsightStorage } from "../server/insight-storage";
 import { statsZone } from "../server/stats-types";
 import { deviceZone } from "../server/analytics";
+import { until, watchedManager } from "./insight-wait";
 
 // 智能分析's 7 / 30 days are the device's local days (grok-F3), across the 2026-11-01 and 2027-03-14 US changes.
 const at = (iso: string) => Date.parse(iso), iso = (time: number) => new Date(time).toISOString();
@@ -105,13 +105,12 @@ async function manager(zone?: () => string | null) {
   const directory = await mkdtemp(join(tmpdir(), "insight-zone-")), storage = new InsightStorage(directory);
   const settings = { autoEnabled: true, minTurns: 3, minTools: 3, cooldownHours: 6, runner: { kind: "grok" as const } };
   await storage.saveSettings(settings); await storage.save({ settings, jobs: [job("old1", winter - 3_600_000), job("old2", winter - 7_200_000)], cooldowns: {}, activity: {}, revision: 1 }); await storage.close();
-  const instance = new InsightManager({ directory, now: () => winter, findBinary: async () => "/fake/grok", run: async () => JSON.stringify(suggestion), zone });
+  const instance = watchedManager({ directory, now: () => winter, findBinary: async () => "/fake/grok", run: async () => JSON.stringify(suggestion), zone });
   return { instance, close: async () => { await instance.close(); await rm(directory, { recursive: true, force: true }); } };
 }
-async function settled(instance: InsightManager, id: string): Promise<SuggestionJob> {
-  for (let n = 0; n < 10_000; n++) { const value = (await instance.suggestions(id)).job; if (value && !["queued", "collecting", "analyzing"].includes(value.status)) return value; await tick(); }
-  throw new Error("suggestion did not settle");
-}
+/** Waits on the manager's change events (insight-wait.ts): its saves fsync, so the clock says nothing about when a job ends. */
+const settled = (instance: InsightManager, id: string): Promise<SuggestionJob> =>
+  until(instance, async () => (await instance.suggestions(id)).job, job => !["queued", "collecting", "analyzing"].includes(job.status));
 
 test("background suggestions use the zone a device reported last; without one they are UTC days and say so", async () => {
   const reported = await manager(() => "US/Pacific");

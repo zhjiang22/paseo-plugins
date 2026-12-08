@@ -10,6 +10,7 @@ import type { InsightJob, InsightReport } from "../shared/insights";
 import { assessTrajectory, buildAnalysisPrompt, buildAnalysisRequest, isUsefulInsightReport, parseGrokReport, redactSecrets } from "../server/insight-analysis";
 import { InsightManager, type InsightManagerOptions } from "../server/insights";
 import { GROK_DISALLOWED_TOOLS, GrokTurnLimitError, runGrokAnalysis } from "../server/grok-runner";
+import { deferred, reached, until, watchedManager } from "./insight-wait";
 
 const paseo = {} as PaseoApi;
 function trajectory(turns = 3, tools = 3, length = 12): SessionTrajectory {
@@ -24,16 +25,13 @@ function trajectory(turns = 3, tools = 3, length = 12): SessionTrajectory {
 function report(evidence = ["ref-3"]): InsightReport { return { summary: "执行过程清晰", health: "watch", confidence: "high",
   findings: [{ id: "one", severity: "low", category: "efficiency", title: "减少重复读取", detail: "重复读取相同输出", evidence, recommendation: "复用结果" }], strengths: ["已有验证"], nextActions: ["检查结果"], limitations: [] }; }
 const output = () => JSON.stringify({ structured_output: report(), usage: { input_tokens: 30, output_tokens: 20 }, total_cost_usd: 0.002 });
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 async function fixture(options: InsightManagerOptions = {}) {
   const directory = await mkdtemp(join(tmpdir(), "observatory-insight-test-"));
-  const manager = new InsightManager({ directory, findBinary: async () => "/fake/grok", fetch: async () => trajectory(), run: async () => output(), ...options });
+  const manager = watchedManager({ directory, findBinary: async () => "/fake/grok", fetch: async () => trajectory(), run: async () => output(), ...options });
   return { directory, manager, async close() { await manager.close(); await rm(directory, { recursive: true, force: true }); } };
 }
-async function waitFor(manager: InsightManager, id: string, status: InsightJob["status"]) {
-  for (let index = 0; index < 200; index++) { const job = (await manager.state()).jobs.find(job => job.id === id); if (job?.status === status) return job; await new Promise(resolve => setTimeout(resolve, 2)); }
-  throw new Error(`Analysis did not reach ${status}`);
-}
+/** Waits on the manager's change events (insight-wait.ts), not the clock: a job's saves fsync and take as long as the disk needs. */
+const waitFor = (manager: InsightManager, id: string, status: InsightJob["status"]) => reached(manager, async () => (await manager.state()).jobs.find(job => job.id === id), status);
 test("manual and automatic analysis enforce multiple turns and tools", () => {
   assert.equal(assessTrajectory(trajectory(1, 3), "manual").eligible, false);
   assert.equal(assessTrajectory(trajectory(2, 1), "manual").eligible, false);
@@ -180,7 +178,7 @@ test("fresh installation does not read trajectories or call the model until auto
     await f.manager.configure(true);
     await f.manager.scheduleAuto(paseo, "eligible", 3, 3);
     context.mock.timers.tick(90000);
-    for (let index = 0; index < 100; index++) { await nextTick(); if ((await f.manager.state()).jobs.some(job => job.status === "completed")) break; }
+    await until(f.manager, async () => (await f.manager.state()).jobs.find(job => job.status === "completed"));
     assert.equal((await f.manager.state()).jobs[0]?.status, "completed");
     assert.equal(reads, 1); assert.equal(calls, 1);
   } finally { await f.close(); context.mock.timers.reset(); }
@@ -206,7 +204,7 @@ test("automatic analysis waits 90 seconds after an eligible end and follow-up ca
     f.manager.turnStarted("eligible"); context.mock.timers.tick(1); await nextTick(); assert.equal((await f.manager.state()).jobs.length, 0);
     await f.manager.scheduleAuto(paseo, "settled", 3, 3);
     context.mock.timers.tick(90000);
-    for (let index = 0; index < 100; index++) { await nextTick(); if ((await f.manager.state()).jobs.some(job => job.status === "completed")) break; }
+    await until(f.manager, async () => (await f.manager.state()).jobs.find(job => job.status === "completed"));
     assert.equal(calls, 1); assert.equal((await f.manager.state()).jobs[0].trigger, "auto");
   } finally { await f.close(); context.mock.timers.reset(); }
 });

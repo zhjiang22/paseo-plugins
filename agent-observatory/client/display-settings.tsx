@@ -1,9 +1,9 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useSettings } from "@getpaseo/plugin/client";
-import { SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { SettingsCard, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { DISPLAY_DEFAULTS, displaySettings, type DisplaySettings } from "../shared/display-settings";
+import { DISPLAY_DEFAULTS, displaySettings, QUOTA_PERCENT_MODES, type DisplaySettings, type QuotaPercentMode } from "../shared/display-settings";
 import { t } from "../shared/text";
 import { PALETTE_CHOICES, presetFor, type PaletteChoice } from "../shared/palette-choice";
 import { fontSize, hairline, hue, isDarkTheme, onSolid, radius, space, tint, withAlpha, withPalette, type Hue } from "./kit";
@@ -12,7 +12,8 @@ import { themePalette } from "./theme-palette";
 
 /**
  * Display switches of the observatory, in the board's 观测设置 and the plugin's settings screen: saved as the host setting
- * `display`, so every device shows the same thing: the running bar, and the palette states and categories draw with.
+ * `display`, so every device shows the same thing: the running bar, the palette states and categories draw with, and
+ * whether quota windows say what is used or what is left.
  */
 export function DisplaySettingsSection({ theme }: { theme: PluginTheme }) {
   const settings = useSettings(displaySettings);
@@ -25,6 +26,8 @@ export function DisplaySettingsSection({ theme }: { theme: PluginTheme }) {
         error={settings.saveError ?? (settings.status === "error" || settings.status === "invalid" ? settings.error : null)}
         onValueChange={runningBar => save({ runningBar })} />
       <PalettePicker theme={theme} value={values.palette} disabled={!ready} onChange={palette => save({ palette })} />
+      <SettingsSelect label={t("displaySettings.quotaPercent")} hint={t("displaySettings.quotaPercentHint")} value={values.quotaPercent} disabled={!ready}
+        options={QUOTA_PERCENT_MODES.map(value => ({ value, label: quotaPercentNames[value]() }))} onValueChange={quotaPercent => save({ quotaPercent })} />
     </SettingsCard>
   </SettingsSection>;
 }
@@ -94,6 +97,8 @@ function PaletteThumbnail({ theme }: { theme: PluginTheme }) {
   </View>;
 }
 
+const quotaPercentNames: Record<QuotaPercentMode, () => string> = { used: () => t("displaySettings.quotaPercentUsed"), remaining: () => t("displaySettings.quotaPercentRemaining") };
+
 /** A choice's name and one line on what it is. */
 const paletteText = (choice: PaletteChoice) => ({
   vivid: [t("displaySettings.paletteVivid"), t("displaySettings.paletteVividHint")], theme: [t("displaySettings.paletteTheme"), t("displaySettings.paletteThemeHint")],
@@ -116,3 +121,16 @@ export function usePaletteTheme<T extends PluginTheme | undefined>(theme: T): T 
 }
 /** The choice the last ready read gave. One host-wide setting, so one value for every view; written during render on purpose. */
 let lastPalette: PaletteChoice = DISPLAY_DEFAULTS.palette;
+
+/**
+ * The display setting `quotaPercent`, for the Quota card and the 看板 chip: what the last ready read gave, so a window
+ * never flips back to its used share while a read is on its way (or failed). One host-wide setting, so one value for
+ * every view; written during render on purpose, like the palette.
+ */
+export function useQuotaPercent(): QuotaPercentMode {
+  const settings = useSettings(displaySettings);
+  // Anything but `remaining` (a value the schema would have dropped) reads as the default.
+  if (settings.status === "ready") lastQuotaPercent = settings.values.quotaPercent === "remaining" ? "remaining" : "used";
+  return lastQuotaPercent;
+}
+let lastQuotaPercent: QuotaPercentMode = DISPLAY_DEFAULTS.quotaPercent;

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Quota percentage: used or what is left** (issue #51, idea by @ai1818)
+- Display (显示) has a new Quota percentage (额度百分比) choice: Used (已用), the default, or Remaining (剩余). With Remaining, every window on the Token page's Quota card and the Dashboard's quota chip says what is left of it: "58% left" (剩余 58%, осталось 58%, 58% 남음), on the card with the number large and the word small. Nothing changes until Remaining is picked: with the default the card and the chip are drawn exactly as before.
+- What is left is 100 minus the used share as it is shown (rounded), so the two always add up to 100. It stays between 0 and 100 (a window over 100 % used has 0 % left), and a window without a value shows "—" either way. The used share stays at hand: on the web it is the tooltip of the card's number and of the chip ("58% left, 42% used"), and screen readers hear both on every device.
+- Only the words change. The bar, its pace marker and the chart still draw the use, and the colours, warnings, alarms and the window the chip picks still come from it. A projection to the reset says what it leaves ("At this week's pace, about 26% left at reset" instead of "about 74% at reset"); exhaustion times are unchanged.
+- A tile too narrow for its name and "58% left" on one line (320 px phones) puts the value under the name; the chip keeps it on one line and shortens the name and the tail first.
+- Saved in the host setting `display` as `quotaPercent` (`used` or `remaining`); a file saved before it existed, or a value this version does not know, reads as `used`.
+- English, Chinese, Russian and Korean strings. Preview: `?quotaPercent=remaining`. Tests check the rounding (the two shares add up to 100 for every tenth of a point), the clamp and unknown values, the wording in all four languages, that the card and the chip render byte for byte as before with the default (also while the setting loads and from a file without it), that bars, pace markers, colours and alarms are the same in both modes, that the setting saves the whole `display` value at the revision it was read, and, in the browser, the switch, the tooltips and the way back.
+
 **The saved language state keeps the latest choice**
 - A change of the Language setting, or of the device a client asks from, saves `plugin-data/agent-observatory/i18n-state.json` in the background, for the language the server writes in before the setting has loaded after a restart. Two changes in quick succession were saved side by side through one temporary file, so the earlier state could be the one left on disk and the other save failed (`ENOENT` on its rename). Saves now run one after the other, each writing the state as it is at its turn.
 - Kit: the change is in this plugin's `server/i18n-server.ts`, with a `saved()` on the locale service that resolves once the saves asked for so far have ended. The other plugins' copies are unchanged and still save side by side.

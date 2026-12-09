@@ -2651,7 +2651,12 @@
     "m037": "소진 가능",
     "m038": "소진됨",
     "m039": "{label} {value} 사용{value3}",
-    "m040": ", {value1}"
+    "m040": ", {value1}",
+    "leftValue": "{value} 남음",
+    "leftAndUsed": "{left} 남음, {used} 사용",
+    "projectedLeft": "{how} 초기화 시 약 {value} 남음",
+    "chipLeft": "{label}: {detail}{forecast}",
+    "chipLeftStale": "{label}: {detail}, {tail}, 최신 측정값 아님"
   },
   "sharedReadState": {
     "m001": "로컬 읽음 상태 Cache가 만료되었습니다. 다시 불러오는 중입니다."
@@ -3146,7 +3151,11 @@
     "paletteColorblind": "색각 이상 친화",
     "paletteColorblindHint": "Okabe–Ito 색상으로, 색각 이상이 있어도 상태를 구분할 수 있습니다.",
     "paletteMono": "모노",
-    "paletteMonoHint": "회색 위주이며 실행 중, 완료, 처리 필요, 오류만 색으로 표시합니다."
+    "paletteMonoHint": "회색 위주이며 실행 중, 완료, 처리 필요, 오류만 색으로 표시합니다.",
+    "quotaPercent": "Quota 비율",
+    "quotaPercentHint": "Quota 카드와 대시보드 Quota 칩이 각 구간을 표시하는 방식입니다: 사용한 비율 또는 남은 비율(\"58% 남음\"). 막대, 균등 사용 기준선, 차트는 계속 사용량을 보여 주며 색상과 경고는 바뀌지 않습니다.",
+    "quotaPercentUsed": "사용량 (기본)",
+    "quotaPercentRemaining": "남은 양"
   },
   "coreAllHosts": {
     "tab": "모든 Host",

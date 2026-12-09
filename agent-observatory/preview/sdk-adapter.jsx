@@ -418,10 +418,11 @@ export function ToastHost() {
 
 
 // Host settings controls used by the in-app language, 提醒 and 每轮小结 sections. Only the fixture preview uses DOM elements.
-// `?palette=pastel` (or earth, colorblind, mono) starts with that colour choice, as if the display
-// setting had been saved that way.
+// `?palette=pastel` (or earth, colorblind, mono) starts with that colour choice, and `?quotaPercent=remaining` with quota
+// windows saying what is left, as if the display setting had been saved that way.
 const paletteParam = new URLSearchParams(location.search).get("palette");
-let displaySettingsValues = { runningBar: true, palette: PALETTE_CHOICES.includes(paletteParam) ? paletteParam : "vivid" };
+const quotaPercentParam = new URLSearchParams(location.search).get("quotaPercent");
+let displaySettingsValues = { runningBar: true, palette: PALETTE_CHOICES.includes(paletteParam) ? paletteParam : "vivid", quotaPercent: quotaPercentParam === "remaining" ? "remaining" : "used" };
 const displaySettingsListeners = new Set();
 function subscribeDisplaySettings(listener) { displaySettingsListeners.add(listener); return () => displaySettingsListeners.delete(listener); }
 function saveDisplaySettings(next) { displaySettingsValues = { ...displaySettingsValues, ...next }; for (const listener of displaySettingsListeners) listener(); }
@@ -437,7 +438,7 @@ export function useSettings(definition) {
   if (definition?.id === "recap") return { status: "ready", revision: "fixture", values: recap, saving: false, saveError: null,
     async save(next) { saveRecapSettings(next); return true; }, async reset() { saveRecapSettings({ enabled: false, suggestions: false, runner: { kind: "grok" } }); return true; }, async reload() {} };
   if (definition?.id === "display") return { status: "ready", revision: "fixture", values: display, saving: false, saveError: null,
-    async save(next) { saveDisplaySettings(next); return true; }, async reset() { saveDisplaySettings({ runningBar: true, palette: "vivid" }); return true; }, async reload() {} };
+    async save(next) { saveDisplaySettings(next); return true; }, async reset() { saveDisplaySettings({ runningBar: true, palette: "vivid", quotaPercent: "used" }); return true; }, async reload() {} };
   return { status: "ready", revision: "fixture", values, saving: false, saveError: null,
     async save(next) { setValues(next); if (typeof next.language === "string") setPreviewLanguage(next.language === "auto" ? "zh-CN" : next.language); return true; } };
 }

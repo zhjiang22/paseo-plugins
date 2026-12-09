@@ -2651,7 +2651,12 @@
     "m037": "可能已用完",
     "m038": "已用完",
     "m039": "{label}已用 {value}{value3}",
-    "m040": "，{value1}"
+    "m040": "，{value1}",
+    "leftValue": "剩余 {value}",
+    "leftAndUsed": "剩余 {left}，已用 {used}",
+    "projectedLeft": "{how}，重置时约剩 {value}",
+    "chipLeft": "{label}：{detail}{forecast}",
+    "chipLeftStale": "{label}：{detail}，{tail}，不是当前读数"
   },
   "sharedReadState": {
     "m001": "本地已读缓存已失效，正在重新读取。"
@@ -3146,7 +3151,11 @@
     "paletteColorblind": "色盲友好",
     "paletteColorblindHint": "Okabe–Ito 配色，色觉异常也能分清各个状态。",
     "paletteMono": "单色",
-    "paletteMonoHint": "以灰色为主，只有执行中、已完成、需要处理和错误带颜色。"
+    "paletteMonoHint": "以灰色为主，只有执行中、已完成、需要处理和错误带颜色。",
+    "quotaPercent": "额度百分比",
+    "quotaPercentHint": "额度卡和看板额度胶囊里每个窗口的数字：已用的比例，或还剩多少（「剩余 58%」）。进度条、节奏刻度和曲线仍按已用画，颜色和提醒不变。",
+    "quotaPercentUsed": "已用（默认）",
+    "quotaPercentRemaining": "剩余"
   },
   "coreAllHosts": {
     "tab": "所有主机",

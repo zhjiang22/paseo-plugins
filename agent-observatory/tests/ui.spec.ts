@@ -1656,6 +1656,117 @@ test("看板's quota chip shows an old reading with its time, never as an alarm"
   await expect(page.getByRole("button", { name: /不是当前读数$/ })).toHaveCount(0);
 });
 
+/** The Token page's 额度 card (Card → padded body → title row → title). */
+const quotaCard = (page: Page, title = "额度") => page.getByText(title, { exact: true }).first().locator("xpath=../../..");
+/** Each bar's fill width as a share of its track, in page order: the used share, whichever way the number is put. */
+const quotaBars = (page: Page) => page.getByRole("progressbar").evaluateAll(bars => bars.map(bar => {
+  const track = bar.firstElementChild as HTMLElement | null, fill = track?.firstElementChild as HTMLElement | null;
+  return [bar.getAttribute("aria-label"), fill && track ? Math.round(fill.getBoundingClientRect().width / track.getBoundingClientRect().width * 100) : 0];
+}));
+async function elementShot(page: Page, testInfo: TestInfo, name: string, target: ReturnType<Page["locator"]>) {
+  await mkdir(resolve("docs/screenshots"), { recursive: true });
+  await target.scrollIntoViewIfNeeded();
+  await target.screenshot({ path: resolve(`docs/screenshots/fixture-${testInfo.project.name}-${name}.png`) });
+}
+
+test("显示's 额度百分比 (issue #51): 剩余 puts the Quota card and the 看板 chip as what is left, the used share in their tooltip, and 已用 stays as before", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await open(page, testInfo);
+  // The default is 已用, exactly as before: bare used shares, no tooltip, no 剩余 anywhere.
+  await page.getByRole("tab", { name: /^看板/ }).click();
+  const usedChip = page.getByRole("button", { name: /^Claude · 5 小时已用 69%，/ });
+  await expect(usedChip).toBeVisible();
+  await expect(usedChip.getByText("69%", { exact: true })).toBeVisible();
+  expect(await usedChip.getAttribute("title")).toBeNull();
+  await page.getByRole("tab", { name: /^Token/ }).click();
+  const card = quotaCard(page);
+  for (const value of ["69%", "42%", "91%", "12%", "55%"]) await expect(card.getByText(value, { exact: true })).toBeVisible();
+  await expect(card.getByText(/^按本周节奏，重置时约 74% · 据 /)).toBeVisible();
+  await expect(card.getByText(/剩余/)).toHaveCount(0);
+  expect(await card.getByText("69%", { exact: true }).getAttribute("title")).toBeNull();
+  const usedBars = await quotaBars(page);
+  expect(usedBars.length).toBeGreaterThanOrEqual(5);
+  // The setting: 已用（默认） until 剩余 is picked.
+  await menu(page, "观测设置");
+  let settings = page.getByRole("dialog", { name: "观测设置", exact: true });
+  const select = settings.getByRole("combobox", { name: "额度百分比", exact: true });
+  await expect(select).toHaveValue("used");
+  await expect(select.locator("option")).toHaveText(["已用（默认）", "剩余"]);
+  await expect(settings.getByText(/^额度卡和看板额度胶囊里每个窗口的数字/)).toBeVisible();
+  await select.scrollIntoViewIfNeeded();
+  await screenshot(page, testInfo, "quota-percent-setting");
+  await elementShot(page, testInfo, "quota-percent-setting-control", select.locator("xpath=.."));
+  await select.selectOption("remaining");
+  await expect(select).toHaveValue("remaining");
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  // The card: what is left, saying so, with both shares in the tooltip and the label; 100 minus the used share shown.
+  for (const [left, used] of [[31, 69], [58, 42], [9, 91], [88, 12], [45, 55]]) {
+    const value = card.getByText(`剩余 ${left}%`, { exact: true });
+    await expect(value).toBeVisible();
+    await expect(value).toHaveAttribute("title", `剩余 ${left}%，已用 ${used}%`);
+    await expect(value).toHaveAttribute("aria-label", `剩余 ${left}%，已用 ${used}%`);
+  }
+  await expect(card.getByText(/^\d+%$/)).toHaveCount(0);
+  // The projection is still of use; it says what that leaves at the reset (100 − 74).
+  await expect(card.getByText(/^按本周节奏，重置时约剩 26% · 据 /)).toBeVisible();
+  // The bars, their pace markers and labels are the used share, as before.
+  expect(await quotaBars(page)).toEqual(usedBars);
+  await expect(page.getByRole("progressbar", { name: /^已用 69%/ })).toHaveAttribute("aria-valuenow", "69");
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "quota-remaining-card");
+  await elementShot(page, testInfo, "quota-remaining-card-only", card);
+  // The chip: the same window (the tightest by use), its alarm tail, and what is left.
+  await page.getByRole("tab", { name: /^看板/ }).click();
+  const leftChip = page.getByRole("button", { name: /^Claude · 5 小时：剩余 31%，已用 69%，按当前速度 .+ 用完$/ });
+  await expect(leftChip).toBeVisible();
+  await expect(leftChip.getByText("剩余 31%", { exact: true })).toBeVisible();
+  await expect(leftChip.getByText(/用完$/)).toBeVisible();
+  await expect(leftChip).toHaveAttribute("title", "剩余 31%，已用 69%");
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "quota-remaining-board");
+  await elementShot(page, testInfo, "quota-remaining-chip", leftChip.locator("xpath=.."));
+  // Saved for the host: reopened, the settings still say 剩余; back to 已用, everything is as it was, the tooltip gone.
+  await menu(page, "观测设置");
+  settings = page.getByRole("dialog", { name: "观测设置", exact: true });
+  await expect(settings.getByRole("combobox", { name: "额度百分比", exact: true })).toHaveValue("remaining");
+  await settings.getByRole("combobox", { name: "额度百分比", exact: true }).selectOption("used");
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(usedChip).toBeVisible();
+  expect(await usedChip.getAttribute("title")).toBeNull();
+  await page.getByRole("tab", { name: /^Token/ }).click();
+  await expect(card.getByText("69%", { exact: true })).toBeVisible();
+  expect(await card.getByText("69%", { exact: true }).getAttribute("title")).toBeNull();
+  await expect(card.getByText(/剩余/)).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("额度百分比 剩余 in English: \"31% left\" on the card and the chip, the projection as what is left at the reset", async ({ page }, testInfo) => {
+  await page.goto(`${query(testInfo)}&language=en&quotaPercent=remaining`);
+  await page.getByRole("tab", { name: /^Dashboard/ }).click();
+  // The fixture's windows carry Chinese names.
+  const chip = page.getByRole("button", { name: /^Claude · 5 小时: 31% left, 69% used, At the current rate, exhausted by / });
+  await expect(chip).toBeVisible();
+  await expect(chip.getByText("31% left", { exact: true })).toBeVisible();
+  await expect(chip).toHaveAttribute("title", "31% left, 69% used");
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "quota-remaining-board-en");
+  await elementShot(page, testInfo, "quota-remaining-chip-en", chip.locator("xpath=.."));
+  await page.getByRole("tab", { name: /^Token/ }).click();
+  const card = quotaCard(page, "Quota");
+  for (const [left, used] of [[31, 69], [58, 42], [9, 91], [88, 12], [45, 55]]) await expect(card.getByText(`${left}% left`, { exact: true })).toHaveAttribute("title", `${left}% left, ${used}% used`);
+  await expect(card.getByText(/^At this week's pace, about 26% left at reset · Based on /)).toBeVisible();
+  await noHorizontalOverflow(page);
+  await elementShot(page, testInfo, "quota-remaining-card-en", card);
+  await page.getByRole("button", { name: "More actions", exact: true }).first().click();
+  await page.getByRole("dialog", { name: "More actions", exact: true }).getByRole("button", { name: "Observation settings", exact: true }).click();
+  const select = page.getByRole("dialog", { name: "Observation settings", exact: true }).getByRole("combobox", { name: "Quota percentage", exact: true });
+  await expect(select).toHaveValue("remaining");
+  await expect(select.locator("option")).toHaveText(["Used (default)", "Remaining"]);
+  await elementShot(page, testInfo, "quota-percent-setting-control-en", select.locator("xpath=.."));
+});
+
 test("明细 ranks models, harnesses, vendors, projects and tools, and 观测 keeps the observation charts", async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

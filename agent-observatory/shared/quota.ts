@@ -1,6 +1,8 @@
-import { t, type MessageId } from "./text";
+import { t, tParts, type MessageId } from "./text";
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import type { TextPart } from "./i18n";
+import type { QuotaPercentMode } from "./display-settings";
 import { weekdayNames } from "./stats-view";
 
 /**
@@ -151,6 +153,34 @@ export function quotaTone(usedPct: number | null): QuotaTone {
   if (usedPct === null) return "neutral";
   return usedPct > 90 ? "danger" : usedPct >= 70 ? "warning" : "ok";
 }
+/** A window's share as the display setting `quotaPercent` states it (QuotaPercentMode). */
+export interface QuotaPercent {
+  /** The used share as shown in used mode: rounded, and over 100 when the provider says so. */
+  used: number;
+  /** 100 minus `used`, from 0 to 100: what is left, adding up to 100 with the used share shown. */
+  left: number;
+  /** 42% · 58% left (剩余 58%): the value as the card and the chip show it. */
+  text: string;
+  /** `text` in pieces: the one with `param: "value"` is the number, the rest the words around it. */
+  parts: TextPart[];
+  /** Remaining mode: both shares in words (58% left, 42% used) for the tooltip and screen readers. Null in used mode. */
+  detail: string | null;
+}
+/**
+ * A window's share for the Quota card and the 看板 chip. Used mode is the rounded used share, as it always was. Remaining
+ * mode takes 100 minus that rounded value, so the two always add up to 100, kept from 0 to 100 (over 100 % used is 0 %
+ * left), and always says it is what is left. Null without a value, in either mode.
+ */
+export function quotaPercent(usedPct: number | null | undefined, mode: QuotaPercentMode): QuotaPercent | null {
+  if (typeof usedPct !== "number" || !Number.isFinite(usedPct)) return null;
+  const used = Math.round(usedPct), left = remainingOf(used);
+  if (mode !== "remaining") return { used, left, text: `${used}%`, parts: [{ text: `${used}%`, param: "value" }], detail: null };
+  const parts = tParts("sharedQuota.leftValue", { value: `${left}%` });
+  return { used, left, text: parts.map(part => part.text).join(""), parts, detail: t("sharedQuota.leftAndUsed", { left: `${left}%`, used: `${used}%` }) };
+}
+/** 100 minus a rounded used share, from 0 to 100. */
+const remainingOf = (used: number): number => Math.min(100, Math.max(0, 100 - used));
+
 /** Whether a window's reset time has passed by `now` (the card re-checks between polls). */
 export const quotaWindowReset = (window: Pick<QuotaWindow, "state" | "resetsAt">, now: number): boolean =>
   window.state === "reset" || (window.resetsAt !== null && Date.parse(window.resetsAt) <= now);
@@ -209,7 +239,7 @@ export interface QuotaReading { at: number | null; current: boolean }
  * The window's forecast in Chinese: 按当前速度 14:20 用完 / 按本周节奏，重置时约 78% / 已重置，等新读数 … A forecast made
  * from an older reading says which one and is never an alarm (codex-F8): 据 08:30 的读数推算，可能已经用完.
  */
-export function quotaForecastText(window: QuotaWindow, now: number, reading: QuotaReading = { at: null, current: true }): QuotaForecastLine | null {
+export function quotaForecastText(window: QuotaWindow, now: number, reading: QuotaReading = { at: null, current: true }, mode: QuotaPercentMode = "used"): QuotaForecastLine | null {
   if (quotaWindowReset(window, now)) return { text: t("sharedQuota.m015"), kind: "muted", icon: "RotateCcw" };
   const forecast = window.forecast, period = window.durationMs === 7 * DAY_MS ? t("sharedQuota.m016") : t("sharedQuota.m017");
   if (!forecast) return null;
@@ -220,13 +250,16 @@ export function quotaForecastText(window: QuotaWindow, now: number, reading: Quo
   if (forecast.kind === "idle") return { text: old ? t("sharedQuota.m023", { source: source }) : t("sharedQuota.m024"), kind: "muted", icon: "Pause" };
   const how = forecast.method === "pace" ? t("sharedQuota.m025", { period: period }) : t("sharedQuota.m026");
   if (forecast.kind === "exhaust") { const at = Date.parse(forecast.at); return at > now ? loud(t("sharedQuota.m027", { how: how, value2: quotaWhen(at, now) }), "AlarmClock") : loud(old ? t("sharedQuota.m028", { how: how }) : t("sharedQuota.m029", { how: how }), "AlarmClock"); }
-  const text = t("sharedQuota.m030", { how: how, value2: Math.round(forecast.pct) });
+  // The projection itself is of use; remaining mode says what it leaves at the reset instead.
+  const text = mode === "remaining" ? t("sharedQuota.projectedLeft", { how, value: `${remainingOf(Math.round(forecast.pct))}%` }) : t("sharedQuota.m030", { how: how, value2: Math.round(forecast.pct) });
   return old ? { text: t("sharedQuota.m031", { source: source, text: text }), kind: "muted", icon: "History" } : { text, kind: forecast.pct >= 90 ? "warning" : "calm", icon: "TrendingUp" };
 }
 
 /** The 看板 chip's content: what it says and how loud it is (client/quota-card.tsx draws it). */
 export interface QuotaChipSummary {
   label: string; value: string;
+  /** `value` in pieces (QuotaPercent.parts), and both shares in words in remaining mode (QuotaPercent.detail). */
+  parts: TextPart[]; detail: string | null;
   /** After the value: 14:20 用完 / 已用完 (alarm), or 读数 08:30 / 读数已过期 (stale). */
   tail: { text: string; kind: "alarm" | "stale" } | null;
   /** Red pulsing only for a current reading that is out or forecast to run out before the reset. */
@@ -235,16 +268,23 @@ export interface QuotaChipSummary {
   tone: QuotaTone;
   stale: boolean; accessibilityLabel: string;
 }
-export function quotaChipSummary(pick: QuotaPick, accounts: number, now: number): QuotaChipSummary {
+/**
+ * `mode` is the display setting `quotaPercent`: in remaining mode the value says what is left (58% left) and the
+ * accessibility label gives both shares. Which window the chip shows, its tone and its alarm stay those of the use.
+ */
+export function quotaChipSummary(pick: QuotaPick, accounts: number, now: number, mode: QuotaPercentMode = "used"): QuotaChipSummary {
   const { account, window, stale } = pick, readingAt = account.readingAt === null ? null : Date.parse(account.readingAt);
-  const label = accounts > 1 ? `${account.name} · ${window.label}` : t("sharedQuota.m032", { value1: window.label }), value = `${Math.round(window.usedPct ?? 0)}%`;
+  // tightestQuota only picks a window with a value; one without (never shown) stays unknown.
+  const label = accounts > 1 ? `${account.name} · ${window.label}` : t("sharedQuota.m032", { value1: window.label }), share = quotaPercent(window.usedPct, mode);
+  const value = share?.text ?? "—", parts = share?.parts ?? [{ text: value, param: "value" }], detail = share?.detail ?? null;
   if (stale) {
     const tail = readingAt !== null && Number.isFinite(readingAt) ? t("sharedQuota.m033", { value1: quotaWhen(readingAt, now) }) : t("sharedQuota.m034");
-    return { label, value, tail: { text: tail, kind: "stale" }, alarm: false, tone: window.tone === "danger" || window.tone === "warning" ? "warning" : "neutral", stale,
-      accessibilityLabel: t("sharedQuota.m035", { label: label, value: value, tail: tail }) };
+    return { label, value, parts, detail, tail: { text: tail, kind: "stale" }, alarm: false, tone: window.tone === "danger" || window.tone === "warning" ? "warning" : "neutral", stale,
+      accessibilityLabel: detail ? t("sharedQuota.chipLeftStale", { label, detail, tail }) : t("sharedQuota.m035", { label: label, value: value, tail: tail }) };
   }
-  const forecast = window.forecast, line = quotaForecastText(window, now, { at: readingAt, current: true });
+  const forecast = window.forecast, line = quotaForecastText(window, now, { at: readingAt, current: true }, mode);
   const tail = forecast?.kind === "exhaust" ? Date.parse(forecast.at) > now ? t("sharedQuota.m036", { value1: quotaWhen(Date.parse(forecast.at), now) }) : t("sharedQuota.m037") : forecast?.kind === "exhausted" ? t("sharedQuota.m038") : null;
-  return { label, value, tail: tail ? { text: tail, kind: "alarm" } : null, alarm: window.alarm, tone: window.tone, stale,
-    accessibilityLabel: t("sharedQuota.m039", { label: label, value: value, value3: line && line.kind !== "muted" ? t("sharedQuota.m040", { value1: line.text }) : "" }) };
+  const said = line && line.kind !== "muted" ? t("sharedQuota.m040", { value1: line.text }) : "";
+  return { label, value, parts, detail, tail: tail ? { text: tail, kind: "alarm" } : null, alarm: window.alarm, tone: window.tone, stale,
+    accessibilityLabel: detail ? t("sharedQuota.chipLeft", { label, detail, forecast: said }) : t("sharedQuota.m039", { label: label, value: value, value3: said }) };
 }

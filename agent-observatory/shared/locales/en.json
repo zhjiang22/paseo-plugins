@@ -2882,7 +2882,12 @@
     "m037": "May be exhausted",
     "m038": "Exhausted",
     "m039": "{label}used {value}{value3}",
-    "m040": ", {value1}"
+    "m040": ", {value1}",
+    "leftValue": "{value} left",
+    "leftAndUsed": "{left} left, {used} used",
+    "projectedLeft": "{how}, about {value} left at reset",
+    "chipLeft": "{label}: {detail}{forecast}",
+    "chipLeftStale": "{label}: {detail}, {tail}, not a current reading"
   },
   "sharedReadState": {
     "m001": "The local read-state cache expired. Reloading."
@@ -3380,7 +3385,11 @@
     "paletteColorblind": "Colorblind-safe",
     "paletteColorblindHint": "Okabe–Ito colors, kept apart for color-blind eyes.",
     "paletteMono": "Mono",
-    "paletteMonoHint": "Gray, with color only for running, done, needs you and errors."
+    "paletteMonoHint": "Gray, with color only for running, done, needs you and errors.",
+    "quotaPercent": "Quota percentage",
+    "quotaPercentHint": "How the Quota card and the Dashboard's quota chip show each window: the share used, or what is left (\"58% left\"). The bar, its pace marker and the chart still show use; colors and warnings are unchanged.",
+    "quotaPercentUsed": "Used (default)",
+    "quotaPercentRemaining": "Remaining"
   },
   "coreAllHosts": {
     "tab": "All hosts",

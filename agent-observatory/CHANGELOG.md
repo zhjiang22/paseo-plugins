@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Suggestions no longer fail over one win too many** (issue #53, reported by @gregbond)
+- A suggestion reply with six wins against a cap of five, or six watch items, failed with "Suggestion report fields are incomplete or exceed limits" after a full model run, and cost a second run to retry. Wins and watch are one-sentence side notes, so a list over its cap now keeps its first items up to the cap, which comes from the report schema itself. This also covers watch items written like themes (#39) when there are more than five of them.
+- An evidence list over its cap keeps its distinct refs that the reports know, in order, up to the cap. Repeated and unknown refs were dropped by the reference check anyway, so only refs past the cap are lost, never a theme or an action.
+- An action's instruction or task written as an empty list or object (`[]`, `{}`, only nulls) counts as none (null), like a missing one.
+- Only the count is forgiven. A list over its cap is kept only when every item in it fits, so an over-long string or an object that does not turn into text still fails the reply, wherever it is in the list. Themes, actions, steps and projects over their caps still fail and the retry names the cap: themes and actions are the report itself, steps a procedure whose last step often checks the work, and projects decide where an action's task runs.
+- The issue's other two points are covered by the #39 fix below, also in this release: the prompt shows every cap and type in the report's JSON Schema, and the retry and the job's error name the failing field. This change leaves the prompt as it is.
+
 **Quota percentage: used or what is left** (issue #51, idea by @ai1818)
 - Display (显示) has a new Quota percentage (额度百分比) choice: Used (已用), the default, or Remaining (剩余). With Remaining, every window on the Token page's Quota card and the Dashboard's quota chip says what is left of it: "58% left" (剩余 58%, осталось 58%, 58% 남음), on the card with the number large and the word small. Nothing changes until Remaining is picked: with the default the card and the chip are drawn exactly as before.
 - What is left is 100 minus the used share as it is shown (rounded), so the two always add up to 100. It stays between 0 and 100 (a window over 100 % used has 0 % left), and a window without a value shows "—" either way. The used share stays at hand: on the web it is the tooltip of the card's number and of the chip ("58% left, 42% used"), and screen readers hear both on every device.

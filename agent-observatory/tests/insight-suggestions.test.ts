@@ -3,6 +3,7 @@ import test from "node:test";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { suggestionJobSchema, suggestionReportSchema, type SuggestionJob, type SuggestionReport } from "../shared/insight-overview";
 import type { InsightJob, InsightReport } from "../shared/insights";
 import { buildSuggestionPrompt, collectSuggestionContext, MAX_SUGGESTION_PROMPT_CHARACTERS, parseSuggestionText } from "../server/insight-suggestions";
@@ -150,7 +151,7 @@ test("suggestion parsing still rejects over-long and invalid values, naming each
   });
   // Values the model wrote over a limit are not cut: the reply fails and says which field and which limit.
   rejects({ ...base, wins: [`${secret} ${"长".repeat(600)}`] }, /\(wins\[0\]: Too big: expected string to have <=600 characters\)$/);
-  rejects({ ...base, watch: Array(6).fill("待观察") }, /\(watch: Too big: expected array to have <=5 items\)$/);
+  rejects({ ...base, actions: [{ ...base.actions[0], steps: Array(7).fill("步骤") }] }, /\(actions\[0\]\.steps: Too big: expected array to have <=6 items\)$/);
   rejects({ ...base, actions: [{ ...base.actions[0], task: `${secret} ${"长".repeat(3000)}` }] }, /actions\[0\]\.task: Too big: expected string to have <=3000 characters/);
   // An object is only turned into text that fits its field; one with neither title nor detail stays an object.
   rejects({ ...base, wins: [{ title: secret, detail: "长".repeat(600) }] }, /\(wins\[0\]: Invalid input: expected string, received object\)$/);
@@ -164,6 +165,66 @@ test("suggestion parsing still rejects over-long and invalid values, naming each
   // At most four failures are named; the rest are counted.
   rejects({ headline: secret }, /\(summary: [^;]+; themes: [^;]+; actions: [^;]+; wins: [^;]+; \+1\)$/);
   rejects([secret], /\(\(root\): Invalid input: expected object, received array\)$/);
+});
+
+/** A list field's item cap, as the schema states it. */
+const maxItems = (field: z.ZodType) => (z.toJSONSchema(field) as { maxItems: number }).maxItems;
+const tooMany = (path: string, field: z.ZodType) => `${path}: Too big: expected array to have <=${maxItems(field)} items`;
+
+test("suggestion parsing keeps the first wins and watch items up to the schema's cap instead of failing the reply (#53)", () => {
+  const references = context().references, base = suggestions(), shape = suggestionReportSchema.shape;
+  // What the issue's runs wrote: one win too many, and watch items shaped like themes, past the cap.
+  const wins = Array.from({ length: maxItems(shape.wins) + 1 }, (_, i) => `成效 ${i + 1}`);
+  const watch = Array.from({ length: maxItems(shape.watch) + 2 }, (_, i) => ({ title: `关注 ${i + 1}`, detail: "还要再观察", evidence: ["R2"] }));
+  const reply = { ...base, wins, watch }, parsed = parseSuggestionText(JSON.stringify(reply), references);
+  assert.deepEqual(parsed.report.wins, wins.slice(0, maxItems(shape.wins)));
+  assert.deepEqual(parsed.report.watch, watch.slice(0, maxItems(shape.watch)).map(item => `${item.title}: 还要再观察`));
+  assert.deepEqual({ ...parsed.report, wins: base.wins, watch: base.watch }, base); assert.equal(suggestionReportSchema.safeParse(parsed.report).success, true);
+  // Such a reply counts as an answer when the model repeats itself.
+  assert.equal(parseSuggestionText(JSON.stringify({ text: `${JSON.stringify(base)}\n${JSON.stringify({ ...reply, headline: "第二版建议" })}` }), references).report.headline, "第二版建议");
+});
+
+test("suggestion parsing reads an empty instruction or task as none (#53)", () => {
+  const base = suggestions(), action = { ...base.actions[0], instruction: "完成验证后停止。", task: "写入规则并跑一遍检查。" };
+  const parsed = parseSuggestionText(JSON.stringify({ ...base, actions: [{ ...action, id: "empty-task", task: [] }, { ...action, id: "empty-instruction", instruction: [] },
+    { ...action, id: "empty-spec", task: {} }, { ...action, id: "null-spec", task: { goal: null, steps: [] } }, { ...action, id: "null-list", instruction: [null] }] }), context().references);
+  assert.deepEqual(parsed.report.actions.map(({ id, instruction, task }) => [id, instruction, task]), [
+    ["empty-task", action.instruction, null], ["empty-instruction", null, action.task], ["empty-spec", action.instruction, null],
+    ["null-spec", action.instruction, null], ["null-list", null, action.task]]);
+});
+
+test("suggestion parsing keeps the distinct known refs of an over-long evidence list, up to the cap (#53)", () => {
+  // Seven reports give fourteen refs (R1, R1#repeat, …, R7#repeat), more than one evidence list holds.
+  const many = collectSuggestionContext(Array.from({ length: 7 }, (_, i) => job(`j${i}`, -i * 1000)), 7, now), refs = Object.keys(many.references);
+  const base = suggestions(), shape = suggestionReportSchema.shape, cap = maxItems(shape.actions.element.shape.evidence);
+  assert.ok(refs.length > cap); assert.equal(maxItems(shape.themes.element.shape.evidence), cap);
+  // Repeated and unknown refs go first, as the reference check would drop them anyway; only past that are refs cut.
+  const padded = [...refs.slice(0, 3), "R999", ...Array(cap).fill(refs[0])];
+  const parsed = parseSuggestionText(JSON.stringify({ ...base, themes: [{ ...base.themes[0], evidence: padded }], actions: [{ ...base.actions[0], evidence: refs }] }), many.references);
+  assert.deepEqual(parsed.report.themes[0].evidence, refs.slice(0, 3)); assert.deepEqual(parsed.report.actions[0].evidence, refs.slice(0, cap));
+  assert.deepEqual(Object.keys(parsed.evidence).sort(), refs.slice(0, cap).sort());
+  // A list of unknown refs is still not evidence: the action is dropped and, the only one, fails the reply.
+  assert.throws(() => parseSuggestionText(JSON.stringify({ ...base, actions: [{ ...base.actions[0], evidence: Array(cap + 1).fill("R999") }] }), many.references), /可执行行动/);
+});
+
+test("suggestion parsing still fails themes, actions, steps and projects over their cap, and an over-cap list with an item that does not fit (#53)", () => {
+  const references = context().references, base = suggestions(), action = base.actions[0], shape = suggestionReportSchema.shape, actionShape = shape.actions.element.shape;
+  const rejects = (value: unknown, message: string) => assert.throws(() => parseSuggestionText(JSON.stringify(value), references), (error: unknown) => {
+    assert.ok(error instanceof InsightReportError); assert.ok(error.message.includes(message), error.message); return true;
+  });
+  const over = (field: z.ZodType, item: (index: number) => unknown) => Array.from({ length: maxItems(field) + 1 }, (_, i) => item(i));
+  // Themes and actions are the report itself, steps a procedure whose end matters and projects where a task runs.
+  rejects({ ...base, themes: over(shape.themes, i => ({ ...base.themes[0], id: `theme${i}` })) }, tooMany("themes", shape.themes));
+  rejects({ ...base, actions: over(shape.actions, i => ({ ...action, id: `action${i}` })) }, tooMany("actions", shape.actions));
+  rejects({ ...base, actions: [{ ...action, steps: over(actionShape.steps, i => `步骤 ${i}`) }] }, tooMany("actions[0].steps", actionShape.steps));
+  rejects({ ...base, actions: [{ ...action, projects: over(actionShape.projects, i => `项目 ${i}`) }] }, tooMany("actions[0].projects", actionShape.projects));
+  // Past the cap only the count is forgiven: an over-long or unconvertible item is not dropped with the tail, nor cut.
+  const winCap = maxItems(shape.wins), watchCap = maxItems(shape.watch), evidenceCap = maxItems(actionShape.evidence);
+  rejects({ ...base, wins: [...Array(winCap).fill("成效"), "长".repeat(601)] }, `wins[${winCap}]: Too big: expected string to have <=600 characters`);
+  rejects({ ...base, watch: [...Array(watchCap).fill("关注"), { evidence: ["R1"] }] }, `watch[${watchCap}]: Invalid input: expected string, received object`);
+  rejects({ ...base, actions: [{ ...action, evidence: [...Array(evidenceCap).fill("R2"), "R".repeat(161)] }] }, `actions[0].evidence[${evidenceCap}]: Too big: expected string to have <=160 characters`);
+  // A spec nested deeper is not read as empty.
+  rejects({ ...base, actions: [{ ...action, task: [[]] }] }, "actions[0].task: Invalid input: expected string, received array");
 });
 
 test("the suggestion prompt says wins and watch hold plain strings and instruction and task one string or null (#39)", () => {

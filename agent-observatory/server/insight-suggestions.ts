@@ -4,7 +4,7 @@ import { t } from "../shared/text";
 import { FINDING_CATEGORIES, suggestionReportSchema, type FindingCategory, type FindingSeverity, type OverviewDays, type SuggestionEvidence, type SuggestionJob, type SuggestionReport } from "../shared/insight-overview";
 import type { FindingFeedback, InsightJob } from "../shared/insights";
 import { excerptText } from "../shared/evidence";
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 import { InsightReportError, parseInsightOutput, redactSecrets, redactStrings, schemaIssues } from "./insight-analysis";
 import { deviceZone } from "./analytics";
 import { localDayStart } from "./insight-overview";
@@ -141,7 +141,8 @@ export function buildSuggestionPrompt(context: SuggestionContext, options: { com
   return prompt;
 }
 
-const replyShape = suggestionReportSchema.shape, actionShape = replyShape.actions.element.shape;
+const replyShape = suggestionReportSchema.shape, themeShape = replyShape.themes.element.shape, actionShape = replyShape.actions.element.shape;
+type References = Readonly<Record<string, SuggestionEvidence>>;
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const isPlain = (value: unknown) => value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean";
 /** Text built for a field, masked first (masking can lengthen it); the value as written when the field's own schema refuses the text. */
@@ -153,42 +154,71 @@ function itemText(item: unknown, field: ZodType): unknown {
 }
 /**
  * An instruction or task: missing is null (the schema's "none"); a flat spec ({ project, goal, steps: […] }) or a list of plain
- * values becomes a "key: value" line per field and a "- item" line per entry, without null or empty fields. Anything nested deeper
- * stays as written.
+ * values becomes a "key: value" line per field and a "- item" line per entry, without null or empty fields. A spec with nothing
+ * left (`[]`, `{}`, only nulls) is null too, where the field allows it (#53). Anything nested deeper stays as written.
  */
 function specText(value: unknown, field: ZodType): unknown {
   if (value === undefined) return null;
   const list = (items: readonly unknown[]) => items.every(isPlain) ? items.flatMap(item => item === null ? [] : [`- ${String(item).trim()}`]) : null;
-  if (Array.isArray(value)) { const lines = list(value); return lines ? fitted(field, lines.join("\n"), value) : value; }
-  if (!isRecord(value)) return value;
-  const lines: string[] = [];
-  for (const [key, entry] of Object.entries(value)) {
-    const items = Array.isArray(entry) ? list(entry) : null;
-    if (isPlain(entry)) { if (entry !== null) lines.push(`${key}: ${String(entry).trim()}`); }
-    else if (items) { if (items.length) lines.push(`${key}:`, ...items); }
-    else return value;
+  let lines: string[] | null = null;
+  if (Array.isArray(value)) lines = list(value);
+  else if (isRecord(value)) {
+    lines = [];
+    for (const [key, entry] of Object.entries(value)) {
+      const items = Array.isArray(entry) ? list(entry) : null;
+      if (isPlain(entry)) { if (entry !== null) lines.push(`${key}: ${String(entry).trim()}`); }
+      else if (items) { if (items.length) lines.push(`${key}:`, ...items); }
+      else return value;
+    }
   }
+  if (!lines) return value;
+  if (!lines.length) return field.safeParse(null).success ? null : value;
   return fitted(field, lines.join("\n"), value);
 }
+/** A list field's item cap, read from the schema (the JSON Schema m039 shows the model), so it never drifts from the limit. */
+const capOf = (field: ZodType) => (z.toJSONSchema(field) as { maxItems?: number }).maxItems ?? Infinity;
+const CAPS = { wins: capOf(replyShape.wins), watch: capOf(replyShape.watch), themeEvidence: capOf(themeShape.evidence), actionEvidence: capOf(actionShape.evidence) };
+/** Every item fits the list's item schema: the count is the list's only problem. */
+const fits = (list: readonly unknown[], field: z.ZodArray<ZodType>) => list.every(item => field.element.safeParse(item).success);
+/** A side note list (wins, watch) longer than its cap, all of whose items fit, keeps its first items up to the cap (#53). */
+function capped(list: unknown, field: z.ZodArray<ZodType>, cap: number): unknown {
+  return Array.isArray(list) && list.length > cap && fits(list, field) ? list.slice(0, cap) : list;
+}
+/** The distinct refs, in order, that name a report or a finding of the prompt (the reference check). */
+const knownRefs = (refs: readonly string[], references: References) => [...new Set(refs.filter(ref => Object.prototype.hasOwnProperty.call(references, ref)))];
 /**
- * A reply put in the schema's shape where the model came close (#39). Paseo's Claude Code, Pi and `extends: "acp"` clients drop
- * the output schema, and without it a model wrote wins and watch items as themes and an action's task as a spec, or left the
- * instruction out. Only text that fits its field is used; values written over a limit are not cut, so the reply fails and the
- * retry names the field and the limit (schemaIssues). Every other field is validated as written.
+ * Evidence longer than its cap, all of whose items fit: its known refs up to the cap (#53). Repeated and unknown refs are what
+ * the reference check drops anyway, so only refs past the cap are lost, never a claim.
  */
-function normalizeSuggestionReply(value: unknown): unknown {
+function cappedEvidence(list: unknown, field: z.ZodArray<ZodType>, cap: number, references: References): unknown {
+  return Array.isArray(list) && list.length > cap && fits(list, field) ? knownRefs(list, references).slice(0, cap) : list;
+}
+/**
+ * A reply put in the schema's shape where the model came close (#39, #53). Paseo's Claude Code, Pi and `extends: "acp"` clients
+ * drop the output schema, and without it a model wrote wins and watch items as themes and an action's task as a spec, left the
+ * instruction out or wrote it as `[]`, and listed six wins. Only text that fits its field is used; strings written over a limit
+ * are not cut, so the reply fails and the retry names the field and the limit (schemaIssues). Of the lists, only wins, watch and
+ * evidence give up items over their cap: a sixth win is a side note and a thirteenth ref one more link. Themes and actions are
+ * the report itself, steps a procedure whose end matters and projects where a task runs, so those still fail and the retry names
+ * the cap. Every other field is validated as written.
+ */
+function normalizeSuggestionReply(value: unknown, references: References): unknown {
   if (!isRecord(value)) return value;
-  const items = (list: unknown, field: ZodType) => Array.isArray(list) ? list.map(item => itemText(item, field)) : list;
+  const items = (list: unknown, field: z.ZodArray<ZodType>, cap: number) => capped(Array.isArray(list) ? list.map(item => itemText(item, field.element)) : list, field, cap);
+  const themes = Array.isArray(value.themes) ? value.themes.map(theme => isRecord(theme)
+    ? { ...theme, evidence: cappedEvidence(theme.evidence, themeShape.evidence, CAPS.themeEvidence, references) } : theme) : value.themes;
   const actions = Array.isArray(value.actions) ? value.actions.map(action => isRecord(action)
-    ? { ...action, instruction: specText(action.instruction, actionShape.instruction), task: specText(action.task, actionShape.task) } : action) : value.actions;
-  return { ...value, actions, wins: items(value.wins, replyShape.wins.element), watch: items(value.watch, replyShape.watch.element) };
+    ? { ...action, evidence: cappedEvidence(action.evidence, actionShape.evidence, CAPS.actionEvidence, references),
+      instruction: specText(action.instruction, actionShape.instruction), task: specText(action.task, actionShape.task) } : action) : value.actions;
+  return { ...value, themes, actions, wins: items(value.wins, replyShape.wins, CAPS.wins), watch: items(value.watch, replyShape.watch, CAPS.watch) };
 }
 
-export function parseSuggestionText(output: string, references: Readonly<Record<string, SuggestionEvidence>>): { report: SuggestionReport; evidence: Record<string, SuggestionEvidence>; usage: InsightJob["usage"] } {
-  const { data, usage } = parseInsightOutput(output, value => suggestionReportSchema.safeParse(normalizeSuggestionReply(value)).success);
-  const parsed = suggestionReportSchema.safeParse(redactStrings(normalizeSuggestionReply(data)));
+export function parseSuggestionText(output: string, references: References): { report: SuggestionReport; evidence: Record<string, SuggestionEvidence>; usage: InsightJob["usage"] } {
+  const normalize = (value: unknown) => normalizeSuggestionReply(value, references);
+  const { data, usage } = parseInsightOutput(output, value => suggestionReportSchema.safeParse(normalize(value)).success);
+  const parsed = suggestionReportSchema.safeParse(redactStrings(normalize(data)));
   if (!parsed.success) throw new InsightReportError(`${t("serverInsightSuggestions.m013")} ${schemaIssues(parsed.error)}`, usage);
-  const known = (refs: string[]) => [...new Set(refs.filter(ref => Object.prototype.hasOwnProperty.call(references, ref)))];
+  const known = (refs: string[]) => knownRefs(refs, references);
   const report = parsed.data;
   const actionIds = new Set<string>(), themeIds = new Set<string>();
   report.themes = report.themes.flatMap(theme => {

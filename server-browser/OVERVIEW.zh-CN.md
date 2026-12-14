@@ -15,7 +15,7 @@
 
 ## 准备工作
 
-插件要求 daemon 主机为 Linux、Paseo 为 0.11.1 或更高版本，且自身从不安装软件。主机需要准备一次：
+插件要求 Paseo 为 0.11.1 或更高版本，daemon 主机为 Linux，或是 macOS、Windows 上 Paseo 桌面 App 里的 daemon（见「限制」），且自身从不安装软件。主机需要准备一次：
 
 - 在插件目录中运行 `node scripts/setup-runtime.mjs`（`paseo plugin ls --json` 会显示这个目录）。它用 `npm ci` 把锁定版本的 `runtime-deps/` 依赖树（Playwright MCP 0.0.82、Readability、jsdom、Turndown）安装到 `~/.local/share/paseo-server-browser` 或 `PASEO_SERVER_BROWSER_RUNTIME` 指定的目录，并禁用安装脚本。
 - 准备 Chromium：Playwright 缓存中的 `chromium-headless-shell`，或 `PASEO_SERVER_BROWSER_EXECUTABLE` 指定的可执行文件。
@@ -50,7 +50,7 @@ Agent 读到的内容，包括每个打开的标签页的完整地址，都会�
 
 其他下载存放在临时的 `playwright-artifacts-*` 目录中，浏览器停止时删除。操作记录在内存中保留 12 次操作，不含输入的文字和查询参数。
 
-为了列出 Agent 开的端口，插件会在「服务与端口」或标签页面板打开时读取 /proc：daemon 用户的监听套接字、进程名和套接字链接；对占用端口的进程，只从它的环境变量中读取 PASEO_AGENT_ID 和 PASEO_AGENT_CWD。
+为了列出 Agent 开的端口（仅 Linux），插件会在「服务与端口」或标签页面板打开时读取 /proc：daemon 用户的监听套接字、进程名和套接字链接；对占用端口的进程，只从它的环境变量中读取 PASEO_AGENT_ID 和 PASEO_AGENT_CWD。
 
 插件会读取 daemon 的工作区列表和 Agent Profile，并在 `~/.paseo/plugin-data/server-browser/` 中保存语言状态、翻译模板和你添加的翻译。画面、标题和地址只发给你的 Paseo 客户端；错误信息会去掉网页地址。
 
@@ -66,7 +66,7 @@ Agent 读到的内容，包括每个打开的标签页的完整地址，都会�
 ## 限制
 
 - Chromium 在 127.0.0.1 上的调试端口没有认证：本机任何账号只要连上它，就能拿到这个 Profile 的 Cookie 和登录状态，在已登录的网站上运行脚本，并绕过手动接管。任何命令行都不会显示这个地址，但 `/proc/net/tcp` 会向所有账号显示这个端口（`hidepid` 不隐藏套接字）；带认证的管道连接推迟到以后再做。请使用不与他人共用的主机。
-- 只支持 Linux（已在 x86-64 上测试，支持 ARM64）；其他情况请设置 `PASEO_SERVER_BROWSER_EXECUTABLE`。
+- Linux 已在 x86-64 上测试，支持 ARM64；其他情况请设置 `PASEO_SERVER_BROWSER_EXECUTABLE`。macOS 和 Windows 上的 Paseo 桌面 App 里，面板中的浏览器和浏览器 Agent 可用，Agent 端口列表隐藏；macOS 由用户验证，维护者没有在 Mac 上运行。
 - 没有下载管理、音频、视频和完整的键盘映射；粘贴只支持纯文本，而且只能单向。
 - 每当页面或其中的 iframe 加载新文档，输入都会停止。
 - 单点登录、验证码和屏蔽服务器访问的网站需要逐站确认。崩溃可能丢失尚未保存的 Cookie 和尚未提交的表单。

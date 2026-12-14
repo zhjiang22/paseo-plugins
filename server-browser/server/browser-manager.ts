@@ -27,6 +27,7 @@ import { normalizeNavigationUrl, restorableUrl, withoutCredentials } from './nav
 import { ensurePrivateDirectory, readPrivateJson } from './private-files';
 import { watchDialogs, type DialogWatch, type WatchedDialog } from './dialog-watch';
 import { isBrowserCommandLine, ownedCommandLineScript, powershell, type PowerShell } from './windows-process';
+import { isBrowserProcess, processStatus, type ProcessStatus } from './macos-process';
 
 export { normalizeNavigationUrl } from './navigation';
 type PlaywrightRuntime={chromium:{connectOverCDP(endpoint:string,options?:{timeout?:number}):Promise<Browser>;executablePath():string}};
@@ -75,8 +76,8 @@ type LiveSession={
  activity:BrowserActivityLog;recoveryCount:number;lastRecoveredAt:number|null;lastFailure:string|null;recoveryAttempts:number[];recoveryTimer?:ReturnType<typeof setTimeout>;
  persistTimer?:ReturnType<typeof setTimeout>;artifactTask?:Promise<void>;artifactBytes:number;artifactCount:number;cleanedArtifacts:number;
 };
-/** budgets, now and powershell exist for tests: shorter limits, an injected clock for lease expiry and a stand-in for PowerShell (the Windows process check). */
-export type BrowserManagerOptions={runtimeRoot?:string;dataRoot?:string;executablePath?:string;budgets?:Partial<Budgets>;now?:()=>number;powershell?:PowerShell};
+/** budgets, now, powershell and ps exist for tests: shorter limits, an injected clock for lease expiry and stand-ins for PowerShell and ps (the Windows and macOS process checks). */
+export type BrowserManagerOptions={runtimeRoot?:string;dataRoot?:string;executablePath?:string;budgets?:Partial<Budgets>;now?:()=>number;powershell?:PowerShell;ps?:ProcessStatus};
 export type BrowserDiagnostics={session:BrowserSession;checks:{name:string;status:'ok'|'warning'|'error';detail:string}[];health:BrowserHealth};
 const DEFAULT_SETTINGS:BrowserSettings={autoRecover:true,maxTabs:20,maxArtifactMB:256,artifactMaxAgeHours:48};
 const FRAME_QUALITY:Record<BrowserFrameQuality,{quality:number;cache:number}>={smooth:{quality:35,cache:180},balanced:{quality:55,cache:450},sharp:{quality:80,cache:900}};
@@ -113,7 +114,7 @@ export class BrowserManager{
  private retired=new Set<string>();private retiring=new Map<string,Promise<void>>();
  private disposed=false;private runtime?:PlaywrightRuntime;private executableOverride?:string;
  private maintenanceTimer?:ReturnType<typeof setInterval>;private restoring?:Promise<void>;
- private readonly budgets:Budgets;private readonly now:()=>number;private readonly powershell:PowerShell;
+ private readonly budgets:Budgets;private readonly now:()=>number;private readonly powershell:PowerShell;private readonly ps:ProcessStatus;
  /** Workspace directories from the daemon, for session.json: the bridge confines file uploads to them. */
  private workspaceDirectories=new Map<string,string>();
  /** Workspace names from the daemon, saved with the state so a gone workspace's leftovers can be told apart. */
@@ -125,7 +126,7 @@ export class BrowserManager{
   this.runtimeRoot=options.runtimeRoot??defaultRuntimeRoot();
   this.dataRoot=options.dataRoot??(process.env.PASEO_SERVER_BROWSER_DATA||path.join(this.runtimeRoot,'visual'));this.bridgePath=path.join(this.dataRoot,'mcp-bridge.mjs');
   this.executableOverride=options.executablePath??process.env.PASEO_SERVER_BROWSER_EXECUTABLE;
-  this.budgets={...BUDGETS,...options.budgets};this.now=options.now??Date.now;this.powershell=options.powershell??powershell;
+  this.budgets={...BUDGETS,...options.budgets};this.now=options.now??Date.now;this.powershell=options.powershell??powershell;this.ps=options.ps??processStatus;
  }
  /** A language change updates plugin-owned demo labels in place, leaving website and user content alone. */
  private async refreshDemoText(session:LiveSession):Promise<void>{
@@ -967,6 +968,8 @@ export class BrowserManager{
    const pid=metadata.browserPid;if(typeof pid!=='number'||!Number.isInteger(pid)||pid<1)return null;
    // Windows has no /proc: PowerShell prints the command line, and only for a process of the current user. The bridge's check is the same.
    if(process.platform==='win32'){process.kill(pid,0);return isBrowserCommandLine(await this.powershell(ownedCommandLineScript(pid)),path.join(path.dirname(this.metadataPath(workspaceId)),'profile'))?pid:null;}
+   // Nor has macOS: ps prints the owner and the arguments joined by spaces. The bridge's check is the same.
+   if(process.platform==='darwin'){process.kill(pid,0);return isBrowserProcess(await this.ps(pid),path.join(path.dirname(this.metadataPath(workspaceId)),'profile'))?pid:null;}
    const info=await lstat(`/proc/${pid}`);if(process.getuid&&info.uid!==process.getuid())return null;
    const command=await readFile(`/proc/${pid}/cmdline`,'utf8'),args=command.split('\0'),profile=`--user-data-dir=${path.join(path.dirname(this.metadataPath(workspaceId)),'profile')}`;
    // Chromium may rewrite argv to one space-separated process title; the full Profile value must still match.

@@ -95,23 +95,36 @@ function notRunning(){const missing=new Error(text('notRunning'));missing.code='
 // Windows has no /proc: PowerShell prints the process's command line, and only when the process belongs to this user (same
 // SID). The script and the argument rule are those of the plugin's server/windows-process.ts: a space or a tab outside "…"
 // ends an argument, and the quotes themselves are dropped.
-// PowerShell often needs a second or more to start, and one tool call reads session.json several times. So a browser found
-// running is not asked about again for budgets.processCheckMs after the answer, and only while session.json describes the
-// same browser session: the same process id, token and epoch (the plugin gives every browser it starts a new token and
-// epoch). The time is short because Windows reuses process ids, and this process has no cheap way to see whether the id
-// still belongs to the process PowerShell looked at. Only a positive answer is kept: a refusal, a failure or a timeout is
-// asked again on the next call, and a process that is gone drops the answer at once (browserRunning signals the process on
-// every call, before this).
-let confirmedBrowser={session:'',at:0};
 function windowsArguments(commandLine){return (commandLine.match(/(?:[^" \t\r\n]+|"[^"]*")+/g)||[]).map(argument=>argument.replace(/"/g,''));}
-async function windowsBrowserRunning(value){
- const pid=value.browserPid,session=JSON.stringify([pid,value.token,value.epoch]),age=Date.now()-confirmedBrowser.at;
- if(confirmedBrowser.session===session&&age>=0&&age<budgets.processCheckMs)return true;
+async function windowsBrowser(pid,profile){
  const ps=join(process.env.SystemRoot||process.env.SYSTEMROOT||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
  const query="$p=Get-CimInstance Win32_Process -Filter 'ProcessId="+pid+"'; if($p -and (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value){[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Write($p.CommandLine)}";
  const {stdout}=await promisify(execFile)(ps,['-NoProfile','-NonInteractive','-Command',query],{windowsHide:true,timeout:5000});
  const args=windowsArguments(stdout);
- if(!args.includes('--user-data-dir='+join(dirname(metadataPath),'profile'))||!args.includes('--remote-debugging-address=127.0.0.1'))return false;
+ return args.includes('--user-data-dir='+profile)&&args.includes('--remote-debugging-address=127.0.0.1');
+}
+// macOS has no /proc either: ps prints the process's user id and its arguments joined by spaces. The command, the line
+// pattern and the rule are those of the plugin's server/macos-process.ts: one line, the same user, and each of the two
+// arguments whole between spaces, as in the space-joined reading of the Linux check below.
+async function macosBrowser(pid,profile){
+ const {stdout}=await promisify(execFile)('/bin/ps',['-ww','-o','uid=,args=','-p',String(pid)],{timeout:5000});
+ const line=/^\s*(\d+) (.*)$/.exec(stdout.replace(/\n$/,''));
+ if(!line||(process.getuid&&Number(line[1])!==process.getuid()))return false;
+ const spaced=' '+line[2]+' ';
+ return ['--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1'].every(argument=>spaced.includes(' '+argument+' '));
+}
+// Starting PowerShell often takes a second or more, ps less, and one tool call reads session.json several times. So on
+// Windows and macOS a browser found running is not asked about again for budgets.processCheckMs after the answer, and only
+// while session.json describes the same browser session: the same process id, token and epoch (the plugin gives every
+// browser it starts a new token and epoch). The time is short because process ids are reused, and this process has no cheap
+// way to see whether the id still belongs to the process that was looked at. Only a positive answer is kept: a refusal, a
+// failure or a timeout is asked again on the next call, and a process that is gone drops the answer at once
+// (browserRunning signals the process on every call, before this).
+let confirmedBrowser={session:'',at:0};
+async function askedBrowserRunning(value,isBrowser){
+ const pid=value.browserPid,session=JSON.stringify([pid,value.token,value.epoch]),age=Date.now()-confirmedBrowser.at;
+ if(confirmedBrowser.session===session&&age>=0&&age<budgets.processCheckMs)return true;
+ if(!await isBrowser(pid,join(dirname(metadataPath),'profile')))return false;
  confirmedBrowser={session,at:Date.now()};return true;
 }
 // A session.json left by a crash, a kill or a reboot names ports anyone may hold now. It counts only while the Chromium it
@@ -121,7 +134,8 @@ async function browserRunning(value){
  const pid=value.browserPid;if(!Number.isInteger(pid)||pid<1)return false;
  try{
   process.kill(pid,0);
-  if(process.platform==='win32')return await windowsBrowserRunning(value);
+  if(process.platform==='win32')return await askedBrowserRunning(value,windowsBrowser);
+  if(process.platform==='darwin')return await askedBrowserRunning(value,macosBrowser);
   const info=await lstat('/proc/'+pid);if(process.getuid&&info.uid!==process.getuid())return false;
   const command=await readFile('/proc/'+pid+'/cmdline','utf8'),args=command.split('\0'),spaced=' '+command.replace(/\0/g,' ')+' ';
   return ['--user-data-dir='+join(dirname(metadataPath),'profile'),'--remote-debugging-address=127.0.0.1'].every(argument=>args.includes(argument)||spaced.includes(' '+argument+' '));

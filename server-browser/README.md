@@ -3,10 +3,10 @@
 0.10.1：修复 Android App 的 Hermes 默认求值器无法加载最近画面缓存：改用闭包，保留逐主机隔离、访问顺序淘汰、字节预算、过期和卸载清理。
 
 
-Paseo 插件：在 daemon 所在的 Linux 主机上运行 Chromium，手机和电脑在 Paseo 面板里看同一幅实时画面，可以点击、输入和导航；
+Paseo 插件：在 daemon 所在的主机上运行 Chromium，手机和电脑在 Paseo 面板里看同一幅实时画面，可以点击、输入和导航；
 浏览器 Agent 通过专用 MCP 操作同一个会话，你随时可以接管。无需另外暴露远程桌面或浏览器端口。
 
-- 要求 Paseo 0.11.1 及以上，daemon 主机为 Linux。
+- 要求 Paseo 0.11.1 及以上。daemon 主机以 Linux 为主；macOS 和 Windows 上哪些功能可用见「恢复与限制」。
 - 内置英文和简体中文，默认跟随系统语言，也可以添加自己的语言。插件市场用的英文介绍见 [OVERVIEW.md](OVERVIEW.md)。
 - 插件只使用 Paseo 宿主提供的库，没有运行时 npm 依赖，安装时不执行任何构建命令；浏览器运行时需要在主机上单独准备一次，见下文。
 
@@ -239,6 +239,7 @@ node scripts/setup-runtime.mjs --check  # 只检查，不安装
 - Chromium 关闭了后台联网和组件更新。代理见上表。Chromium 只继承 PATH、HOME、语言、时区、临时目录、XDG 目录、代理和字体等必要的环境变量；
   运行时目录有 `lib/` 时才把它加入 `LD_LIBRARY_PATH`。
 - 进程：每个运行中的工作区浏览器一个 Chromium；每个浏览器 Agent 会话一个 Node.js bridge 和一个 Playwright MCP 进程。
+  daemon 跑在 Paseo 桌面 App（Electron）里时，这两个进程用 App 自己的可执行文件以 Node 模式运行（`ELECTRON_RUN_AS_NODE=1`）。
 - Chromium 调试端口和插件控制接口只监听 `127.0.0.1`。控制接口需要 `session.json` 里该工作区的令牌；**调试端口没有认证**：
   本机任何账号或进程连上它，就能拿到这个工作区 Profile 的全部 Cookie（包括 HttpOnly）和登录状态，读取页面内容，在已登录的网站里执行脚本，
   并绕过手动接管。调试地址已不出现在任何命令行里（Playwright MCP 从环境变量读取），但端口藏不住：其他账号读 `/proc/net/tcp` 就能找到
@@ -257,8 +258,13 @@ node scripts/setup-runtime.mjs --check  # 只检查，不安装
 - 尚未写盘的新 Cookie、未提交的表单和网页内存状态不能保证在崩溃后恢复。
 - Agent 开的端口只看 daemon 所在网络命名空间里的套接字：在容器、Codex 沙箱等其他网络命名空间里监听的端口看不到，共享浏览器也连不上它们。
   daemon 以 root 运行时只列 root 自己的进程。
-- 只支持 Linux daemon 主机，已在 x86-64 + Chromium headless shell 上验证。自动查找按主机的 CPU 认 Playwright 的目录名
-  （x86-64 是 `chrome-headless-shell-linux64`，ARM64 是 `chrome-headless-shell-linux-arm64`）；找不到时用 `PASEO_SERVER_BROWSER_EXECUTABLE` 指定。
+- daemon 主机以 Linux 为主，已在 x86-64 + Chromium headless shell 上验证。自动查找按主机的系统和 CPU 认 Playwright 的目录名
+  （Linux x86-64 是 `chrome-headless-shell-linux64`，ARM64 是 `chrome-headless-shell-linux-arm64`）；找不到时用 `PASEO_SERVER_BROWSER_EXECUTABLE` 指定。
+- macOS（daemon 跑在 Paseo 桌面 App 里）：面板里的浏览器和浏览器 Agent 可用，Chromium 用 Playwright 的 mac 版 headless shell。
+  macOS 没有 `/proc`，插件和 MCP 桥改用 `/bin/ps -ww -o uid=,args= -p <进程号>` 确认 `session.json` 记录的 Chromium 仍属于当前用户、
+  带着本工作区的 Profile；`ps` 把参数用空格连起来，规则与 Linux 读空格拼接的进程标题时相同。Agent 开的端口列表要读 `/proc`，在 macOS 上隐藏。
+  这部分由 issue #55 的报告者在 Mac 上验证过同样的做法，维护者没有在 Mac 上运行；CI 在 Linux 上模拟 macOS 测试。
+- Windows（daemon 跑在 Paseo 桌面 App 里，#49）：面板里的浏览器和浏览器 Agent 可用，进程确认改问 PowerShell；Agent 开的端口列表同样隐藏。
 - 没有下载管理、音视频和完整的键盘快捷键映射。剪贴板只能单向粘贴纯文本到网页，不能把网页里复制的内容带回本机。
 - 输入法在电脑网页端验证（用调试协议模拟 Chromium 的组合事件，没有逐一验证各系统的真实输入法）；手机打字使用输入栏，不在画面上弹出系统键盘。
 - 网页里的 iframe 每跳到一份新文档都会结束当前输入并提示，iframe 不停自动刷新的网页上打字会被打断。

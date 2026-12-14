@@ -15,7 +15,7 @@ Each workspace has its own browser and profile; logins stay separate and survive
 
 ## Setup
 
-The plugin needs a Linux daemon host and Paseo 0.11.1 or later, and never installs software itself. Prepare the host once:
+The plugin needs Paseo 0.11.1 or later and a Linux daemon host, or the daemon in the Paseo desktop app on macOS or Windows (see Limits), and never installs software itself. Prepare the host once:
 
 - Run `node scripts/setup-runtime.mjs` in the plugin folder (`paseo plugin ls --json` shows it). It installs the locked `runtime-deps/` tree (Playwright MCP 0.0.82, Readability, jsdom, Turndown) into `~/.local/share/paseo-server-browser` or `PASEO_SERVER_BROWSER_RUNTIME` with `npm ci`, install scripts disabled.
 - Provide Chromium: Playwright's cached `chromium-headless-shell`, or a binary in `PASEO_SERVER_BROWSER_EXECUTABLE`.
@@ -50,7 +50,7 @@ Each workspace keeps its data in `~/.local/share/paseo-server-browser/visual/<wo
 
 Other downloads go to a temporary `playwright-artifacts-*` folder, deleted when the browser stops. The activity list keeps 12 actions in memory, without typed text or queries.
 
-To list agents' ports, the plugin reads /proc while the services or tabs sheet is open: the daemon user's listening sockets, process names and socket links, and from a port holder's environment only PASEO_AGENT_ID and PASEO_AGENT_CWD.
+To list agents' ports (Linux only), the plugin reads /proc while the services or tabs sheet is open: the daemon user's listening sockets, process names and socket links, and from a port holder's environment only PASEO_AGENT_ID and PASEO_AGENT_CWD.
 
 The plugin reads the daemon's workspace list and agent profiles, and keeps its language state, translation templates and the translations you add in `~/.paseo/plugin-data/server-browser/`. Frames, titles and addresses go only to your Paseo clients; error messages lose page addresses.
 
@@ -66,7 +66,7 @@ The plugin reads the daemon's workspace list and agent profiles, and keeps its l
 ## Limits
 
 - Chromium's debugging port on 127.0.0.1 has no authentication: any local account that connects gets the profile's cookies and logins, runs scripts on logged-in sites and bypasses manual takeover. No command line shows the address, but `/proc/net/tcp` shows the port to every account (`hidepid` does not hide sockets); an authenticated pipe is deferred. Use a host you do not share.
-- Linux only (x86-64 tested, ARM64 supported); otherwise set `PASEO_SERVER_BROWSER_EXECUTABLE`.
+- Linux x86-64 tested, ARM64 supported; otherwise set `PASEO_SERVER_BROWSER_EXECUTABLE`. In the Paseo desktop app on macOS and Windows the panel browser and the browser agent work and the agents' ports list is hidden; macOS was checked by a user, not on the maintainer's machines.
 - No download manager, audio, video or full keyboard mapping; paste is plain text, one way only.
 - Typing stops whenever a frame loads a new document.
 - Single sign-on, captchas and server-blocking sites need checking per site. A crash can lose unsaved cookies and unsent forms.

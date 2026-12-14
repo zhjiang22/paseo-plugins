@@ -9,6 +9,7 @@
 - Android 上手动控制页面时，在画面上左右滑不再拉出 Paseo 的侧边抽屉：画面放进原生 ScrollView 抢先接管拖动，画面本身由原生驱动的反向位移固定不动，松手后换算成一次页面滚动。由 `client/swipe-shield.tsx` 实现。
 - Windows 主机（#49）：daemon 跑在 Electron 里时，MCP 桥和 Playwright MCP 以 Node 模式启动（`ELECTRON_RUN_AS_NODE=1`）；Chromium 也到 `%LOCALAPPDATA%\ms-playwright` 里找；`setup-runtime.mjs` 用 `npm.cmd` 安装运行时。
 - Windows 没有 `/proc`，`session.json` 里记录的 Chromium 是否还是本插件的，改问 PowerShell：进程属于当前用户（同一 SID），命令行里有完整的 `--user-data-dir=<工作区>\profile` 和 `--remote-debugging-address=127.0.0.1` 两个参数。插件因此能在 daemon 崩溃后认出遗留的 Chromium：保留它的 `session.json`，归档或清理时先停掉它，再删 Profile。MCP 桥确认过的进程 5 秒内不再重复询问，够一次工具调用里连续几次读取 `session.json` 用（每次仍先探测进程是否还在；`session.json` 里的进程号、token 或 epoch 变了、探测失败或 PowerShell 没确认时都重新询问），不再每个控制请求都启动一次 PowerShell。
+- macOS 主机（#55）：daemon 跑在 Paseo 桌面 App 里时，浏览器 Agent 的 `server_browser` MCP 一直报「服务器浏览器尚未启动或正在恢复」，Agent 用不了浏览器工具。MCP 桥和 Playwright MCP 以 Node 模式启动已由 #49 解决；剩下的原因是 macOS 没有 `/proc`，MCP 桥确认浏览器进程时读不到它。现在 macOS 上插件和 MCP 桥都运行 `/bin/ps -ww -o uid=,args= -p <进程号>`（固定参数，不经 shell）：进程属于当前用户，参数里有完整的 `--user-data-dir=<工作区>/profile` 和 `--remote-debugging-address=127.0.0.1`。`ps` 把参数用空格连起来，判断规则与 Linux 读空格拼接的进程标题时相同，不比 Linux 宽松。MCP 桥确认过的进程与 Windows 一样 5 秒内不再重复询问。插件也因此能在 macOS 上认出 daemon 崩溃后遗留的 Chromium：保留它的 `session.json`，归档或清理时先停掉它，再删 Profile。Agent 开的端口列表仍只在 Linux 上显示。原因和做法由 issue #55 的报告者查明；维护者没有在 Mac 上运行，测试在 Linux 上模拟 macOS，并用真实的 procps `ps` 与 `/proc` 的判断逐项对照。
 
 ## 0.13.5 - 2026-11-22
 

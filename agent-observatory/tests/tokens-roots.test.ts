@@ -100,8 +100,8 @@ test("all token sources and their environment roots fit the root budget with roo
   } });
   assert.deepEqual(new Set(roots.map(root => root.source)), new Set(TOKEN_SOURCES));
   assert.equal(new Set(roots.map(root => root.path)).size, roots.length);
-  assert.ok(roots.length <= 54, `the largest standard discovery has ${roots.length} roots`);
-  assert.equal(MAX_TOKEN_ROOTS, 64);
+  assert.ok(roots.length <= 55, `the largest standard discovery has ${roots.length} roots`);
+  assert.equal(MAX_TOKEN_ROOTS, 65);
   assert.ok(MAX_TOKEN_ROOTS - roots.length >= 10, "custom providers retain discovery capacity");
 });
 

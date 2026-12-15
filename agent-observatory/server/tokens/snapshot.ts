@@ -19,14 +19,9 @@ const nullableText = (value: string | null): string | null => value === null ? n
 function wireKey(value: string): string {
   return Buffer.byteLength(value) <= 160 ? value : `${text(value, 135)}:${createHash("sha256").update(value).digest("hex").slice(0, 20)}`;
 }
-interface ProviderModel extends TokenCounts { key: string; label: string; vendor: string | null; cost: number; lastAt: number }
+interface ProviderModel extends TokenCounts { key: string; label: string; vendor: string | null; lastAt: number }
 interface Breakdown extends TokenCounts { key: string; label: string; vendor: string | null; ids: Set<string>; lastAt: number; models?: Map<string, ProviderModel> }
 interface Session extends TokenCounts { sessionId: string; source: TokenSession["source"]; cwd: string; firstAt: number; lastAt: number; subagentCalls: number; models: Map<string | null, number> }
-/** A bucket's reported cost, if a parser ever supplies one; this ledger's sources carry none, so it stays 0. */
-function bucketCost(bucket: unknown): number {
-  const value = (bucket as { cost?: unknown }).cost;
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
-}
 function getRow(rows: Map<string, Breakdown>, key: string, label: string, vendor: string | null): Breakdown {
   let row = rows.get(key);
   if (!row) { row = { key, label, vendor, ids: new Set(), lastAt: -Infinity, ...emptyTokenCounts() }; rows.set(key, row); }
@@ -54,18 +49,22 @@ function projectRows(rows: Breakdown[], limit: number): TokenRow[] {
   return selected.map(row => ({ ...emptyTokenCounts(), ...Object.fromEntries(Object.keys(emptyTokenCounts()).map(key => [key, row[key as keyof TokenCounts]])),
     key: wireKey(row.key), label: text(row.label), vendor: row.vendor, sessions: row.ids.size, lastAt: Number.isFinite(row.lastAt) ? iso(row.lastAt) : null }));
 }
-/** A provider's models ranked by total tokens (cost breaks ties, matching the 模型用量 panel); past `limit` the rest merge into one 其他 row. */
+/**
+ * A provider's models ranked by total tokens; past `limit` the rest merge into one 其他 row. A limit of 0 (the payload budget
+ * took them all) leaves the row without a breakdown.
+ */
 function projectProviderModels(models: Map<string, ProviderModel> | undefined, limit: number): TokenProviderModel[] {
-  const ranked = models ? [...models.values()].sort((a, b) => tokenTotal(b) - tokenTotal(a) || b.cost - a.cost || a.key.localeCompare(b.key)) : [];
-  const selected = ranked.slice(0, Math.max(0, limit));
+  if (!models || limit <= 0) return [];
+  const ranked = [...models.values()].sort((a, b) => tokenTotal(b) - tokenTotal(a) || a.key.localeCompare(b.key));
+  const selected = ranked.slice(0, limit);
   if (ranked.length > limit) {
-    const other: ProviderModel = { key: "__other__", label: t("serverTokensSnapshot.m002"), vendor: null, cost: 0, lastAt: -Infinity, ...emptyTokenCounts() };
-    for (const row of ranked.slice(Math.max(0, limit))) { addTokenCounts(other, row); other.cost += row.cost; other.lastAt = Math.max(other.lastAt, row.lastAt); }
+    const other: ProviderModel = { key: "__other__", label: t("serverTokensSnapshot.m002"), vendor: null, lastAt: -Infinity, ...emptyTokenCounts() };
+    for (const row of ranked.slice(limit)) { addTokenCounts(other, row); other.lastAt = Math.max(other.lastAt, row.lastAt); }
     selected.push(other);
   }
   return selected.map(row => ({ key: wireKey(row.key), label: text(row.label), vendor: row.vendor,
     calls: row.calls, input: row.input, cacheWrite: row.cacheWrite, cacheRead: row.cacheRead, output: row.output,
-    cost: row.cost, lastAt: Number.isFinite(row.lastAt) ? iso(row.lastAt) : null }));
+    lastAt: Number.isFinite(row.lastAt) ? iso(row.lastAt) : null }));
 }
 /** Provider rows: the existing token-row projection plus its one-level model breakdown. Dropped providers merge their models too, so sums stay whole. */
 function projectProviderRows(rows: Breakdown[], limit: number, modelLimit: number): TokenProviderRow[] {
@@ -76,14 +75,16 @@ function projectProviderRows(rows: Breakdown[], limit: number, modelLimit: numbe
     for (const row of rows.slice(Math.max(0, limit - 1))) {
       addTokenCounts(other, row); for (const id of row.ids) other.ids.add(id); other.lastAt = Math.max(other.lastAt, row.lastAt);
       for (const model of row.models?.values() ?? []) {
-        const target = models.get(model.key) ?? { key: model.key, label: model.label, vendor: model.vendor, cost: 0, lastAt: -Infinity, ...emptyTokenCounts() };
-        addTokenCounts(target, model); target.cost += model.cost; target.lastAt = Math.max(target.lastAt, model.lastAt); models.set(model.key, target);
+        const target = models.get(model.key) ?? { key: model.key, label: model.label, vendor: model.vendor, lastAt: -Infinity, ...emptyTokenCounts() };
+        addTokenCounts(target, model); target.lastAt = Math.max(target.lastAt, model.lastAt); models.set(model.key, target);
       }
     }
     selected.push(other);
   }
   return selected.map(row => ({ ...projectRows([row], 1)[0]!, models: projectProviderModels(row.models, modelLimit) }));
 }
+/** Models named per provider row, then one 其他 row (fewer when the payload budget trims them). */
+const PROVIDER_MODELS = 8;
 function percentile(speeds: Map<number, number>, quantile: number): number | null {
   let total = 0; for (const n of speeds.values()) total += n;
   if (!total) return null;
@@ -153,8 +154,8 @@ export function buildTokenSnapshot(data: TokenData, input: { range: StatsRange; 
     if (owner) {
       const mix = provider.models ?? (provider.models = new Map<string, ProviderModel>()), key = bucket.model ?? "unknown";
       let model = mix.get(key);
-      if (!model) { model = { key, label: bucket.model ?? t("serverTokensSnapshot.m003"), vendor: vendorOf(bucket.model, null), cost: 0, lastAt: -Infinity, ...emptyTokenCounts() }; mix.set(key, model); }
-      addTokenCounts(model, bucket); model.cost += bucketCost(bucket); model.lastAt = Math.max(model.lastAt, bucket.lastAt);
+      if (!model) { model = { key, label: bucket.model ?? t("serverTokensSnapshot.m003"), vendor: vendorOf(bucket.model, null), lastAt: -Infinity, ...emptyTokenCounts() }; mix.set(key, model); }
+      addTokenCounts(model, bucket); model.lastAt = Math.max(model.lastAt, bucket.lastAt);
     }
     let row = sessions.get(id);
     if (!row) { row = { sessionId: root, source: bucket.source, cwd: bucket.cwd, firstAt: bucket.firstAt, lastAt: bucket.lastAt,
@@ -210,17 +211,19 @@ export function buildTokenSnapshot(data: TokenData, input: { range: StatsRange; 
       biggest: biggest ? { output: biggest.output, model: nullableText(biggest.model), at: iso(biggest.at) } : null },
     speed: { p50: percentile(speeds, 0.5), p90: percentile(speeds, 0.9) }, paseoShare: tokenTotal(totals) ? Math.min(1, paseoTokens / tokenTotal(totals)) : null,
     coverage: { ...coverage, backfill: { ...coverage.backfill }, roots: roots.map(root => ({ source: root.source, path: text(root.path, rootPathBytes), files: root.files, error: root.error === null ? null : text(root.error, 160) })) } };
-  const providerList = providerRows(24, 8); if (providerList) result.providers = providerList;
-  // Large valid identifiers cannot be shortened without breaking navigation. Reduce low-ranked rows only if needed;
-  // the provider strategy runs first, then the global models, then the nested per-provider models.
-  let modelLimit = 24, projectLimit = 24, providerLimit = 24, providerModelsLimit = 8;
+  let modelLimit = 24, projectLimit = 24, providerLimit = 24, providerModelsLimit = PROVIDER_MODELS;
+  const providerList = providerRows(providerLimit, providerModelsLimit); if (providerList) result.providers = providerList;
+  // Large valid identifiers cannot be shortened without breaking navigation. Reduce low-ranked rows only if needed. The
+  // per-provider models (2.22) give way first, one per row at a time, so they only take room the rest leaves: a few per row
+  // on a crowded host, none on one whose rows alone fill the budget. Then sessions, providers, models and projects in turn,
+  // as before the breakdown, which never costs a row of those.
   while (Buffer.byteLength(JSON.stringify(result)) >= 59_000) {
-    if (result.sessions.length > 5) result.sessions.pop();
+    if (result.providers && providerModelsLimit > 0) result.providers = providerRows(providerLimit, --providerModelsLimit);
+    else if (result.sessions.length > 5) result.sessions.pop();
     else if ((result.providers?.length ?? 0) > 4 && providerLimit >= Math.max(modelLimit, projectLimit)) result.providers = providerRows(--providerLimit, providerModelsLimit);
     else if (result.models.length > 2 && modelLimit >= projectLimit) result.models = projectRows(modelRows, --modelLimit);
     else if (result.projects.length > 2) result.projects = projectRows(projectBreakdown, --projectLimit);
     else if (result.models.length > 2) result.models = projectRows(modelRows, --modelLimit);
-    else if ((result.providers?.length ?? 0) > 0 && providerModelsLimit > 0) result.providers = providerRows(providerLimit, --providerModelsLimit);
     else break;
   }
   return result;

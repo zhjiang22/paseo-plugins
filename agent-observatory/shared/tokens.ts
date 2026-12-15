@@ -105,13 +105,14 @@ export const tokenProviderModelSchema = z.object({
   /** Vendor of the model (see `vendorOf` in ./stats); null for the merged 其他 row. */
   vendor: z.string().max(40).nullable(),
   calls: count, input: count, cacheWrite: count, cacheRead: count, output: count,
-  /** Cost when a source reports one; 0 while the logs this ledger reads carry no prices. */
-  cost: z.number().nonnegative().finite(),
   lastAt: iso.nullable(),
 });
 export type TokenProviderModel = z.infer<typeof tokenProviderModelSchema>;
-/** A "Provider 用量" row: the token row plus its models (8 named, then one merged 其他 row at most). */
-export const tokenProviderRowSchema = tokenRowSchema.extend({ models: z.array(tokenProviderModelSchema).max(9) });
+/**
+ * A "Provider 用量" row: the token row plus its models (8 named, then one merged 其他 row at most; fewer when the payload
+ * budget trims them). A row without `models` (a snapshot from before 2.22) reads as one without a breakdown.
+ */
+export const tokenProviderRowSchema = tokenRowSchema.extend({ models: z.array(tokenProviderModelSchema).max(9).default(() => []) });
 export type TokenProviderRow = z.infer<typeof tokenProviderRowSchema>;
 
 /** A provider session (one log file plus its subagent logs), matched to a Paseo agent when possible. */

@@ -84,7 +84,7 @@ export function fixtureTokens(range = "30d", offset = 480, now = Date.now()) {
       cacheWrite: sum.cacheWrite ? round(model.cacheWrite * entry.cacheWrite / sum.cacheWrite) : 0,
       cacheRead: sum.cacheRead ? round(model.cacheRead * entry.cacheRead / sum.cacheRead) : 0,
       output: sum.output ? round(model.output * entry.output / sum.output) : 0,
-      cost: 0, lastAt: entry.lastAt,
+      lastAt: entry.lastAt,
     })) : [] };
   });
   const paseoTitles = [["payment-root", "重构支付服务"], ["migration-review", "审查数据库迁移"], ["payment-idempotency", "实现幂等请求"], [null, null], ["release-check", "检查发布流水线"], ["perf-baseline", "整理性能基线"], [null, null], ["payment-tests", "补充接口测试"]];

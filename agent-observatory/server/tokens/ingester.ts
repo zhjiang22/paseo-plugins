@@ -2,7 +2,7 @@ import type { Dirent, Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setImmediate as yieldLoop } from "node:timers/promises";
-import { GROK_USAGE_FILE, initialParser, isCommandCodeLog, subagentParent } from "./parser";
+import { DROID_TURN_FILE, GROK_USAGE_FILE, initialParser, isCommandCodeLog, subagentParent } from "./parser";
 import { ANTIGRAVITY_TRANSCRIPT_FILE } from "./antigravity-parser";
 import { HERMES_DB_FILE, isHermesDb, readHermesStateDb } from "./hermes-db";
 import { isMimoDb, isOpendencodeDb, MIMO_DB_FILE, OPENCODE_DB_FILE, readOpendencodeDb } from "./opencode-db";
@@ -40,21 +40,21 @@ const isTaskMessages = (source: LogRoot["source"], name: string): boolean =>
  * Which files of a root are logs: Claude Code and Pi write one `.jsonl` per session, Codex `rollout-*.jsonl`. Grok
  * keeps a directory per session and is walked apart (`scanGrok`). Cline / Roo / Kilo write one `ui_messages.json`
  * per task, walked normally. dsh: its cost ledger, and each session's format-4 log (./dsh-log). Command Code: `<session>.jsonl`,
- * never the `<session>.<kind>.jsonl` sidecars beside it.
+ * never the `<session>.<kind>.jsonl` sidecars beside it. Factory Droid: the observatory's own turn ledger (`scanDroid`).
  */
 const isLog = (source: LogRoot["source"], name: string): boolean =>
   source === "zcode" ? name === "db.sqlite" : source === "kimi" ? name === "wire.jsonl"
   : source === "antigravity" ? name === ANTIGRAVITY_TRANSCRIPT_FILE
   : source === "commandcode" ? isCommandCodeLog(name)
   : source === "dsh" ? name === "ledger.json" || isDshLogName(name)
-  : source === "droid" ? name === "turn-usage.jsonl"
+  : source === "droid" ? name === DROID_TURN_FILE
   : name.endsWith(".jsonl") && (source !== "codex" || name.startsWith("rollout-")) || isTaskMessages(source, name);
 /**
- * One file holding every session of its source: OpenCode's, MiMoCode's, Hermes's and ZCode's databases, and the dsh cost ledger.
- * It never gives way to a newer log when an import budget is full (`scan`): it is one file, and a database's own modification
- * time can lag behind the writes still in its write-ahead log.
+ * One file holding every session of its source: OpenCode's, MiMoCode's, Hermes's and ZCode's databases, the dsh cost ledger and
+ * the observatory's Factory Droid turn ledger. It never gives way to a newer log when an import budget is full (`scan`): it is
+ * one file, and a database's own modification time can lag behind the writes still in its write-ahead log.
  */
-const singleStore = (file: LogFile): boolean => isOpendencodeDb(file) || isMimoDb(file) || isHermesDb(file) || file.source === "zcode" || isDshLedger(file);
+const singleStore = (file: LogFile): boolean => isOpendencodeDb(file) || isMimoDb(file) || isHermesDb(file) || file.source === "zcode" || isDshLedger(file) || file.source === "droid";
 /** The dsh ledger is read before the dsh session logs (`dshClaim`); otherwise the order is kept. */
 const ledgerFirst = (a: LogFile, b: LogFile): number => Number(isDshLedger(b)) - Number(isDshLedger(a));
 /** A sub-agent's log (`<session>/subagents/<agent>.jsonl`): its parent session's, never the place a prompt is logged. */
@@ -301,7 +301,19 @@ export class TokenIngester {
           await pause();
         }
       };
-      await (root.source === "grok" ? scanGrok() : root.source === "opencode" ? scanOpenCode() : root.source === "mimo" ? scanMimo() : root.source === "hermes" ? scanHermes() : root.source === "antigravity" ? scanAntigravity() : walk(root.path, 0));
+      // Factory Droid: the turn ledger at the top of the observatory's own data directory; the rest of that directory (analysis
+      // reports, settings, the other ledgers) is never walked.
+      const scanDroid = async (): Promise<void> => {
+        for (const entry of await list(root.path) ?? []) {
+          if (!visit()) return;
+          if (entry.name !== DROID_TURN_FILE) continue;
+          const child = join(root.path, entry.name);
+          if (entry.isFile()) await note(child);
+          else if (!entry.isDirectory()) linked.ids.add(initialParser(child, null, root.source).sessionId);
+        }
+      };
+      await (root.source === "grok" ? scanGrok() : root.source === "opencode" ? scanOpenCode() : root.source === "mimo" ? scanMimo() : root.source === "hermes" ? scanHermes() : root.source === "antigravity" ? scanAntigravity()
+        : root.source === "droid" ? scanDroid() : walk(root.path, 0));
       // A late root listed for the first time: the logs it holds now are its history (marked fresh below), later ones are new.
       if (listed) { this.lateRoots.delete(rootIndex); this.listedRoots.add(rootIndex); }
       else if (this.listedRoots.has(rootIndex)) this.rootLosses.set(root.source, this.now());

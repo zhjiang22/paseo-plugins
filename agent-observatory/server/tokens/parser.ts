@@ -21,6 +21,8 @@ export function subagentParent(source: unknown): string | null {
 }
 /** Grok keeps one directory per session (`<encoded cwd>/<session id>/usage.json`); the directory is the session id. */
 export const GROK_USAGE_FILE = "usage.json";
+/** Factory Droid: the observatory's own ledger of droid-native turns, at the top of its data directory (server/turn-usage). */
+export const DROID_TURN_FILE = "turn-usage.jsonl";
 /** A Pi or oh-my-pi session log is `<time>_<session id>.jsonl`, the id as in its `session` header. */
 function piSessionId(name: string): string {
   const id = name.slice(name.lastIndexOf("_") + 1);
@@ -469,26 +471,27 @@ export function parseDshLedger(content: string, file: LogFile, sink: CallSink): 
 
 /**
  * Factory Droid (a Paseo provider agent, `droid-native`). Droid's own transcripts carry no token counts, so its usage is
- * the per-turn figure Paseo reports when a turn ends. The server writes it to `turn-usage.jsonl`, one turn per line, and
- * this reads it back: a repeated turn id is counted once, with the last report's figures.
+ * the per-turn figure Paseo keeps on the Agent when a turn ends. The server writes it to `turn-usage.jsonl` (server/turn-usage),
+ * one turn per line, and this reads it back whole: one call per Agent and turn id, with the file's last line for it (the
+ * ingester's dedupe index keeps a turn already counted as it was). Rows without usage, either id or a valid time are skipped.
  */
 export function parseDroidTurns(content: string, file: LogFile, sink: CallSink): boolean {
-  const turns = new Map<string, { agentId: string; model: string | null; cwd: string; at: number; input: number; cacheRead: number; output: number }>();
+  const turns = new Map<string, { id: string; agentId: string; model: string | null; cwd: string; at: number; input: number; cacheRead: number; output: number }>();
   for (const line of content.split("\n")) {
     if (!line.trim()) continue;
     let row: ObjectValue;
     try { row = object(JSON.parse(line)); } catch { continue; }
-    const id = text(row.turnId, 256);
-    if (!id) continue;
-    const agentId = text(row.agentId, 256) || file.state.sessionId;
+    // The ledger writes no row without both ids (and drops such a line at its next rewrite).
+    const id = text(row.turnId, 256), agentId = text(row.agentId, 256);
+    if (!id || !agentId) continue;
     const input = count(row.inputTokens), cacheRead = count(row.cachedInputTokens), output = count(row.outputTokens);
     if (!input && !cacheRead && !output) continue;
     const at = stamp(row.at);
     if (at === null) continue;
-    turns.set(id, { agentId, model: text(row.model, 240) || null, cwd: text(row.cwd, 4096), at, input, cacheRead, output });
+    turns.set(JSON.stringify([agentId, id]), { id, agentId, model: text(row.model, 240) || null, cwd: text(row.cwd, 4096), at, input, cacheRead, output });
   }
-  for (const [id, turn] of turns) {
-    const call: LedgerCall = { key: callKey(["droid", turn.agentId, id]), source: "droid", sessionId: turn.agentId,
+  for (const turn of turns.values()) {
+    const call: LedgerCall = { key: callKey(["droid", turn.agentId, turn.id]), source: "droid", sessionId: turn.agentId,
       cwd: turn.cwd, model: turn.model, at: turn.at, start: null, input: turn.input, cacheWrite: 0,
       cacheRead: turn.cacheRead, output: turn.output, reasoning: 0, subagent: false, calls: 1 };
     emit(file, { call, forked: false }, null, sink);

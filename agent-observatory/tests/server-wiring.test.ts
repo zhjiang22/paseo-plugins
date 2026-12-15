@@ -15,3 +15,11 @@ test("the send capabilities carry the built-in each custom provider extends (cod
   assert.ok(handler.length > 0, "the handler is registered");
   assert.match(handler.slice(0, handler.indexOf("});")), /return steerableReply\(await capabilities\.value\);/);
 });
+
+test("Factory Droid: a completed droid-native turn is read back from its Agent and recorded through server/turn-usage (#57)", () => {
+  // The hook carries no usage: only a turn the decision accepts costs a read-back, whose `lastUsage` the decision turns into a row.
+  assert.match(server, /server\.on\("agent\.turn_ended", \(ended, \{ paseo \}\) => \{\s*if \(!isDroidTurn\(ended\)\) return;/);
+  const hook = server.slice(server.indexOf("if (!isDroidTurn(ended)) return;"));
+  assert.match(hook.slice(0, 400), /const entry = droidTurnUsage\(ended, \(await paseo\.agents\.ref\(ended\.agent\.id\)\.refresh\(\)\)\?\.agent, Date\.now\(\)\);\s*if \(entry\) await droidTurns\.record\(entry\);/);
+  assert.match(server, /const droidTurns = createTurnUsageLedger\(\);/);
+});

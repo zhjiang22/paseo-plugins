@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import type { PaseoApi } from "./paseo-types";
-import { providerRoots, providerSource } from "./tokens/roots";
+import { DROID_PROVIDER, providerRoots, providerSource } from "./tokens/roots";
 import { object } from "./tokens/values";
 import { ZcodeSessions, type ZcodeSessionOptions } from "./zcode-session";
 
@@ -38,7 +38,12 @@ export class TokenSessions {
   constructor(private readonly options: ZcodeSessionOptions = {}) {
     this.zcode = new ZcodeSessions(options); this.now = options.now ?? Date.now;
   }
-  async resolve(provider: unknown, persistence: unknown, paseo?: Pick<PaseoApi, "config">): Promise<string | null> {
+  /**
+   * The session id an Agent's token calls carry. Factory Droid's (`droid-native`) are the observatory's own turn records, which
+   * carry the Agent's id (`agentId`): its persistence holds the plugin's timeline, not a log's session id.
+   */
+  async resolve(provider: unknown, persistence: unknown, paseo?: Pick<PaseoApi, "config">, agentId?: string): Promise<string | null> {
+    if (provider === DROID_PROVIDER) return agentId?.trim().slice(0, 256) || null;
     if (typeof provider === "string" && !OTHER_BUILTINS.has(provider) && paseo?.config?.get) await this.refresh(paseo);
     const aliases = (typeof provider === "string" ? this.custom.get(provider) : undefined) ?? (provider === "zcode" ? this.zcode : undefined);
     const id = tokenSessionId(aliases ? "zcode" : provider, persistence);

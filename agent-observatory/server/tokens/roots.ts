@@ -166,7 +166,8 @@ export function defaultRoots(context: Pick<RootContext, "home" | "env"> = { home
     { source: "zcode", path: join(env.ZCODE_HOME || join(home, ".zcode"), "cli", "db") },
     { source: "zcode", path: join(home, ".zcode", "cli", "db") },
     { source: "antigravity", path: join(home, ".gemini", "antigravity-cli", "brain") },
-    // Factory Droid has no usage in its transcripts; the observatory writes each droid-native turn to this plugin data directory.
+    // Factory Droid has no usage in its transcripts; the observatory writes each droid-native turn to its own data directory
+    // (`turn-usage.jsonl`, the only file of it the ingester lists).
     { source: "droid", path: observatoryData },
     // Command Code: one log per session under `projects/<cwd slug>/` (#47). `COMMANDCODE_HOME` is the observatory's own setting (CONFIG_ENV).
     { source: "commandcode", path: join(env.COMMANDCODE_HOME || join(home, ".commandcode"), "projects") },
@@ -270,6 +271,11 @@ function commandPrograms(command: unknown): string[] {
     : script.split(/[;&|\n()]+/).map(simple => programWord(simple.trim().split(/\s+/).map(word => word.replace(/^(["'])(.*)\1$/, "$2"))));
   return words.filter((word): word is string => !!word);
 }
+/**
+ * Factory Droid's Paseo provider plugin (sunnypsk/paseo-droid-plugin). Droid keeps no token counts of its own, so the observatory
+ * records this provider's turns itself (server/turn-usage) and matches them to their Agent by its id (server/token-session).
+ */
+export const DROID_PROVIDER = "droid-native";
 /** An ACP provider's CLI by its command's name: `grok`, `grok-cli`, a renamed `grok-…` binary or script. */
 const ACP_COMMANDS: ReadonlyArray<[RegExp, TokenSource]> = [[/^kimi(?:$|[-_.])/i, "kimi"], [/^zcode(?:$|[-_.])/i, "zcode"], [/^grok(?:$|[-_.])/i, "grok"], [/^pi(?:$|[-_.])/, "pi"], [/^omp(?:$|[-_.])/, "omp"],
   // `dsh --profile acp` (and a Windows `dsh.cmd`).
@@ -281,12 +287,13 @@ const ACP_COMMANDS: ReadonlyArray<[RegExp, TokenSource]> = [[/^kimi(?:$|[-_.])/i
 /**
  * The log format a provider writes: its own id or the built-in it extends (`claude`, `codex`, `pi`, `omp`); for an ACP
  * provider (`extends: "acp"`) the CLI its command runs (2.14), past `env`, assignments and interpreters (`commandPrograms`).
- * Command Code's provider plugin (`commandcode`) extends nothing, so its id is what names it. Null for the others (their logs
- * are not read).
+ * Command Code's provider plugin (`commandcode`) extends nothing, so its id is what names it; so does Factory Droid's
+ * (`droid-native`, the `droid` source). Null for the others (their logs are not read).
  */
 export function providerSource(id: string, entry: { extends?: unknown; command?: unknown }): TokenSource | null {
   const base = typeof entry.extends === "string" && entry.extends.trim() ? entry.extends.trim() : id;
-  if (base === "claude" || base === "codex" || base === "pi" || base === "omp" || base === "opencode" || base === "codebuddy" || base === "qoder" || base === "gemini" || base === "qwen" || base === "cline" || base === "roo" || base === "kilo" || base === "hermes" || base === "mimo" || base === "dsh" || base === "kimi" || base === "zcode" || base === "antigravity" || base === "commandcode" || base === "droid" || base === "droid-native") return base === "droid-native" ? "droid" : base;
+  if (base === DROID_PROVIDER) return "droid";
+  if (base === "claude" || base === "codex" || base === "pi" || base === "omp" || base === "opencode" || base === "codebuddy" || base === "qoder" || base === "gemini" || base === "qwen" || base === "cline" || base === "roo" || base === "kilo" || base === "hermes" || base === "mimo" || base === "dsh" || base === "kimi" || base === "zcode" || base === "antigravity" || base === "commandcode" || base === "droid") return base;
   if (base !== "acp") return null;
   for (const word of commandPrograms(entry.command)) {
     const name = basename(word), source = ACP_COMMANDS.find(([pattern]) => pattern.test(name))?.[1];

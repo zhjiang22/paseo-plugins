@@ -22,7 +22,7 @@ export interface StatsDirectoryAgent {
   /** Native last update: an upper bound for when the last turn ended. */
   updatedAt?: string | null;
   contextUsed: number | null; contextMax: number | null;
-  /** Provider session id (`persistence.sessionId`), for matching provider logs. */
+  /** Provider session id (`persistence.sessionId`; the Agent's own id for Factory Droid), for matching provider logs. */
   sessionId: string | null;
   /** Exact working directory, used to attribute provider logs to the Paseo project. */
   cwd?: string;

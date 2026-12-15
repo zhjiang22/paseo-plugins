@@ -1,7 +1,7 @@
 import { currentLanguage } from "../shared/i18n";
 import { t, tParts } from "../shared/text";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { vendorOf, type StatsBreakdownRow, type StatsRange } from "../shared/stats";
@@ -12,7 +12,7 @@ import { Card, CompositionBar, Donut, InlineBar, StackedColumns, TrendChart } fr
 import { GlassPill, IconDisk, StatsHeader, rowHues, trackFor, vendorHue, vendorLabel } from "./stats-common";
 import { KpiTile, type Tile } from "./stats-board";
 import { LiveRateCard, perSecond } from "./live-rate";
-import { Ping, useReducedMotion } from "./motion";
+import { Enter, Ping } from "./motion";
 import { QuotaCard, quotaInfo, type QuotaCardProps } from "./quota-card";
 import { monoFont } from "./ui";
 
@@ -175,21 +175,14 @@ function ExactTitle({ title, children, fixed = false }: { title: string; childre
   return <View ref={ref} accessibilityLabel={title} style={{ width: fixed ? undefined : "100%", minWidth: 0, ...(fixed ? { flexShrink: 0 } : {}) }}>{children}</View>;
 }
 
-/** Expand/collapse with a 180 ms ease-out fade/slide; the system reduced-motion setting skips the animation. */
+/**
+ * A provider's models open with the shared entrance (client/motion `Enter`: CSS keyframes on web, the native driver on the
+ * phone, nothing under reduced motion) and close at once. Animated's JS timing must not run on web: stopping it mid-way
+ * reads Node's `global`, which the browser lacks, and toggling a row inside the animation blanked the page.
+ */
 function Collapse({ id, open, children }: { id: string; open: boolean; children: ReactNode }) {
-  const reduce = useReducedMotion(), [mounted, setMounted] = useState(open), progress = useRef(new Animated.Value(open ? 1 : 0)).current;
-  useEffect(() => {
-    progress.stopAnimation();
-    if (reduce) { progress.setValue(open ? 1 : 0); setMounted(open); return; }
-    if (open) {
-      setMounted(true);
-      Animated.timing(progress, { toValue: 1, duration: 180, easing: Easing.out(Easing.quad), useNativeDriver: Platform.OS !== "web" }).start();
-    } else {
-      Animated.timing(progress, { toValue: 0, duration: 120, easing: Easing.out(Easing.quad), useNativeDriver: Platform.OS !== "web" }).start(({ finished }) => { if (finished) setMounted(false); });
-    }
-  }, [open, reduce, progress]);
   // The id stays in the tree while collapsed so aria-controls always resolves.
-  return <View nativeID={id}>{mounted ? <Animated.View style={{ opacity: progress, transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [-4, 0] }) }] }}>{children}</Animated.View> : null}</View>;
+  return <View nativeID={id}>{open ? <Enter active>{children}</Enter> : null}</View>;
 }
 
 /** One model card: the model's name and calls, a pie of its three parts (a share bar where the platform cannot draw one), and a legend with each part's share. */

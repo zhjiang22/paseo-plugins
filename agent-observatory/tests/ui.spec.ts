@@ -1903,16 +1903,21 @@ test("Token 页 shows today's usage, the live speed chart and breakdowns from th
   expect(calls.find(call => call.name === "observatory.tokens.live" && call.input.detail === "full")!.input).toMatchObject({ windowMinutes: 30, detail: "full" });
   await noHorizontalOverflow(page);
   await screenshot(page, testInfo, "tokens");
-  // A Provider 用量 row opens its models (#57): each with a legend of its new input, cache reads and output.
-  await page.getByRole("button", { name: "展开 claude 的模型", exact: true }).click();
+  // A Provider 用量 row opens its models (#57): each with a legend of its new input, cache reads and output. Toggled again at
+  // once, inside its entrance, the page stays (a JS-driven animation on web once threw and blanked it).
+  const expandModels = page.getByRole("button", { name: "展开 claude 的模型", exact: true });
   const collapseModels = page.getByRole("button", { name: "收起 claude 的模型", exact: true });
+  await expandModels.click();
+  await collapseModels.click();
+  await expandModels.click();
   await expect(collapseModels).toHaveAttribute("aria-expanded", "true");
+  expect(errors).toEqual([]);
   const providerModels = page.locator(`#${await collapseModels.getAttribute("aria-controls")}`);
   await expect(providerModels.getByText("claude-fable-5-1", { exact: true })).toBeVisible();
   await expect(providerModels.getByText(/^新输入 [\d.]+% · /).first()).toBeVisible();
   await noHorizontalOverflow(page);
   await collapseModels.click();
-  await expect(page.getByRole("button", { name: "展开 claude 的模型", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(expandModels).toHaveAttribute("aria-expanded", "false");
   // A minute of the live chart shows its speed.
   await page.getByRole("button", { name: /^\d{2}:\d{2}，每秒 [\d.,]+ 个 token$/ }).last().click();
   await expect(page.getByText(/这一分钟/)).toBeVisible();

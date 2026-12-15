@@ -18,13 +18,13 @@ test("lane titles prefer the directory's current name over the capture-time fall
   // Without a directory map the stored title wins (historical behavior, and Agents no longer listed).
   assert.equal(buildSwimlanes(events, noneLive, now, 3_600_000, 10).lanes.find(lane => lane.agentId === "a")!.title, "未命名 Agent");
   // With it, the current directory name overrides the baked-in fallback, retroactively.
-  const titles = new Map([["a", "better-paseo"], ["b", "待命的任务"]]);
+  const titles = new Map([["a", "alpha-agent"], ["b", "待命的任务"]]);
   const { lanes } = buildSwimlanes(events, noneLive, now, 3_600_000, 10, titles);
-  assert.equal(lanes.find(lane => lane.agentId === "a")!.title, "better-paseo");
+  assert.equal(lanes.find(lane => lane.agentId === "a")!.title, "alpha-agent");
   assert.equal(lanes.find(lane => lane.agentId === "b")!.title, "待命的任务");
   // An Agent missing from the directory keeps its stored title.
   assert.equal(eventAgentTitle(unnamed("c", "turn_started", 1), titles), "未命名 Agent");
-  assert.equal(eventAgentTitle(unnamed("a", "turn_started", 1), titles), "better-paseo");
+  assert.equal(eventAgentTitle(unnamed("a", "turn_started", 1), titles), "alpha-agent");
 });
 
 test("finished turns span start to end, falling back to the reported duration when the start was trimmed", () => {

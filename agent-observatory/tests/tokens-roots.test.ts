@@ -14,6 +14,22 @@ import { TokenStore } from "../server/tokens/store";
 import { DAY, iso } from "../server/tokens/types";
 
 const HOME = "/home/user";
+/** The VS Code family's globalStorage base directories, as the platform this test runs on puts them. */
+const vscodeBases = (): string[] => {
+  const hosts = ["Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf"];
+  const base = (host: string) => process.platform === "darwin" ? `${HOME}/Library/Application Support/${host}`
+    : process.platform === "win32" ? `${HOME}/AppData/Roaming/${host}` : `${HOME}/.config/${host}`;
+  const desktop = hosts.map(host => `${base(host)}/User/globalStorage`);
+  return process.platform === "linux"
+    ? [...desktop, `${HOME}/.vscode-server/data/User/globalStorage`, `${HOME}/.vscode-server-insiders/data/User/globalStorage`]
+    : desktop;
+};
+/** One source per Cline family extension, one path per base. */
+const familyRoots = (): Array<{ source: string; path: string }> =>
+  [["cline", "saoudrizwan.claude-dev"], ["roo", "rooveterinaryinc.roo-cline"], ["kilo", "kilocode.kilo-code"]].flatMap(([source, extId]) =>
+    vscodeBases().map(base => ({ source, path: `${base}/${extId}/tasks` })));
+const familyPaths = (extId: string): string[] => vscodeBases().map(base => `${base}/${extId}/tasks`);
+
 const NOW = Date.parse("2026-10-09T12:00:00Z");
 const line = (row: unknown) => JSON.stringify(row) + "\n";
 const response = (id: string, at: number) => ({ type: "assistant", timestamp: iso(at), sessionId: `session-${id}`, cwd: "/work/demo-project", requestId: `request-${id}`,
@@ -28,58 +44,20 @@ test("default roots follow the daemon's environment, then the standard locations
     { source: "codebuddy", path: "/home/user/.codebuddy/projects" }, { source: "qoder", path: "/home/user/.qoder/projects" },
     { source: "qoder", path: "/home/user/.qoder-cn/projects" },
     { source: "gemini", path: "/home/user/.gemini/tmp" }, { source: "qwen", path: "/home/user/.qwen/projects" },
-    { source: "cline", path: "/home/user/.config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks" },
-    { source: "cline", path: "/home/user/.config/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/tasks" },
-    { source: "cline", path: "/home/user/.config/VSCodium/User/globalStorage/saoudrizwan.claude-dev/tasks" },
-    { source: "cline", path: "/home/user/.config/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks" },
-    { source: "cline", path: "/home/user/.config/Windsurf/User/globalStorage/saoudrizwan.claude-dev/tasks" },
-    { source: "cline", path: "/home/user/.vscode-server/data/User/globalStorage/saoudrizwan.claude-dev/tasks" },
-    { source: "cline", path: "/home/user/.vscode-server-insiders/data/User/globalStorage/saoudrizwan.claude-dev/tasks" },
-    { source: "roo", path: "/home/user/.config/Code/User/globalStorage/rooveterinaryinc.roo-cline/tasks" },
-    { source: "roo", path: "/home/user/.config/Code - Insiders/User/globalStorage/rooveterinaryinc.roo-cline/tasks" },
-    { source: "roo", path: "/home/user/.config/VSCodium/User/globalStorage/rooveterinaryinc.roo-cline/tasks" },
-    { source: "roo", path: "/home/user/.config/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/tasks" },
-    { source: "roo", path: "/home/user/.config/Windsurf/User/globalStorage/rooveterinaryinc.roo-cline/tasks" },
-    { source: "roo", path: "/home/user/.vscode-server/data/User/globalStorage/rooveterinaryinc.roo-cline/tasks" },
-    { source: "roo", path: "/home/user/.vscode-server-insiders/data/User/globalStorage/rooveterinaryinc.roo-cline/tasks" },
-    { source: "kilo", path: "/home/user/.config/Code/User/globalStorage/kilocode.kilo-code/tasks" },
-    { source: "kilo", path: "/home/user/.config/Code - Insiders/User/globalStorage/kilocode.kilo-code/tasks" },
-    { source: "kilo", path: "/home/user/.config/VSCodium/User/globalStorage/kilocode.kilo-code/tasks" },
-    { source: "kilo", path: "/home/user/.config/Cursor/User/globalStorage/kilocode.kilo-code/tasks" },
-    { source: "kilo", path: "/home/user/.config/Windsurf/User/globalStorage/kilocode.kilo-code/tasks" },
-    { source: "kilo", path: "/home/user/.vscode-server/data/User/globalStorage/kilocode.kilo-code/tasks" },
-    { source: "kilo", path: "/home/user/.vscode-server-insiders/data/User/globalStorage/kilocode.kilo-code/tasks" },
+    ...familyRoots(),
     { source: "hermes", path: "/home/user/.hermes" }, { source: "mimo", path: "/home/user/.local/share/mimocode" },
     { source: "dsh", path: "/home/user/.dsh/storages/cost-meter" }, { source: "dsh", path: "/home/user/.dsh/sessions" },
     { source: "kimi", path: "/home/user/.kimi-code/sessions" }, { source: "zcode", path: "/home/user/.zcode/cli/db" },
-    { source: "antigravity", path: "/home/user/.gemini/antigravity-cli/brain" }, { source: "commandcode", path: "/home/user/.commandcode/projects" }]);
+    { source: "antigravity", path: "/home/user/.gemini/antigravity-cli/brain" },
+    { source: "droid", path: "/home/user/.paseo/plugin-data/agent-observatory" },
+    { source: "commandcode", path: "/home/user/.commandcode/projects" }]);
   assert.deepEqual(defaultRoots({ home: HOME, env: { CLAUDE_CONFIG_DIR: "/srv/claude", CODEX_HOME: "/srv/codex", GROK_HOME: "/srv/grok", PI_CODING_AGENT_DIR: "/srv/pi" } }).map(root => root.path),
     ["/srv/claude/projects", "/home/user/.claude/projects", "/home/user/.config/claude/projects", "/srv/codex/sessions", "/srv/codex/archived_sessions",
       "/srv/grok/sessions", "/home/user/.grok/sessions", "/srv/pi/sessions", "/home/user/.pi/agent/sessions", "/home/user/.omp/agent/sessions",
       "/home/user/.local/share/opencode", "/home/user/.codebuddy/projects", "/home/user/.qoder/projects", "/home/user/.qoder-cn/projects",
       "/home/user/.gemini/tmp", "/home/user/.qwen/projects",
-      "/home/user/.config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks",
-      "/home/user/.config/Code - Insiders/User/globalStorage/saoudrizwan.claude-dev/tasks",
-      "/home/user/.config/VSCodium/User/globalStorage/saoudrizwan.claude-dev/tasks",
-      "/home/user/.config/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks",
-      "/home/user/.config/Windsurf/User/globalStorage/saoudrizwan.claude-dev/tasks",
-      "/home/user/.vscode-server/data/User/globalStorage/saoudrizwan.claude-dev/tasks",
-      "/home/user/.vscode-server-insiders/data/User/globalStorage/saoudrizwan.claude-dev/tasks",
-      "/home/user/.config/Code/User/globalStorage/rooveterinaryinc.roo-cline/tasks",
-      "/home/user/.config/Code - Insiders/User/globalStorage/rooveterinaryinc.roo-cline/tasks",
-      "/home/user/.config/VSCodium/User/globalStorage/rooveterinaryinc.roo-cline/tasks",
-      "/home/user/.config/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/tasks",
-      "/home/user/.config/Windsurf/User/globalStorage/rooveterinaryinc.roo-cline/tasks",
-      "/home/user/.vscode-server/data/User/globalStorage/rooveterinaryinc.roo-cline/tasks",
-      "/home/user/.vscode-server-insiders/data/User/globalStorage/rooveterinaryinc.roo-cline/tasks",
-      "/home/user/.config/Code/User/globalStorage/kilocode.kilo-code/tasks",
-      "/home/user/.config/Code - Insiders/User/globalStorage/kilocode.kilo-code/tasks",
-      "/home/user/.config/VSCodium/User/globalStorage/kilocode.kilo-code/tasks",
-      "/home/user/.config/Cursor/User/globalStorage/kilocode.kilo-code/tasks",
-      "/home/user/.config/Windsurf/User/globalStorage/kilocode.kilo-code/tasks",
-      "/home/user/.vscode-server/data/User/globalStorage/kilocode.kilo-code/tasks",
-      "/home/user/.vscode-server-insiders/data/User/globalStorage/kilocode.kilo-code/tasks",
-      "/home/user/.hermes", "/home/user/.local/share/mimocode", "/home/user/.dsh/storages/cost-meter", "/home/user/.dsh/sessions", "/home/user/.kimi-code/sessions", "/home/user/.zcode/cli/db", "/home/user/.gemini/antigravity-cli/brain", "/home/user/.commandcode/projects"],
+      ...familyPaths("saoudrizwan.claude-dev"), ...familyPaths("rooveterinaryinc.roo-cline"), ...familyPaths("kilocode.kilo-code"),
+      "/home/user/.hermes", "/home/user/.local/share/mimocode", "/home/user/.dsh/storages/cost-meter", "/home/user/.dsh/sessions", "/home/user/.kimi-code/sessions", "/home/user/.zcode/cli/db", "/home/user/.gemini/antigravity-cli/brain", "/home/user/.paseo/plugin-data/agent-observatory", "/home/user/.commandcode/projects"],
     "a PI_CODING_AGENT_DIR set for Pi is where oh-my-pi writes too: one root, counted as Pi");
   // Pi's session directory can be named itself; it wins over the agent directory.
   assert.deepEqual(defaultRoots({ home: HOME, env: { PI_CODING_AGENT_DIR: "/srv/pi", PI_CODING_AGENT_SESSION_DIR: "/srv/pi-sessions" } }).filter(root => root.source === "pi").map(root => root.path),

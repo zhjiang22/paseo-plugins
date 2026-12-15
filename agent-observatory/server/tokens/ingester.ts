@@ -47,6 +47,7 @@ const isLog = (source: LogRoot["source"], name: string): boolean =>
   : source === "antigravity" ? name === ANTIGRAVITY_TRANSCRIPT_FILE
   : source === "commandcode" ? isCommandCodeLog(name)
   : source === "dsh" ? name === "ledger.json" || isDshLogName(name)
+  : source === "droid" ? name === "turn-usage.jsonl"
   : name.endsWith(".jsonl") && (source !== "codex" || name.startsWith("rollout-")) || isTaskMessages(source, name);
 /**
  * One file holding every session of its source: OpenCode's, MiMoCode's, Hermes's and ZCode's databases, and the dsh cost ledger.

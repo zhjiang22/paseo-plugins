@@ -17,6 +17,8 @@ import { registerReadState } from "./server/read-state";
 import { StatsStore } from "./server/stats-store";
 import { StatsDirectory } from "./server/stats-directory";
 import { registerTokens } from "./server/tokens";
+import { createTurnUsageLedger } from "./server/turn-usage";
+import { safeError } from "./server/tokens/types";
 import { registerDigest } from "./server/digest";
 import { getStats } from "./shared/stats";
 import { finalReplyText, nudgeSentence, replyAsksUser, replyNudge } from "./shared/reply";
@@ -91,6 +93,8 @@ export default function contribute(host: PluginServerContext) {
   const background = registerBackground(server, { directory, bridge });
   const stats = new StatsStore({ telemetry, agents: directory, background: background.tracker });
   const tokens = registerTokens(server, { directory, zones });
+  // Droid has no token counts in its own transcripts: every droid-native turn with usage is kept here, for the Token page.
+  const droidTurns = createTurnUsageLedger();
   // 额度: the host's provider usage windows (only `providers.listUsage()`), sampled every 10 minutes with history and forecasts.
   const removeQuota = registerQuota(server);
   const removeDigest = registerDigest(server, { tokens: tokens.source, telemetry });
@@ -214,6 +218,29 @@ export default function contribute(host: PluginServerContext) {
       const closedAt = Date.now();
       observeWork(paseo, agent, async () => telemetry.record({ type: "closed", agent, closedAt, ended: await closedTurnEnd(paseo, agent.id) })); }),
   ];
+  // Droid has no token counts in its own transcripts: every completed droid-native turn is kept for the Token page.
+  // Registered after the send ledger's own turn_ended hook, so its deferred.notify stays the first handler for that event.
+  removers.push(server.on("agent.turn_ended", (ended, { paseo }) => {
+    const { agent, turnId, outcome } = ended;
+    if (agent.provider !== "droid-native" || outcome.kind !== "completed" || !turnId) return;
+    // The daemon reports a turn's usage on the live completion and keeps the latest figure on the Agent (Paseo 0.15+).
+    const reported = (ended as { usage?: { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number } }).usage;
+    void (async () => {
+      let lastUsage: typeof reported, model: string | null = null, cwd = agent.cwd;
+      try {
+        const snapshot = (await paseo.agents.ref(agent.id).refresh())?.agent;
+        lastUsage = snapshot?.lastUsage;
+        model = snapshot?.model ?? snapshot?.runtimeInfo?.model ?? null;
+        cwd = snapshot?.cwd || agent.cwd;
+      } catch (error) { console.warn(`agent-observatory: droid turn usage read failed (${safeError(error)})`); }
+      const usage = reported ?? lastUsage;
+      if (!usage) return;
+      const inputTokens = usage.inputTokens ?? 0, cachedInputTokens = usage.cachedInputTokens ?? 0, outputTokens = usage.outputTokens ?? 0;
+      if (!inputTokens && !cachedInputTokens && !outputTokens) return;
+      await droidTurns.record({ turnId, agentId: agent.id, provider: agent.provider, model, cwd,
+        at: Date.now(), inputTokens, cachedInputTokens, outputTokens });
+    })().catch(error => console.warn(`agent-observatory: droid turn usage write failed (${safeError(error)})`));
+  }));
   // The backfill boundary is established before synchronous stats observation begins.
   void stats.ready.then(() => {
     if (statsClosed) return;

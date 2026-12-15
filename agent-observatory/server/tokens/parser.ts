@@ -44,6 +44,8 @@ export function initialParser(path: string, parentSession: string | null, source
   let sessionId: string;
   if (parentSession) sessionId = parentSession;
   else if (source === "kimi" || source === "antigravity") sessionId = basename(dirname(dirname(dirname(path))));
+  // Factory Droid: one ledger holds every agent's turns; the row's agent id names the session.
+  else if (source === "droid") sessionId = basename(path, ".jsonl");
   else if (grok) sessionId = basename(dirname(path));
   else if (opencodeSession !== null) sessionId = opencodeSession;
   else if (clineSession !== null) sessionId = clineSession;
@@ -462,6 +464,35 @@ export function parseDshLedger(content: string, file: LogFile, sink: CallSink): 
   // Parsed by a reader that records which sessions the ledger counts (ingester `dshClaim`): a ledger state saved before that
   // is parsed once more, so the sessions it counted keep coming from it and are not counted again from their logs.
   state.metaSeen = true;
+  return true;
+}
+
+/**
+ * Factory Droid (a Paseo provider agent, `droid-native`). Droid's own transcripts carry no token counts, so its usage is
+ * the per-turn figure Paseo reports when a turn ends. The server writes it to `turn-usage.jsonl`, one turn per line, and
+ * this reads it back: a repeated turn id is counted once, with the last report's figures.
+ */
+export function parseDroidTurns(content: string, file: LogFile, sink: CallSink): boolean {
+  const turns = new Map<string, { agentId: string; model: string | null; cwd: string; at: number; input: number; cacheRead: number; output: number }>();
+  for (const line of content.split("\n")) {
+    if (!line.trim()) continue;
+    let row: ObjectValue;
+    try { row = object(JSON.parse(line)); } catch { continue; }
+    const id = text(row.turnId, 256);
+    if (!id) continue;
+    const agentId = text(row.agentId, 256) || file.state.sessionId;
+    const input = count(row.inputTokens), cacheRead = count(row.cachedInputTokens), output = count(row.outputTokens);
+    if (!input && !cacheRead && !output) continue;
+    const at = stamp(row.at);
+    if (at === null) continue;
+    turns.set(id, { agentId, model: text(row.model, 240) || null, cwd: text(row.cwd, 4096), at, input, cacheRead, output });
+  }
+  for (const [id, turn] of turns) {
+    const call: LedgerCall = { key: callKey(["droid", turn.agentId, id]), source: "droid", sessionId: turn.agentId,
+      cwd: turn.cwd, model: turn.model, at: turn.at, start: null, input: turn.input, cacheWrite: 0,
+      cacheRead: turn.cacheRead, output: turn.output, reasoning: 0, subagent: false, calls: 1 };
+    emit(file, { call, forked: false }, null, sink);
+  }
   return true;
 }
 

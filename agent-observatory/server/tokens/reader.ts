@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { setImmediate as yieldLoop } from "node:timers/promises";
-import { initialParser, dshDayStamp, parseClineDoc, parseDshLedger, parseGrokUsage, parseLine, parseOpendencodeDoc } from "./parser";
+import { initialParser, dshDayStamp, parseClineDoc, parseDshLedger, parseDroidTurns, parseGrokUsage, parseLine, parseOpendencodeDoc } from "./parser";
 import { isOpendencodeDb } from "./opencode-db";
 import { readAntigravityMetadata } from "./antigravity-parser";
 import { readKimiMetadata } from "./kimi-parser";
@@ -62,6 +62,8 @@ export async function tailFile(file: LogFile, sink: CallSink, onBytes?: (bytes: 
     return await (file.source === "grok" ? readWhole(file, handle, sink, parseGrokUsage, true, MAX_WHOLE_FILE, onBytes)
       : file.source === "opencode" && !isOpendencodeDb(file) ? readWhole(file, handle, sink, parseOpendencodeDoc, false, MAX_WHOLE_FILE, onBytes)
       : file.source === "cline" || file.source === "roo" || file.source === "kilo" ? readWhole(file, handle, sink, parseClineDoc, false, MAX_TASK_FILE, onBytes)
+      // Factory Droid: the plugin's own turn-usage ledger, written as each droid-native turn ends.
+      : file.source === "droid" ? readWhole(file, handle, sink, parseDroidTurns, false, MAX_TASK_FILE, onBytes)
       // The ledger's newest day closes at midnight even when dsh never writes again; re-read across any calendar change, and once
       // when it was last parsed by a version that did not record which sessions it counts.
       : isDshLedger(file) ? readWhole(file, handle, sink, parseDshLedger, false, MAX_TASK_FILE, onBytes, file.state.day !== dshDayStamp() || !file.state.metaSeen)

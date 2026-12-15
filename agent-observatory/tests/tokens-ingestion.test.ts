@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { TokenIngester } from "../server/tokens/ingester";
 import { validStart } from "../server/tokens/values";
@@ -154,6 +154,77 @@ test("past the byte budget a log is not imported; smaller ones still are", () =>
   assert.deepEqual([[...calls.values()].map(call => call.key).length, ingester.truncated.bytes], [1, true]);
   assert.equal([...ingester.files.keys()].some(path => path.endsWith("big.jsonl")), false);
 }));
+
+/** A budget-capped Claude root with every call the ingester counts (corrections apart) and every open call settled. */
+async function budgeted(limits: ConstructorParameters<typeof TokenIngester>[0]["limits"], run: (helpers: {
+  root: string; ingester: TokenIngester; counted: string[]; settled: string[]; tracked: () => string[];
+  log: (name: string, ids: string[], minutesAgo: number, append?: boolean) => Promise<void>;
+}) => Promise<void>, source: "claude" | "dsh" = "claude"): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "tokens-budget-")), counted: string[] = [], settled: string[] = [];
+  const ingester = new TokenIngester({ roots: [{ source, path: root }], now: () => NOW, limits,
+    onCall: (call, previous) => { if (!previous) counted.push(call.key); }, onSettle: call => settled.push(call.sessionId) });
+  const tracked = () => [...ingester.files.keys()].map(path => path.slice(root.length + 1)).sort();
+  const log = async (name: string, ids: string[], minutesAgo: number, append = false) => {
+    const path = join(root, name), at = NOW - minutesAgo * 60_000;
+    await mkdir(dirname(path), { recursive: true });
+    await (append ? appendFile : writeFile)(path, ids.map(id => line(assistant(id, at, { sessionId: basename(name, ".jsonl") }))).join(""));
+    await utimes(path, new Date(at), new Date(at));
+  };
+  try { await run({ root, ingester, counted, settled, tracked, log }); }
+  finally { await ingester.close(); await rm(root, { force: true, recursive: true }); }
+}
+
+test("past the file cap a log begun later takes the place of the oldest tracked one, so a new session still counts (#57)", () => budgeted({ files: 2 }, async ({ ingester, counted, settled, tracked, log }) => {
+  await log("old.jsonl", ["o1"], 50); await log("mid.jsonl", ["m1"], 40);
+  await ingester.backfillAll();
+  assert.deepEqual([tracked(), counted.length, ingester.truncated.files], [["mid.jsonl", "old.jsonl"], 2, false]);
+  // The index is full. A session begun now was left out while the two older logs stayed: nothing it wrote counted, ever.
+  await log("new.jsonl", ["n1"], 1);
+  await ingester.poll(true);
+  assert.deepEqual(tracked(), ["mid.jsonl", "new.jsonl"], "the oldest log gave way");
+  assert.equal(counted.length, 3, "the new session's call counts");
+  assert.equal(ingester.truncated.files, true, "the Token page still says only the newest logs are counted");
+  assert.deepEqual(settled, ["old"], "the log that gave way settles its open call");
+  // A log older than every tracked one stays out, and moves nothing.
+  await log("ancient.jsonl", ["a1"], 90);
+  await ingester.poll(true);
+  assert.deepEqual([tracked(), counted.length], [["mid.jsonl", "new.jsonl"], 3]);
+  // The log that gave way, written to again, is the newest: it comes back, read from its start, and its old call is not counted twice.
+  await log("old.jsonl", ["o2"], 0, true);
+  await ingester.poll(true);
+  assert.deepEqual([tracked(), counted.length], [["new.jsonl", "old.jsonl"], 4]);
+}));
+
+test("a log deleted by the time of a scan frees its place for a new one in that scan: nothing gives way, no budget is said to be full (#57)", () => budgeted({ files: 2 }, async ({ root, ingester, counted, settled, tracked, log }) => {
+  await log("old.jsonl", ["o1"], 50); await log("mid.jsonl", ["m1"], 40);
+  await ingester.backfillAll();
+  await rm(join(root, "old.jsonl")); await log("new.jsonl", ["n1"], 1);
+  await ingester.poll(true);
+  assert.deepEqual([tracked(), counted.length, settled, ingester.truncated.files], [["mid.jsonl", "new.jsonl"], 3, ["old"], false]);
+}));
+
+test("past the byte budget a newer log takes the place of as many older ones as it needs; one larger than the budget moves none (#57)", async () => {
+  const size = Buffer.byteLength(line(assistant("p1", NOW, { sessionId: "s1" })));
+  await budgeted({ bytes: 2 * size }, async ({ ingester, counted, tracked, log }) => {
+    await log("s1.jsonl", ["p1"], 50); await log("s2.jsonl", ["p2"], 40);
+    await ingester.backfillAll();
+    assert.deepEqual([tracked(), counted.length, ingester.truncated.bytes], [["s1.jsonl", "s2.jsonl"], 2, false]);
+    await log("s3.jsonl", ["p3", "p4"], 1);
+    await ingester.poll(true);
+    assert.deepEqual([tracked(), counted.length, ingester.truncated.bytes], [["s3.jsonl"], 4, true]);
+    await log("s4.jsonl", ["p5", "p6", "p7"], 0);
+    await ingester.poll(true);
+    assert.deepEqual([tracked(), counted.length, ingester.truncated.bytes], [["s3.jsonl"], 4, true], "too large for the whole budget: nothing gave way for it");
+  });
+});
+
+test("a store of a whole source (the dsh cost ledger) never gives way to a newer log past the file cap (#57)", () => budgeted({ files: 1 }, async ({ root, ingester, tracked }) => {
+  await writeFile(join(root, "ledger.json"), "{}"); await utimes(join(root, "ledger.json"), new Date(NOW - 3_600_000), new Date(NOW - 3_600_000));
+  await ingester.backfillAll();
+  await mkdir(join(root, "session-a")); await writeFile(join(root, "session-a", "session.v4.jsonl"), "{}\n");
+  await ingester.poll(true);
+  assert.deepEqual([tracked(), ingester.truncated.files], [["ledger.json"], true]);
+}, "dsh"));
 
 test("a scan stops at its entry budget, says so, and keeps the files it did not reach", () => capped({ scanEntries: 4 }, async (root, ingester) => {
   await mkdir(join(root, "a"), { recursive: true }); await mkdir(join(root, "b"), { recursive: true });

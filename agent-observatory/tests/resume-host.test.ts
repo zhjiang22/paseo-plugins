@@ -384,8 +384,9 @@ test("a prompt the Agent took into a log the plugin has not indexed (written sin
     await appendFile(log(id, project), JSON.stringify({ type: "user", sessionId: sessions[id], cwd: "/home/me/app", timestamp: iso(at), message: { role: "user", content } }) + "\n");
   };
   for (const id of [A, B, C]) await logged(id, "-home-me-app", base - MINUTE, "earlier");
-  // A's and C's roots as the plugin scans them (every 30 s); B's under a budget that holds one log (the production budget is 20,000).
-  const ingesters: Record<string, TokenIngester> = Object.fromEntries([A, B, C].map(id => [id, new TokenIngester({ roots: [{ source: "claude", path: roots[id]! }], now: () => host.now, onCall: () => {}, ...(id === B ? { limits: { files: 1 } } : {}) })]));
+  // A's and C's roots as the plugin scans them (every 30 s); B's under a budget that ends each walk at its first entry (the production
+  // budget is 250,000 entries). The file budget keeps a session's newest log (#57), so it is not the one that leaves a log out.
+  const ingesters: Record<string, TokenIngester> = Object.fromEntries([A, B, C].map(id => [id, new TokenIngester({ roots: [{ source: "claude", path: roots[id]! }], now: () => host.now, onCall: () => {}, ...(id === B ? { limits: { scanEntries: 1 } } : {}) })]));
   const sources = Object.fromEntries(await Promise.all([A, B, C].map(async id => { const scanned = ingesters[id]!.scan(); await scanned; return [sessions[id]!, new LocalTokenCallSource(ingesters[id]!, scanned)]; })));
   const ledger = host.ledger(join(root, "plugin"), { logs: { findMarker: (ids, marker, options) => sources[ids[0]!]!.findMarker(ids, marker, options) } });
   ledger.notePaseo(host.paseo);
@@ -412,7 +413,7 @@ test("a prompt the Agent took into a log the plugin has not indexed (written sin
     host.now += 30_000; for (const id of [A, B, C]) await ingesters[id]!.scan(); await ledger.check();
     assert.deepEqual(await Promise.all([A, B, C].map(async id => { const entry = (await ledger.list(id))[0]!; return [entry.status, entry.reason]; })), [["delivered", null], ["failed", "unsure"], ["failed", "unsure"]],
       "A: the rescan lists its new log, which holds the prompt; B: the rescan was cut short by the budget; C: a log of its session is a symlink, never read");
-    assert.equal(ingesters[B]!.truncated.files, true);
+    assert.equal(ingesters[B]!.truncated.scan, true);
     const creates = host.creates();
     for (let minute = 0; minute < 30; minute++) { host.now += MINUTE; await host.service.tick(); await ledger.check(); }
     assert.deepEqual([accepted, host.creates()], [[A, B, C], creates], "nothing sent again, nothing made again");

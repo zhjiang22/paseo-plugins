@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -87,6 +87,36 @@ test("an import cut by its budgets says so in the coverage the Token page shows"
     assert.equal(tokenTruncationNotice({ files: false, bytes: true, index: true, scan: true }), "统计不完整：日志总量超过 64 GB，更早的文件没有导入；日志目录条目超过 25 万个，本次扫描提前结束；去重索引超过 75 万条，最早的记录已截断。");
     assert.equal(tokenTruncationNotice({ files: false, bytes: false, index: false, scan: false }), null);
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("a session begun after the file budget filled counts toward today, and its log stays tracked across a restart (#57)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tokens-full-")), logs = join(root, "logs"), directory = join(root, "data");
+  await mkdir(logs);
+  const write = async (name: string, at: number) => {
+    const path = join(logs, `${name}.jsonl`), row = response(at);
+    await writeFile(path, line({ ...row, sessionId: name, requestId: `r-${name}`, message: { ...row.message, id: `m-${name}` } }));
+    await utimes(path, new Date(at), new Date(at));
+  };
+  for (const [index, name] of ["a", "b", "c"].entries()) await write(name, NOW - (5 - index) * DAY);
+  let now = NOW - DAY;
+  const options = { directory, roots: [{ source: "claude" as const, path: logs }], now: () => now, poll: false, limits: { files: 3 } };
+  let store = new TokenStore(options);
+  const today = async () => {
+    const result = tokenResponseSchema.parse(await store.read(input)); if (result.mode !== "full") throw new Error("full expected");
+    return [result.to, tokenTotal(result.daily.at(-1)!), tokenTotal(result.totals), result.coverage.truncated?.files];
+  };
+  try {
+    await store.ready;
+    assert.deepEqual(await today(), [iso(NOW - DAY).slice(0, 10), 0, 3 * 260, false]);
+    // The next day a new session starts; the index already holds as many logs as its budget allows.
+    now = NOW; await write("d", NOW - 60_000);
+    await store.poll(true);
+    assert.deepEqual(await today(), [iso(NOW).slice(0, 10), 260, 4 * 260, true], "today counts the new session (it read 0 before #57)");
+    await store.close();
+    store = new TokenStore(options); await store.ready;
+    assert.deepEqual([...store.ingester.files.keys()].map(path => path.slice(logs.length + 1)).sort(), ["b.jsonl", "c.jsonl", "d.jsonl"]);
+    assert.deepEqual(await today(), [iso(NOW).slice(0, 10), 260, 4 * 260, true], "the log that gave way is not imported again");
+  } finally { await store.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("subagent thread links survive a restart; logs read before 2.13 learn their parent once from their first line", async () => {

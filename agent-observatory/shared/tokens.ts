@@ -164,8 +164,9 @@ export type TokenSnapshot = z.infer<typeof tokenSnapshotSchema>;
 /**
  * Budgets of the log import (server/tokens/ingester). The defaults are far above a heavy host (about 600 logs, 4.7 GB,
  * 61,000 dedupe keys and 1,600 directory entries in October 2026), so they only stop pathological trees:
- * `files` logs tracked at once (the newest win); `bytes` their total size, i.e. what a first import may read; `index`
- * dedupe keys kept (the newest; older calls then count as copied history); `scanEntries` directory entries one scan visits.
+ * `files` logs tracked at once and `bytes` their total size, i.e. what a first import may read: the newest logs win, and past
+ * either a new log takes the place of the logs tracked longest unchanged (#57); `index` dedupe keys kept (the newest; older calls
+ * then count as copied history); `scanEntries` directory entries one scan visits.
  */
 export const TOKEN_IMPORT_LIMITS = { files: 20_000, bytes: 64 * 1024 ** 3, index: 750_000, scanEntries: 250_000 } as const;
 export type TokenImportLimits = { -readonly [Key in keyof typeof TOKEN_IMPORT_LIMITS]: number };

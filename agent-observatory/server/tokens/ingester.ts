@@ -48,6 +48,12 @@ const isLog = (source: LogRoot["source"], name: string): boolean =>
   : source === "commandcode" ? isCommandCodeLog(name)
   : source === "dsh" ? name === "ledger.json" || isDshLogName(name)
   : name.endsWith(".jsonl") && (source !== "codex" || name.startsWith("rollout-")) || isTaskMessages(source, name);
+/**
+ * One file holding every session of its source: OpenCode's, MiMoCode's, Hermes's and ZCode's databases, and the dsh cost ledger.
+ * It never gives way to a newer log when an import budget is full (`scan`): it is one file, and a database's own modification
+ * time can lag behind the writes still in its write-ahead log.
+ */
+const singleStore = (file: LogFile): boolean => isOpendencodeDb(file) || isMimoDb(file) || isHermesDb(file) || file.source === "zcode" || isDshLedger(file);
 /** The dsh ledger is read before the dsh session logs (`dshClaim`); otherwise the order is kept. */
 const ledgerFirst = (a: LogFile, b: LogFile): number => Number(isDshLedger(b)) - Number(isDshLedger(a));
 /** A sub-agent's log (`<session>/subagents/<agent>.jsonl`): its parent session's, never the place a prompt is logged. */
@@ -184,8 +190,8 @@ export class TokenIngester {
   }
   /**
    * Directory traversal ignores symlinks and tolerates vanished/unreadable entries. It visits at most `scanEntries`
-   * entries; new logs are admitted newest first while the file and byte budgets last. A walk cut short keeps the
-   * files it did not reach.
+   * entries. The file and byte budgets keep the newest logs: new ones are admitted newest first, and once a budget is full
+   * a new log takes the place of older tracked ones (#57). A walk cut short keeps the files it did not reach.
    */
   async scan(): Promise<LogFile[]> {
     const added: LogFile[] = [], found = new Set<string>(), late = new Set<number>(), startedAt = this.now();
@@ -317,22 +323,43 @@ export class TokenIngester {
         return false;
       });
     }
-    let bytes = 0, overFiles = false, overBytes = false;
+    // Logs gone from a whole walk leave first: the budgets below count only the logs still there.
+    if (!stopped) for (const [path, file] of this.files) if (!found.has(path) && !this.roots[file.root]?.error) {
+      if (file.state.open?.accepted) this.options.onSettle?.(file.state.open.call);
+      this.files.delete(path); this.freshFiles.delete(path); this.noteLoss(file);
+    }
+    let bytes = 0, overFiles = false, overBytes = false, evicted = 0;
     for (const file of this.files.values()) bytes += file.size;
     candidates.sort((a, b) => b.details.mtimeMs - a.details.mtimeMs || a.path.localeCompare(b.path));
+    // The budgets keep the newest logs (#57): once one is full, a newer log takes the place of the logs tracked longest unchanged,
+    // as many as it needs, rather than being left out while they stay, so a session begun after the index filled is still counted.
+    // Their counts stay in the ledger; one written to again is a newer log in its turn, read from its start (the dedupe index
+    // drops what was counted). Only logs older than the newcomer give way (`older`, the oldest first, built when first needed),
+    // and none does when all of them together would not make room. The logs this scan admitted are newer than the ones after.
+    // A store of a whole source (`singleStore`) never gives way.
+    let older: LogFile[] | null = null, next = 0;
     for (const { path, root, source, details } of candidates) {
-      if (this.files.size >= this.limits.files) { overFiles = true; continue; }
-      if (bytes + details.size > this.limits.bytes) { overBytes = true; continue; }
+      const needFiles = this.files.size + 1 - this.limits.files, needBytes = bytes + details.size - this.limits.bytes;
+      if (needFiles > 0 || needBytes > 0) {
+        older ??= [...this.files.values()].filter(file => !singleStore(file)).sort((a, b) => a.mtime - b.mtime || a.path.localeCompare(b.path));
+        let count = 0, freed = 0;
+        while (next + count < older.length && (count < needFiles || freed < needBytes) && older[next + count]!.mtime < details.mtimeMs) freed += older[next + count++]!.size;
+        overFiles ||= needFiles > 0; overBytes ||= needBytes > 0;
+        if (count < needFiles || freed < needBytes) continue;
+        for (const file of older.slice(next, next + count)) {
+          if (file.state.open?.accepted) this.options.onSettle?.(file.state.open.call);
+          this.files.delete(file.path); this.freshFiles.delete(file.path); this.noteLoss(file); bytes -= file.size;
+        }
+        next += count; evicted += count;
+      }
       const parentSession = subagentLog(source, path) ? basename(dirname(dirname(path))) : null;
       const file: LogFile = { path, root, source, parentSession, dev: details.dev, ino: details.ino, size: details.size, mtime: details.mtimeMs, offset: 0, partialBytes: 0,
         state: initialParser(path, parentSession, source), imported: false };
       this.files.set(path, file); added.push(file); bytes += details.size;
       if (late.has(root)) this.freshFiles.add(path);
     }
-    if (!stopped) for (const [path, file] of this.files) if (!found.has(path) && !this.roots[file.root]?.error) {
-      if (file.state.open?.accepted) this.options.onSettle?.(file.state.open.call);
-      this.files.delete(path); this.freshFiles.delete(path); this.noteLoss(file);
-    }
+    // Logs that gave way leave the saved index with the next checkpoint, as the ones they made room for join it.
+    if (evicted) this.changed();
     Object.assign(this.truncated, { files: overFiles, bytes: overBytes, scan: stopped });
     const cut = overFiles || overBytes || stopped;
     this.scanned = { startedAt, cut };

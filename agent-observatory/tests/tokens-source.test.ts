@@ -413,17 +413,19 @@ test("a decision waits for a scan begun after the run ended: until then it is pe
 }));
 
 test("a decision whose logs a scan cut by a budget left out is unknown at once, not pending: the next scan is cut as well (codex-obs-resume-recheck4-F1)", async () => {
-  for (const cut of ["files", "bytes", "scanEntries"] as const) await fixture(async (root, ingester, source, clock) => {
+  // The byte budget leaves out a log too large for it, the entry budget the logs its walk does not reach. The file budget keeps a
+  // session's newest log (#57): the next test.
+  for (const cut of ["bytes", "scanEntries"] as const) await fixture(async (root, ingester, source, clock) => {
     const old = join(root, "a", `${SID}.jsonl`), latest = join(root, "b", `${SID}.jsonl`);
     await mkdir(dirname(old)); await mkdir(dirname(latest));
     await writeFile(old, line(user(SID, NOW - 60_000)));
     await ingester.backfillAll();
     const run = ran(clock);
     await writeFile(latest, line(user(SID)) + fired(SID));
-    // The import budgets (TOKEN_IMPORT_LIMITS, 20,000 logs on a real host) at their edge: the log indexed fits, the new one not.
+    // The import budgets (TOKEN_IMPORT_LIMITS, 64 GB and 250,000 entries on a real host) at their edge: the log indexed fits, the
+    // new one not (larger than the whole byte budget; past the walk's first entry).
     const saved = { ...ingester.limits };
-    if (cut === "files") ingester.limits.files = 1;
-    else if (cut === "bytes") ingester.limits.bytes = (await stat(old)).size;
+    if (cut === "bytes") ingester.limits.bytes = (await stat(old)).size;
     else ingester.limits.scanEntries = 1;
     clock.now += 1000; await ingester.scan();
     assert.deepEqual([ingester.truncated[cut === "scanEntries" ? "scan" : cut], ingester.files.has(latest)], [true, false], cut);
@@ -433,6 +435,21 @@ test("a decision whose logs a scan cut by a budget left out is unknown at once, 
     assert.equal(await source.findMarker([SID], MARKER, { run }), "found", `${cut}: within budget again, the new log is read`);
   });
 });
+
+test("past the file budget a session's newer log takes the place of its older one and is read; what the older held is a loss (#57, codex-obs-resume-recheck4-F1)", async () => fixture(async (root, ingester, source, clock) => {
+  const old = join(root, "a", `${SID}.jsonl`), latest = join(root, "b", `${SID}.jsonl`);
+  await mkdir(dirname(old)); await mkdir(dirname(latest));
+  await writeFile(old, line(user(SID, NOW - 60_000))); await utimes(old, new Date(NOW - 60_000), new Date(NOW - 60_000));
+  await ingester.backfillAll();
+  const run = ran(clock);
+  await writeFile(latest, line(user(SID)) + fired(SID)); await utimes(latest, new Date(NOW), new Date(NOW));
+  // The file budget (20,000 logs on a real host) full: the new log is newer than the one indexed, which gives way.
+  ingester.limits.files = 1;
+  clock.now += 1000; await ingester.scan();
+  assert.deepEqual([ingester.truncated.files, ingester.files.has(latest), ingester.files.has(old)], [true, true, false]);
+  assert.equal(await source.findMarker([SID], MARKER, { run }), "found", "the prompt is in the log the budget kept");
+  assert.equal(await source.findMarker([SID], OTHER_MARKER, { run }), "unknown", "the log that gave way may have held it: never absent");
+}));
 
 test("a decision is pending while a directory of the logs' source could not be listed since the run ended, and decided once one lists it whole; another source's failing root does not matter (codex-obs-resume-recheck4-F1)", async () => {
   if (process.getuid?.() === 0) return; // permissions do not stop root

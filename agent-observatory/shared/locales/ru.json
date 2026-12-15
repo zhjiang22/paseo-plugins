@@ -2220,6 +2220,9 @@
     "collapse": "Свернуть",
     "expandAllMore": "Развернуть всё (ещё {value1})",
     "providerUsage": "Расход по поставщикам",
+    "expandModels": "Показать модели {value1}",
+    "collapseModels": "Скрыть модели {value1}",
+    "callsShort": "Вызовов: {value1}",
     "providers": {
       "one": "{count} поставщик",
       "few": "{count} поставщика",

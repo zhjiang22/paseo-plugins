@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Factory Droid turns are counted** (issue #57, reported by @xuxiangsun)
+- Droid writes no token counts in its own transcripts (`~/.factory/sessions`, its settings and index database carry none), so its usage existed only in Paseo's `turn_completed` event, and the daemon keeps just the latest figure on the Agent. The plugin now records each completed `droid-native` turn in its own data directory (turn id, model, working directory, input, cache read, output), deduplicated by turn id and trimmed to 60 days, and the Token page reads it as Factory Droid.
+
+**Provider usage breaks down by model** (issue #57)
+- A provider row expands to its models (eight, then 其他 when there are more): each model shows its input, cache read and output as a pie, with the share and the count of each part in its legend. Usage only, no cost.
+
 **Sessions begun after the log budget filled are counted again** (issue #57, reported by @xuxiangsun)
 - The Token page tracks at most 20,000 logs and 64 GB of them. Once a host had that many, every log written later was left out and the older ones kept their places, so nothing a new session did was counted. 今天已消耗 (Used today) and the live card stayed at 0 day after day while the 30-day total still showed what had been read before. The only sign was the note at the bottom of the page, 统计不完整：日志文件超过 2 万个，只统计最新的部分 (Incomplete statistics: more than 20k log files. Only the newest are counted), which said the opposite of what happened.
 - The budgets now keep the newest logs. A new log takes the place of the logs that have gone longest without a change, as many as it needs, and only logs older than it give way. What they counted stays in the ledger. One written to again later (a resumed session) is the newest in its turn and comes back, read from its start, and the dedupe index drops the calls it already counted. A log larger than the whole byte budget, or older than every tracked log, still stays out and moves nothing. A log deleted since the last scan now frees its place in the same scan instead of the next one. The note stays while a budget is full, and it is now true.

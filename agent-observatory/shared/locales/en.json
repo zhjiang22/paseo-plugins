@@ -2088,6 +2088,9 @@
     "collapse": "Collapse",
     "expandAllMore": "Expand all ({value1} more)",
     "providerUsage": "Provider usage",
+    "expandModels": "Show models of {value1}",
+    "collapseModels": "Hide models of {value1}",
+    "callsShort": "{value1} calls",
     "providers": {
       "one": "{count} provider",
       "other": "{count} providers"

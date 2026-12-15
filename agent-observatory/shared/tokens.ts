@@ -95,6 +95,25 @@ export const tokenRowSchema = tokenCountsSchema.extend({
 });
 export type TokenRow = z.infer<typeof tokenRowSchema>;
 
+/**
+ * One model inside a "Provider 用量" row (2.22). Flat by design: a provider's models are one level and never nest
+ * further, so clients can render them without a recursive schema. Counts are the provider's share over the range.
+ */
+export const tokenProviderModelSchema = z.object({
+  key: z.string().min(1).max(1024),
+  label: z.string().max(240),
+  /** Vendor of the model (see `vendorOf` in ./stats); null for the merged 其他 row. */
+  vendor: z.string().max(40).nullable(),
+  calls: count, input: count, cacheWrite: count, cacheRead: count, output: count,
+  /** Cost when a source reports one; 0 while the logs this ledger reads carry no prices. */
+  cost: z.number().nonnegative().finite(),
+  lastAt: iso.nullable(),
+});
+export type TokenProviderModel = z.infer<typeof tokenProviderModelSchema>;
+/** A "Provider 用量" row: the token row plus its models (8 named, then one merged 其他 row at most). */
+export const tokenProviderRowSchema = tokenRowSchema.extend({ models: z.array(tokenProviderModelSchema).max(9) });
+export type TokenProviderRow = z.infer<typeof tokenProviderRowSchema>;
+
 /** A provider session (one log file plus its subagent logs), matched to a Paseo agent when possible. */
 export const tokenSessionSchema = tokenCountsSchema.extend({
   sessionId: z.string().min(1).max(256),
@@ -136,7 +155,7 @@ export const tokenSnapshotSchema = z.object({
    * provider (sessions of a provider base are rows of their own source). Absent while the agent directory
    * has not been read (everything would look unmatched).
    */
-  providers: z.array(tokenRowSchema).max(26).optional(),
+  providers: z.array(tokenProviderRowSchema).max(26).optional(),
   /** Top sessions by total tokens in the range. */
   sessions: z.array(tokenSessionSchema).max(20),
   records: z.object({

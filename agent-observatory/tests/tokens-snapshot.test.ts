@@ -200,6 +200,53 @@ test("an owner-claimed provider keeps its id when the same row also receives sou
   }
 });
 
+test("Provider 用量 splits one provider's models and exposes each token component for shares", () => {
+  const data = emptyData(), directory = new StatsDirectory(); directory.loaded = true;
+  directory.agents = [agent("split-agent", { provider: "claude-team", sessionId: "split-session" })];
+  // Two models in one Paseo provider. 新增输入 = input + cacheWrite; 缓存命中 = cacheRead; 输出 = output.
+  addCall(data, call("split-opus", now - 2000, { sessionId: "split-session", model: "claude-opus", input: 10, cacheWrite: 30, cacheRead: 40, output: 100 }), null, now);
+  addCall(data, call("split-sonnet", now - 1000, { sessionId: "split-session", model: "claude-sonnet", input: 20, cacheWrite: 60, cacheRead: 80, output: 500 }), null, now);
+  const result = tokenSnapshotSchema.parse(buildTokenSnapshot(data, { range: "7d", utcOffsetMinutes: 0 }, now, directory, coverage));
+  const provider = result.providers!.find(row => row.key === "claude-team")!;
+  // Ranked by total tokens (input + cacheWrite + cacheRead + output): 660 for sonnet, 180 for opus.
+  assert.deepEqual(provider.models.map(model => model.key), ["claude-sonnet", "claude-opus"]);
+  const opus = provider.models.find(model => model.key === "claude-opus")!, sonnet = provider.models.find(model => model.key === "claude-sonnet")!;
+  assert.deepEqual([opus.calls, opus.input, opus.cacheWrite, opus.cacheRead, opus.output, opus.cost], [1, 10, 30, 40, 100, 0]);
+  assert.deepEqual([sonnet.calls, sonnet.input, sonnet.cacheWrite, sonnet.cacheRead, sonnet.output, sonnet.cost], [1, 20, 60, 80, 500, 0]);
+  assert.equal(opus.vendor, "anthropic"); assert.equal(sonnet.vendor, "anthropic");
+  assert.ok(opus.lastAt && sonnet.lastAt);
+  // Shares computed from the components the panel adds up: new input, cache reads, output.
+  const newInput = (row: typeof opus) => row.input + row.cacheWrite, providerNewInput = provider.input + provider.cacheWrite;
+  assert.equal(newInput(opus) / providerNewInput, 40 / 120); assert.equal(newInput(sonnet) / providerNewInput, 80 / 120);
+  assert.equal(opus.cacheRead / provider.cacheRead, 40 / 120); assert.equal(sonnet.cacheRead / provider.cacheRead, 80 / 120);
+  assert.equal(opus.output / provider.output, 100 / 600); assert.equal(sonnet.output / provider.output, 500 / 600);
+  for (const field of ["calls", "input", "cacheWrite", "cacheRead", "output"] as const)
+    assert.equal(provider.models.reduce((sum, model) => sum + model[field], 0), provider[field], `${field} stays whole`);
+  assert.equal(provider.models.reduce((sum, model) => sum + model.cost, 0), 0, "no source reports a price yet");
+});
+
+test("Provider 用量 keeps at most 8 models per provider and folds the rest into one complete 其他 row", () => {
+  const data = emptyData(), directory = new StatsDirectory(); directory.loaded = true;
+  directory.agents = [agent("many-agent", { provider: "claude-team", sessionId: "many-session" })];
+  // Ten models: total tokens and every component grow with i, so the top eight are i=9…2.
+  for (let i = 0; i < 10; i++)
+    addCall(data, call(`many-${i}`, now - 100_000 + i * 1000, { sessionId: "many-session", model: `claude-model-${i}`,
+      input: 10 * (i + 1), cacheWrite: 5 * (i + 1), cacheRead: 100 * (i + 1), output: 1000 * (i + 1) }), null, now);
+  const result = tokenSnapshotSchema.parse(buildTokenSnapshot(data, { range: "7d", utcOffsetMinutes: 0 }, now, directory, coverage));
+  const provider = result.providers!.find(row => row.key === "claude-team")!;
+  assert.equal(provider.models.length, 9, "8 named models plus one 其他");
+  assert.deepEqual(provider.models.slice(0, 8).map(model => model.key), [9, 8, 7, 6, 5, 4, 3, 2].map(i => `claude-model-${i}`));
+  const other = provider.models.at(-1)!;
+  assert.equal(other.key, "__other__"); assert.equal(other.label, "其他"); assert.equal(other.vendor, null);
+  assert.deepEqual([other.calls, other.input, other.cacheWrite, other.cacheRead, other.output, other.cost], [2, 30, 15, 300, 3000, 0]);
+  assert.equal(other.lastAt, new Date(now - 100_000 + 1000).toISOString(), "the merged row keeps the latest call");
+  for (const model of [provider.models[0]!, other])
+    assert.deepEqual(Object.keys(model).sort(), ["cacheRead", "cacheWrite", "calls", "cost", "input", "key", "label", "lastAt", "output", "vendor"]);
+  for (const field of ["calls", "input", "cacheWrite", "cacheRead", "output"] as const)
+    assert.equal(provider.models.reduce((sum, model) => sum + model[field], 0), provider[field], `${field} stays whole across the merge`);
+  assert.equal(provider.models.reduce((sum, model) => sum + model.cost, 0), 0, "no source reports a price yet");
+});
+
 test("Codex subagent threads count for the session that spawned them, through any depth and without loops", () => {
   const data = emptyData(), directory = new StatsDirectory(); directory.loaded = true;
   directory.agents = [agent("parent-agent", { provider: "codex-gateway", sessionId: "root-thread", title: "派出子 Agent 的会话" })];

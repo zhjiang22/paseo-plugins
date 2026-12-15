@@ -1,19 +1,20 @@
 import { currentLanguage } from "../shared/i18n";
 import { t, tParts } from "../shared/text";
-import { useMemo, useState, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Animated, Easing, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { vendorOf, type StatsBreakdownRow, type StatsRange } from "../shared/stats";
 import { bigNumber, percent, weekdayNames } from "../shared/stats-view";
-import { cacheHitRate, isArchivedLogRoot, outputSpeed, TOKEN_SOURCES, TOKEN_UNMATCHED, tokenInput, tokenSourceNames, tokenTotal, tokenTruncationNotice, type TokenCounts, type TokenLive, type TokenRow, type TokenSnapshot, type TokenSource } from "../shared/tokens";
+import { cacheHitRate, isArchivedLogRoot, outputSpeed, TOKEN_SOURCES, TOKEN_UNMATCHED, tokenInput, tokenSourceNames, tokenTotal, tokenTruncationNotice, type TokenCounts, type TokenLive, type TokenProviderModel, type TokenProviderRow, type TokenRow, type TokenSnapshot, type TokenSource } from "../shared/tokens";
 import { Banner, EmptyState, ProjectMark, Segmented, Skeleton, aria, fontSize, gradient, hairline, hue, hueFor, radius, relativeTime, space, withAlpha, onSolid, tint, vividOr, type Hue } from "./kit";
 import { Card, CompositionBar, Donut, InlineBar, StackedColumns, TrendChart } from "./charts";
 import { GlassPill, IconDisk, StatsHeader, rowHues, trackFor, vendorHue, vendorLabel } from "./stats-common";
 import { KpiTile, type Tile } from "./stats-board";
 import { LiveRateCard, perSecond } from "./live-rate";
-import { Ping } from "./motion";
+import { Ping, useReducedMotion } from "./motion";
 import { QuotaCard, quotaInfo, type QuotaCardProps } from "./quota-card";
+import { monoFont } from "./ui";
 
 /** The four kinds of tokens, bottom to top in stacked charts: cache reads dominate, output matters most. */
 export const tokenKinds = [
@@ -163,11 +164,139 @@ function TokenRows({ theme, rows, kind, total, limit = 8, hues, ranked = true, e
 }
 
 /**
+ * react-native-web drops `title` from View props; set it on the DOM node so hovering the bar prints the exact figures.
+ */
+function ExactTitle({ title, children, fixed = false }: { title: string; children: ReactNode; fixed?: boolean }) {
+  const ref = useRef<View>(null);
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    (ref.current as unknown as { setAttribute?: (name: string, value: string) => void } | null)?.setAttribute?.("title", title);
+  }, [title]);
+  return <View ref={ref} accessibilityLabel={title} style={{ width: fixed ? undefined : "100%", minWidth: 0, ...(fixed ? { flexShrink: 0 } : {}) }}>{children}</View>;
+}
+
+/** Expand/collapse with a 180 ms ease-out fade/slide; the system reduced-motion setting skips the animation. */
+function Collapse({ id, open, children }: { id: string; open: boolean; children: ReactNode }) {
+  const reduce = useReducedMotion(), [mounted, setMounted] = useState(open), progress = useRef(new Animated.Value(open ? 1 : 0)).current;
+  useEffect(() => {
+    progress.stopAnimation();
+    if (reduce) { progress.setValue(open ? 1 : 0); setMounted(open); return; }
+    if (open) {
+      setMounted(true);
+      Animated.timing(progress, { toValue: 1, duration: 180, easing: Easing.out(Easing.quad), useNativeDriver: Platform.OS !== "web" }).start();
+    } else {
+      Animated.timing(progress, { toValue: 0, duration: 120, easing: Easing.out(Easing.quad), useNativeDriver: Platform.OS !== "web" }).start(({ finished }) => { if (finished) setMounted(false); });
+    }
+  }, [open, reduce, progress]);
+  // The id stays in the tree while collapsed so aria-controls always resolves.
+  return <View nativeID={id}>{mounted ? <Animated.View style={{ opacity: progress, transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [-4, 0] }) }] }}>{children}</Animated.View> : null}</View>;
+}
+
+/** One model card: the model's name and calls, a pie of its three parts (a share bar where the platform cannot draw one), and a legend with each part's share. */
+function ModelCard({ theme, model }: { theme: PluginTheme; model: TokenProviderModel }) {
+  const total = tokenTotal(model);
+  const parts = [
+    { key: "newInput", label: t("secondaryTokenBoard.newInput"), value: model.input + model.cacheWrite, color: hue(theme, "violet") },
+    { key: "cacheRead", label: t("secondaryTokenBoard.cacheRead"), value: model.cacheRead, color: hue(theme, "green") },
+    { key: "output", label: t("secondaryTokenBoard.output"), value: model.output, color: hue(theme, "pink") },
+  ];
+  const shares = parts.map(part => ({ ...part, share: total ? part.value / total : 0 }));
+  const title = shares.map(part => `${part.label} ${part.value}`).join(" · ");
+  // Web (the desktop app and the phone app's UI) draws the pie with a conic gradient; the native client keeps the share bar.
+  let swept = 0;
+  const stops = shares.filter(part => part.value > 0).map(part => {
+    const from = swept; swept += part.share;
+    return `${part.color} ${from * 100}% ${swept * 100}%`;
+  });
+  const pie = Platform.OS === "web" && total > 0 ? { backgroundImage: `conic-gradient(from -90deg, ${stops.join(", ")})` } as unknown as ViewStyle : null;
+  const legend = <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+    <Text style={{ color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "800", fontVariant: ["tabular-nums"] }}>{bigNumber(total)}</Text>
+    {shares.map(part => <View key={part.key} style={{ flexDirection: "row", alignItems: "center", gap: space.xs, minWidth: 0 }}>
+      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: part.color, flexShrink: 0 }} />
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{`${part.label} ${percent(part.share, total ? 1 : 0)} · ${bigNumber(part.value)}`}</Text>
+    </View>)}
+  </View>;
+  return <View style={{ minWidth: 0, gap: space.sm, padding: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}>
+    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm, minWidth: 0 }}>
+      <Text style={{ minWidth: 0, flexGrow: 1, flexShrink: 1, color: theme.colors.foreground, fontFamily: monoFont, fontSize: fontSize.small, fontWeight: "600", lineHeight: 20, ...(Platform.OS === "web" ? { overflowWrap: "anywhere" as const } : {}) }}>{model.label}</Text>
+      <Text numberOfLines={1} style={{ flexShrink: 0, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("secondaryTokenBoard.callsShort", { value1: bigNumber(model.calls) })}</Text>
+    </View>
+    {pie ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.md, minWidth: 0 }}>
+      <ExactTitle title={title} fixed>
+        <View style={[{ width: 62, height: 62, borderRadius: 31, overflow: "hidden", backgroundColor: trackFor(theme) }, pie]} />
+      </ExactTitle>
+      {legend}
+    </View> : <>
+      <ExactTitle title={title}>
+        <View style={{ flexDirection: "row", width: "100%", height: 7, borderRadius: 4, overflow: "hidden", backgroundColor: trackFor(theme) }}>
+          {shares.filter(part => part.share >= 0.02).map(part => <View key={part.key} style={{ flexGrow: part.value, flexBasis: 0, backgroundColor: part.color }} />)}
+        </View>
+      </ExactTitle>
+      {legend}
+    </>}
+  </View>;
+}
+
+/** One provider row: the existing row content is the expand button; its models open underneath. */
+function ProviderRow({ theme, row, index, total, max, color, expanded, onToggle }: {
+  theme: PluginTheme; row: TokenProviderRow; index: number; total: number; max: number; color: Hue; expanded: boolean; onToggle: () => void;
+}) {
+  const value = tokenTotal(row), models = row.models ?? [], expandable = value > 0 && models.length > 0, panelId = `token-provider-models-${index}`;
+  const header = <>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+      <Text numberOfLines={1} style={{ width: 22, textAlign: "center", fontVariant: ["tabular-nums"], color: index < 3 ? hue(theme, color, "text") : theme.colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "800" }}>{index + 1}</Text>
+      <View style={{ width: 20, height: 20, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: hue(theme, color, "soft") }}><View style={{ width: 9, height: 9, borderRadius: 3, backgroundColor: hue(theme, color) }} /></View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{row.label}</Text>
+        <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{rowSubtitle("providers", row)}</Text>
+      </View>
+      <View style={{ flexShrink: 0, alignItems: "flex-end" }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "800", fontVariant: ["tabular-nums"] }}>{bigNumber(value)}</Text>
+        <Text style={{ width: 46, textAlign: "right", color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{percent(total ? value / total : 0, total && value / total < 0.1 ? 1 : 0)}</Text>
+      </View>
+      {expandable ? <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={16} color={theme.colors.foregroundMuted} /> : null}
+    </View>
+    <View style={{ marginLeft: 18 + 20 + 2 * space.sm, gap: 4 }}>
+      <View style={{ width: `${Math.max(4, value / max * 100)}%` }}><CompositionBar height={7} track={trackFor(theme)} segments={tokenKinds.map(item => ({ key: item.key, value: row[item.key], color: hue(theme, item.hue) }))} /></View>
+      <RowStats theme={theme} row={row} />
+    </View>
+  </>;
+  return <View style={{ borderBottomWidth: 1, borderBottomColor: trackFor(theme) }}>
+    {expandable ? <Pressable accessibilityRole="button" accessibilityState={{ expanded }} {...aria({ expanded, controls: panelId })}
+      accessibilityLabel={expanded ? t("secondaryTokenBoard.collapseModels", { value1: row.label }) : t("secondaryTokenBoard.expandModels", { value1: row.label })}
+      onPress={onToggle} style={state => ({ paddingVertical: space.sm, opacity: state.pressed ? 0.72 : 1 })}>{header}</Pressable>
+      : <View style={{ paddingVertical: space.sm }}>{header}</View>}
+    {expandable ? <Collapse id={panelId} open={expanded}>
+      <View style={{ gap: space.sm, paddingBottom: space.sm }}>{models.map(model => <ModelCard key={model.key} theme={theme} model={model} />)}</View>
+    </Collapse> : null}
+  </View>;
+}
+
+/** Provider 用量 rows with a persistent per-provider expansion state (a data refresh keeps open rows open). */
+function ProviderRows({ theme, rows, total, limit = 6, hues, empty, expanded, onToggle }: {
+  theme: PluginTheme; rows: readonly TokenProviderRow[]; total: number; limit?: number; hues?: ReadonlyMap<string, Hue>; empty: string;
+  expanded: ReadonlySet<string>; onToggle: (key: string) => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const shown = showAll ? rows : rows.slice(0, limit), max = Math.max(1, ...rows.map(tokenTotal));
+  if (!rows.length) return <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.small }}>{empty}</Text>;
+  return <View>
+    {shown.map((row, index) => {
+      const color: Hue = row.key === "__other__" ? "gray" : hues?.get(row.key) ?? vendorHue(row.vendor ?? null);
+      return <ProviderRow key={row.key} theme={theme} row={row} index={index} total={total} max={max} color={color} expanded={expanded.has(row.key)} onToggle={() => onToggle(row.key)} />;
+    })}
+    {rows.length > limit ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAll }} {...aria({ expanded: showAll })} onPress={() => setShowAll(!showAll)} style={{ alignSelf: "center", paddingVertical: space.sm, paddingHorizontal: space.md }}>
+      <Text style={{ color: hue(theme, "amber", "text"), fontSize: fontSize.small, fontWeight: "700" }}>{showAll ? t("secondaryTokenBoard.collapse") : t("secondaryTokenBoard.expandAllMore", { value1: rows.length - limit })}</Text>
+    </Pressable> : null}
+  </View>;
+}
+
+/**
  * Provider 用量 (2.13): sessions matched to Paseo agents, by the agent's provider, so custom providers sharing one log
  * directory are told apart; sessions nothing matches fall back to a row named by their log source, and only sessions
  * beyond the session-detail window keep the 未关联会话 row.
  */
-function ProviderCard({ theme, snapshot, total }: { theme: PluginTheme; snapshot: TokenSnapshot; total: number }) {
+function ProviderCard({ theme, snapshot, total, expanded, onToggle }: { theme: PluginTheme; snapshot: TokenSnapshot; total: number; expanded: ReadonlySet<string>; onToggle: (key: string) => void }) {
   const rows = snapshot.providers;
   const ranked = useMemo(() => rows?.filter(row => row.key !== TOKEN_UNMATCHED) ?? [], [rows]), unmatched = rows?.find(row => row.key === TOKEN_UNMATCHED);
   // rowHues reads only key, vendor and label: a provider's colour follows its models' vendor, neighbours take adjacent hues.
@@ -175,7 +304,7 @@ function ProviderCard({ theme, snapshot, total }: { theme: PluginTheme; snapshot
   const named = ranked.filter(row => row.key !== "__other__").length;
   return <Card theme={theme} title={t("secondaryTokenBoard.providerUsage")} icon="Network" color="violet" trailing={rows ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("secondaryTokenBoard.providers", { count: named })}</Text> : undefined}>
     {!rows ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.small }}>{t("secondaryTokenBoard.readingThePaseoSessionDirectoryTo")}</Text> : <>
-      <TokenRows theme={theme} rows={ranked} kind="providers" total={total} limit={6} hues={hues} empty={t("secondaryTokenBoard.noUsageLinkedToPaseoSessions")} />
+      <ProviderRows theme={theme} rows={ranked} total={total} limit={6} hues={hues} expanded={expanded} onToggle={onToggle} empty={t("secondaryTokenBoard.noUsageLinkedToPaseoSessions")} />
       {unmatched ? <TokenRows theme={theme} rows={[unmatched]} kind="providers" total={total} ranked={false} /> : null}
     </>}
   </Card>;
@@ -260,8 +389,9 @@ export interface TokenBoardProps {
 }
 /** Token 页: personal token statistics from the local provider logs, with the live speed chart. */
 export function TokenBoard({ theme, compact, range, onRange, onRefresh, tokens, loading, error, live, liveError, liveWindow, onLiveWindow, onOpenAgent, quota }: TokenBoardProps) {
-  const [width, setWidth] = useState(0);
+  const [width, setWidth] = useState(0), [expandedProviders, setExpandedProviders] = useState<ReadonlySet<string>>(() => new Set());
   const inset = compact ? space.md : space.xl, wide = width >= 900, columns = width >= 900 ? 4 : width >= 560 ? 3 : 2;
+  const toggleProvider = (key: string) => setExpandedProviders(previous => { const next = new Set(previous); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   const pair = (left: ReactNode, right: ReactNode, ratio = 1.4) => wide ? <View style={{ flexDirection: "row", gap: space.lg, alignItems: "stretch" }}><View style={{ flex: ratio, minWidth: 0 }}>{left}</View><View style={{ flex: 1, minWidth: 0 }}>{right}</View></View> : <>{left}{right}</>;
   let body: ReactNode;
   if (!tokens) body = loading ? <Skeleton theme={theme} rows={6} /> : <EmptyState theme={theme} icon={error ? "WifiOff" : "Coins"} tone={error ? "danger" : "warning"} title={error ? t("secondaryTokenBoard.tokenStatisticsAreTemporarilyUnavailable") : t("secondaryTokenBoard.noTokenDataYet")} message={error ?? t("secondaryTokenBoard.localClaudeCodeCodexGrokCli")} action={{ label: t("secondaryTokenBoard.retry"), onPress: onRefresh, icon: "RefreshCw" }} />;
@@ -284,7 +414,7 @@ export function TokenBoard({ theme, compact, range, onRange, onRefresh, tokens, 
           <TokenRows theme={theme} rows={tokens.sources} kind="sources" total={total} />
         </View> : null}
       </Card>, <View style={{ gap: space.lg }}>
-        <ProviderCard theme={theme} snapshot={tokens} total={total} />
+        <ProviderCard theme={theme} snapshot={tokens} total={total} expanded={expandedProviders} onToggle={toggleProvider} />
         <Card theme={theme} title={t("secondaryTokenBoard.projectUsage")} icon="FolderGit2" color="blue"><TokenRows theme={theme} rows={tokens.projects} kind="projects" total={total} limit={6} /></Card>
       </View>, 1.2)}
       {pair(<SessionsCard theme={theme} snapshot={tokens} onOpenAgent={onOpenAgent} />, <RhythmCard theme={theme} snapshot={tokens} />, 1.2)}

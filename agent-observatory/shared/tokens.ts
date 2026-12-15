@@ -53,19 +53,19 @@ const iso = z.iso.datetime();
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const rate = z.number().nonnegative().finite();
 
-export const TOKEN_SOURCES = ["claude", "codex", "grok", "pi", "omp", "opencode", "codebuddy", "qoder", "gemini", "qwen", "cline", "roo", "kilo", "hermes", "mimo", "dsh", "kimi", "zcode", "antigravity", "commandcode"] as const;
+export const TOKEN_SOURCES = ["claude", "codex", "grok", "pi", "omp", "opencode", "codebuddy", "qoder", "gemini", "qwen", "cline", "roo", "kilo", "hermes", "mimo", "dsh", "kimi", "zcode", "antigravity", "commandcode", "droid"] as const;
 export type TokenSource = typeof TOKEN_SOURCES[number];
-export const tokenSourceNames: Record<TokenSource, string> = { claude: "Claude Code", codex: "Codex", grok: "Grok CLI", pi: "Pi", omp: "oh-my-pi", opencode: "OpenCode", codebuddy: "CodeBuddy", qoder: "Qoder", gemini: "Gemini CLI", qwen: "Qwen Code", cline: "Cline", roo: "Roo Code", kilo: "Kilo Code", hermes: "Hermes", mimo: "MiMoCode", dsh: "DeepSeek Harness", kimi: "Kimi Code", zcode: "ZCode", antigravity: "Antigravity", commandcode: "Command Code" };
+export const tokenSourceNames: Record<TokenSource, string> = { claude: "Claude Code", codex: "Codex", grok: "Grok CLI", pi: "Pi", omp: "oh-my-pi", opencode: "OpenCode", codebuddy: "CodeBuddy", qoder: "Qoder", gemini: "Gemini CLI", qwen: "Qwen Code", cline: "Cline", roo: "Roo Code", kilo: "Kilo Code", hermes: "Hermes", mimo: "MiMoCode", dsh: "DeepSeek Harness", kimi: "Kimi Code", zcode: "ZCode", antigravity: "Antigravity", commandcode: "Command Code", droid: "Factory Droid" };
 /** Provider breakdown row of the sessions no Paseo agent matches (run in a terminal, or the agent was deleted). */
 export const TOKEN_UNMATCHED = "__unmatched__";
 /** Sources whose records are written once when the work ends, with no response time: they count in totals but stay out
  * of the live speed and the fastest list. Every source must appear, so adding one forces the decision. */
-export const WHOLE_TURN_SOURCES: Readonly<Record<TokenSource, boolean>> = { claude: false, codex: false, grok: true, pi: false, omp: false, opencode: false, codebuddy: true, qoder: false, gemini: true, qwen: false, cline: true, roo: true, kilo: true, hermes: true, mimo: false, dsh: true, kimi: false, zcode: false, antigravity: true, commandcode: false };
+export const WHOLE_TURN_SOURCES: Readonly<Record<TokenSource, boolean>> = { claude: false, codex: false, grok: true, pi: false, omp: false, opencode: false, codebuddy: true, qoder: false, gemini: true, qwen: false, cline: true, roo: true, kilo: true, hermes: true, mimo: false, dsh: true, kimi: false, zcode: false, antigravity: true, commandcode: false, droid: true };
 /** Log roots watched at once: the standard ones plus custom providers' config directories (server/tokens/roots). With
- * twenty sources the defaults can reach 54 (platform host directories included), and the cap must stay above that (a
+ * twenty-one sources the defaults can reach 55 (platform host directories included), and the cap must stay above that (a
  * reader capped lower quarantines such a ledger and imports its logs again; a Provider whose discovered roots do not
  * fit is skipped without a notice). */
-export const MAX_TOKEN_ROOTS = 64;
+export const MAX_TOKEN_ROOTS = 65;
 /** Codex's folder of archived sessions (a rollout moves there when its session is archived); shown apart in the coverage line. */
 export const isArchivedLogRoot = (path: string): boolean => /[\\/]archived_sessions[\\/]?$/.test(path);
 
@@ -94,6 +94,26 @@ export const tokenRowSchema = tokenCountsSchema.extend({
   lastAt: iso.nullable(),
 });
 export type TokenRow = z.infer<typeof tokenRowSchema>;
+
+/**
+ * One model inside a "Provider 用量" row (2.22). Flat by design: a provider's models are one level and never nest
+ * further, so clients can render them without a recursive schema. Counts are the provider's share over the range.
+ */
+export const tokenProviderModelSchema = z.object({
+  key: z.string().min(1).max(1024),
+  label: z.string().max(240),
+  /** Vendor of the model (see `vendorOf` in ./stats); null for the merged 其他 row. */
+  vendor: z.string().max(40).nullable(),
+  calls: count, input: count, cacheWrite: count, cacheRead: count, output: count,
+  lastAt: iso.nullable(),
+});
+export type TokenProviderModel = z.infer<typeof tokenProviderModelSchema>;
+/**
+ * A "Provider 用量" row: the token row plus its models (8 named, then one merged 其他 row at most; fewer when the payload
+ * budget trims them). A row without `models` (a snapshot from before 2.22) reads as one without a breakdown.
+ */
+export const tokenProviderRowSchema = tokenRowSchema.extend({ models: z.array(tokenProviderModelSchema).max(9).default(() => []) });
+export type TokenProviderRow = z.infer<typeof tokenProviderRowSchema>;
 
 /** A provider session (one log file plus its subagent logs), matched to a Paseo agent when possible. */
 export const tokenSessionSchema = tokenCountsSchema.extend({
@@ -136,7 +156,7 @@ export const tokenSnapshotSchema = z.object({
    * provider (sessions of a provider base are rows of their own source). Absent while the agent directory
    * has not been read (everything would look unmatched).
    */
-  providers: z.array(tokenRowSchema).max(26).optional(),
+  providers: z.array(tokenProviderRowSchema).max(26).optional(),
   /** Top sessions by total tokens in the range. */
   sessions: z.array(tokenSessionSchema).max(20),
   records: z.object({

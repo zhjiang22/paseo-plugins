@@ -71,6 +71,22 @@ export function fixtureTokens(range = "30d", offset = 480, now = Date.now()) {
   const providerShares = [["claude", "anthropic", 0.38], ["claude-team", "anthropic", 0.25], ["codex", "openai", 0.16], ["codex-gateway", "openai", 0.07], ["my-grok", "xai", 0.05], ["pi", "moonshot", 0.02]];
   const providerRows = empty ? [] : [...providerShares.map(([key, vendor, share], index) => row(key, key, vendor, scale(totals, share), round(length * 3 * share + 1), new Date(now - index * 23 * 60_000).toISOString())),
     row("__unmatched__", "未关联会话", null, scale(totals, 0.07), round(length / 3 + 1), new Date(now - 3 * HOUR).toISOString())];
+  // 2.22: each provider splits its own totals over the models its log sources ran; the unmatched row has no detail.
+  const modelSources = new Map(models.map(([model, source]) => [model, source]));
+  const providerBases = { claude: ["claude"], "claude-team": ["claude"], codex: ["codex"], "codex-gateway": ["codex"], "my-grok": ["grok"], pi: ["pi"] };
+  const providerModelRows = providerRows.map(entry => {
+    const sources = providerBases[entry.key];
+    const matched = sources ? modelRows.filter(model => sources.includes(modelSources.get(model.key))) : [];
+    const sum = matched.reduce((total, model) => addTokenCounts(total, model), emptyTokenCounts());
+    return { ...entry, models: matched.length ? matched.slice(0, 8).map(model => ({
+      key: model.key, label: model.label, vendor: model.vendor,
+      calls: sum.calls ? round(model.calls * entry.calls / sum.calls) : 0, input: sum.input ? round(model.input * entry.input / sum.input) : 0,
+      cacheWrite: sum.cacheWrite ? round(model.cacheWrite * entry.cacheWrite / sum.cacheWrite) : 0,
+      cacheRead: sum.cacheRead ? round(model.cacheRead * entry.cacheRead / sum.cacheRead) : 0,
+      output: sum.output ? round(model.output * entry.output / sum.output) : 0,
+      lastAt: entry.lastAt,
+    })) : [] };
+  });
   const paseoTitles = [["payment-root", "重构支付服务"], ["migration-review", "审查数据库迁移"], ["payment-idempotency", "实现幂等请求"], [null, null], ["release-check", "检查发布流水线"], ["perf-baseline", "整理性能基线"], [null, null], ["payment-tests", "补充接口测试"]];
   const sessions = empty ? [] : Array.from({ length: 12 }, (_, index) => {
     const [agentId, title] = paseoTitles[index % paseoTitles.length], model = models[index % models.length];
@@ -83,7 +99,7 @@ export function fixtureTokens(range = "30d", offset = 480, now = Date.now()) {
     generatedAt: new Date(now).toISOString(), range, utcOffsetMinutes: offset, from: daily[0].day, to: today,
     totals, previous, allTime, daily: daily.map(entry => ({ ...entry.total, day: entry.day })),
     hours: curve.map(value => round(all * value / weight)),
-    models: modelRows, sources: sourceRows, projects: empty ? [] : projectRows, providers: providerRows, sessions,
+    models: modelRows, sources: sourceRows, projects: empty ? [] : projectRows, providers: providerModelRows, sessions,
     records: empty ? { peakDay: null, fastest: null, biggest: null } : {
       peakDay: peak && peak.total > 0 ? peak : null,
       fastest: { tps: 186.4, model: "claude-haiku-4-5", at: new Date(now - 2 * DAY - 3 * HOUR).toISOString(), output: 2_840 },

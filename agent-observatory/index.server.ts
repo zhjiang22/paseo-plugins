@@ -17,6 +17,8 @@ import { registerReadState } from "./server/read-state";
 import { StatsStore } from "./server/stats-store";
 import { StatsDirectory } from "./server/stats-directory";
 import { registerTokens } from "./server/tokens";
+import { createTurnUsageLedger, droidTurnUsage, isDroidTurn } from "./server/turn-usage";
+import { safeError } from "./server/tokens/types";
 import { registerDigest } from "./server/digest";
 import { getStats } from "./shared/stats";
 import { finalReplyText, nudgeSentence, replyAsksUser, replyNudge } from "./shared/reply";
@@ -91,6 +93,8 @@ export default function contribute(host: PluginServerContext) {
   const background = registerBackground(server, { directory, bridge });
   const stats = new StatsStore({ telemetry, agents: directory, background: background.tracker });
   const tokens = registerTokens(server, { directory, zones });
+  // Droid has no token counts in its own transcripts: every droid-native turn with usage is kept here, for the Token page.
+  const droidTurns = createTurnUsageLedger();
   // 额度: the host's provider usage windows (only `providers.listUsage()`), sampled every 10 minutes with history and forecasts.
   const removeQuota = registerQuota(server);
   const removeDigest = registerDigest(server, { tokens: tokens.source, telemetry });
@@ -214,6 +218,17 @@ export default function contribute(host: PluginServerContext) {
       const closedAt = Date.now();
       observeWork(paseo, agent, async () => telemetry.record({ type: "closed", agent, closedAt, ended: await closedTurnEnd(paseo, agent.id) })); }),
   ];
+  // Droid has no token counts in its own transcripts: every completed droid-native turn is kept for the Token page.
+  // Registered after the send ledger's own turn_ended hook, so its deferred.notify stays the first handler for that event.
+  // The hook carries no usage: the turn's figures are the Agent's `lastUsage`, read back at once (server/turn-usage has the
+  // rules, and the races that remain).
+  removers.push(server.on("agent.turn_ended", (ended, { paseo }) => {
+    if (!isDroidTurn(ended)) return;
+    void (async () => {
+      const entry = droidTurnUsage(ended, (await paseo.agents.ref(ended.agent.id).refresh())?.agent, Date.now());
+      if (entry) await droidTurns.record(entry);
+    })().catch(error => console.warn(`agent-observatory: droid turn usage read failed (${safeError(error)})`));
+  }));
   // The backfill boundary is established before synchronous stats observation begins.
   void stats.ready.then(() => {
     if (statsClosed) return;

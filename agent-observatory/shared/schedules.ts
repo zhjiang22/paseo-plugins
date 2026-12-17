@@ -77,7 +77,7 @@ export const listScheduleRuns = defineRpc({
       week: z.object({ runs: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), heartbeats: z.number().int().nonnegative(), heartbeatsFailed: z.number().int().nonnegative() }),
       /** Unacknowledged failed ordinary runs of live schedules in the last 24 hours (same rule as the sidebar badge). */
       unseenFailures: z.number().int().nonnegative().optional(),
-      /** The exact run ids counted in unseenFailures, sent back when the user taps 知道了 so newer failures are not swallowed. */
+      /** The run ids counted in unseenFailures (the newest 800), sent back when the user taps 知道了 so newer failures are not swallowed. */
       unseenFailureIds: z.array(z.string().max(120)).max(800).optional(),
       /** Runs whose schedule file is gone and that only Agent labels still describe. */
       reconstructed: z.number().int().nonnegative(),
@@ -94,10 +94,13 @@ export function mergeScheduleRuns(previous: ScheduleRunsState | undefined, respo
   return previous;
 }
 
-/** Marks recent failed runs of ordinary live schedules as seen (clears the sidebar badge and top banner). */
+/**
+ * Marks recent failed runs of ordinary live schedules as seen (clears the sidebar badge and top banner): the `unseenFailureIds` the
+ * page listed, or, when `unseenFailures` counts more than it listed, `until` its `generatedAt` (every failure that had ended by then).
+ */
 export const acknowledgeScheduleFailures = defineRpc({
   name: "observatory.schedules.ack-failures",
-  input: z.object({ runIds: z.array(z.string().min(1).max(120)).max(800).optional() }).optional(),
+  input: z.object({ runIds: z.array(z.string().min(1).max(120)).max(800).optional(), until: z.string().max(40).optional() }).optional(),
   output: z.object({ ok: z.literal(true), acknowledged: z.number().int().nonnegative(), unseenFailures: z.number().int().nonnegative() }),
 });
 

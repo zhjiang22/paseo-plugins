@@ -130,24 +130,57 @@ function summaries() {
   }).sort((a, b) => Number(a.status === "deleted") - Number(b.status === "deleted") || Number(b.running > 0) - Number(a.running > 0) || a.name.localeCompare(b.name, "zh-CN"));
 }
 
+const ackedRunIds = new Set();
+let ackSequence = 0;
+const DELETED_LIMITS = { recent: { runs: 100, heartbeats: 50 }, all: { runs: 250, heartbeats: 150 } };
+const unseenIdsOf = all => all.filter(run => run.source === "schedule" && run.kind !== "heartbeat" && run.status === "failed" && Date.parse(run.startedAt) >= base - DAY && !ackedRunIds.has(run.id)).map(run => run.id);
+
+/** observatory.schedules.ack-failures for preview & UI tests. */
+export function ackFixtureScheduleFailures(runIds) {
+  const targets = Array.isArray(runIds) ? runIds : unseenIdsOf(runs);
+  let acknowledged = 0;
+  for (const id of targets) {
+    if (!id || ackedRunIds.has(id)) continue;
+    ackedRunIds.add(id);
+    acknowledged++;
+  }
+  if (acknowledged > 0) ackSequence++;
+  return { ok: true, acknowledged, unseenFailures: unseenIdsOf(runs).length };
+}
+
 /** observatory.schedules.list for a scenario: `schedules-empty`, `schedules-notice`, `schedules-error`, or the full fixture. */
 export function fixtureScheduleList(window = "recent", scenario = null) {
   if (scenario === "schedules-error") throw new Error("模拟：定时任务目录暂时读不到");
   const empty = scenario === "schedules-empty";
-  const limits = RUN_WINDOWS[window], cutoff = limits.days === null ? null : base - limits.days * DAY;
-  let newAgent = 0, heartbeats = 0;
-  const kept = empty ? [] : runs.filter(run => {
+  const limits = RUN_WINDOWS[window], deletedLimits = DELETED_LIMITS[window], cutoff = limits.days === null ? null : base - limits.days * DAY;
+  let liveRuns = 0, liveHeartbeats = 0, deletedRuns = 0, deletedHeartbeats = 0;
+  let allLiveRuns = 0, allLiveHeartbeats = 0, allDeletedRuns = 0, allDeletedHeartbeats = 0;
+  const all = empty ? [] : runs;
+  const kept = all.filter(run => {
+    const isDeleted = run.source !== "schedule", isHeartbeat = run.kind === "heartbeat";
+    if (isDeleted) { if (isHeartbeat) allDeletedHeartbeats++; else allDeletedRuns++; }
+    else { if (isHeartbeat) allLiveHeartbeats++; else allLiveRuns++; }
     if (cutoff !== null && Date.parse(run.startedAt) < cutoff && run.status !== "running") return false;
-    return run.kind === "heartbeat" ? heartbeats++ < limits.heartbeats : newAgent++ < limits.runs;
+    if (isDeleted) {
+      if (isHeartbeat) { if (deletedHeartbeats < deletedLimits.heartbeats) { deletedHeartbeats++; return true; } return false; }
+      if (deletedRuns < deletedLimits.runs) { deletedRuns++; return true; }
+      return false;
+    }
+    if (isHeartbeat) { if (liveHeartbeats < limits.heartbeats) { liveHeartbeats++; return true; } return false; }
+    if (liveRuns < limits.runs) { liveRuns++; return true; }
+    return false;
   });
-  const all = empty ? [] : runs, allHeartbeats = all.filter(run => run.kind === "heartbeat").length, keptHeartbeats = kept.filter(run => run.kind === "heartbeat").length;
   const week = { runs: 0, failed: 0, heartbeats: 0, heartbeatsFailed: 0 };
   for (const run of all) {
+    if (run.source !== "schedule") continue;
     if (Date.parse(run.startedAt) < base - 7 * DAY) continue;
     if (run.kind === "heartbeat") { week.heartbeats++; if (run.status === "failed") week.heartbeatsFailed++; } else { week.runs++; if (run.status === "failed") week.failed++; }
   }
-  return { mode: "full", unchanged: false, revision: `fixture-schedules-${window}`, generatedAt: new Date().toISOString(), window, schedules: empty ? [] : summaries(), runs: kept.map(row),
-    older: all.length - allHeartbeats - (kept.length - keptHeartbeats), olderHeartbeats: allHeartbeats - keptHeartbeats, truncated: kept.length < all.length, week,
+  const unseenFailureIds = empty ? [] : unseenIdsOf(all);
+  return { mode: "full", unchanged: false, revision: `fixture-schedules-${window}-${ackSequence}`, generatedAt: new Date().toISOString(), window, schedules: empty ? [] : summaries(), runs: kept.map(row),
+    older: allLiveRuns - liveRuns, olderHeartbeats: allLiveHeartbeats - liveHeartbeats,
+    olderDeleted: allDeletedRuns - deletedRuns, olderDeletedHeartbeats: allDeletedHeartbeats - deletedHeartbeats,
+    truncated: kept.length < all.length, week, unseenFailures: unseenFailureIds.length, unseenFailureIds,
     reconstructed: empty ? 0 : runs.filter(run => run.source === "agent").length, error: null,
     notice: scenario === "schedules-notice" ? "定时运行账本损坏，已另存为 schedule-ledger.corrupt.json 并重新记录；已删除任务的旧运行会从 Agent 记录还原。" : null };
 }

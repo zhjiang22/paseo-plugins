@@ -369,7 +369,7 @@ export function Divider({ theme, inset = 0 }: { theme: PluginTheme; inset?: numb
 
 /** One-line inline message. Use for errors and states that need a decision; prefer toasts for confirmations. */
 export function Banner({ theme, tone = "neutral", message, icon, action, onDismiss }: {
-  theme: PluginTheme; tone?: Tone; message: string; icon?: string; action?: { label: string; onPress: () => void }; onDismiss?: () => void;
+  theme: PluginTheme; tone?: Tone; message: string; icon?: string; action?: { label: string; onPress: () => void; busy?: boolean; disabled?: boolean }; onDismiss?: () => void;
 }) {
   const { colors } = theme, color = toneColor(theme, tone);
   // Message text stays foreground: red text on a red-tinted ground falls under 4.5:1 on dark themes.
@@ -378,7 +378,7 @@ export function Banner({ theme, tone = "neutral", message, icon, action, onDismi
   return <View accessibilityRole={tone === "danger" ? "alert" : undefined} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.sm, paddingLeft: space.md, paddingRight: action || onDismiss ? space.xs : space.md, borderRadius: radius.md, backgroundColor: tinted ? toneColor(theme, tone, "soft") : colors.surface1, borderWidth: hairline, borderColor: tinted ? toneColor(theme, tone, "line") : colors.border }}>
     <Icon name={glyph} size={16} color={tinted ? toneColor(theme, tone, "mark") : color} />
     <Text selectable style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19, fontWeight: tone === "danger" ? "500" : "400" }}>{message}</Text>
-    {action ? <Button theme={theme} label={action.label} size="sm" variant="ghost" onPress={action.onPress} /> : null}
+    {action ? <Button theme={theme} label={action.label} size="sm" variant="ghost" busy={action.busy} disabled={action.disabled} onPress={action.onPress} /> : null}
     {onDismiss ? <IconButton theme={theme} icon="X" label={t("kitUi.dismiss")} size="sm" onPress={onDismiss} /> : null}
   </View>;
 }

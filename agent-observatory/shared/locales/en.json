@@ -1303,6 +1303,15 @@
     },
     "noRunsYet": "No runs yet",
     "deleted": "Deleted",
+    "deletedFilter": "Deleted",
+    "recentFailedBanner": {
+      "one": "{count} scheduled run failed in the last 24 hours",
+      "other": "{count} scheduled runs failed in the last 24 hours"
+    },
+    "gotIt": "Got it",
+    "acknowledgeFailed": "Could not mark as seen: {value1}",
+    "noDeletedSchedules": "No deleted schedules",
+    "deletedSchedulesAppearHere": "Deleted schedules and their past runs appear here.",
     "paused": "Paused",
     "ended": "Ended",
     "next": "Next {value1}",

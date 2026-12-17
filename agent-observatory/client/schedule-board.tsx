@@ -6,7 +6,8 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginScreenParams, PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { FlatList, Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
-import { cadenceText, describeRunError, deviceTimeZone, filterRuns, groupRunsByDay, normalizeRunQuery, parseTime, runQuota, type RunFilter, type RunStatus, type RunWindow,
+import { useQueryClient } from "@tanstack/react-query";
+import { acknowledgeScheduleFailures, cadenceText, describeRunError, deviceTimeZone, filterRuns, groupRunsByDay, normalizeRunQuery, parseTime, runQuota, type RunFilter, type RunStatus, type RunWindow,
   type ScheduleRunRow, type ScheduleSummary } from "../shared/schedules";
 import { getAgentResult } from "../shared/results";
 import { ActionMenu, Badge, Banner, Button, Chip, ChipBar, EmptyState, IconButton, MetaLine, SearchField, Skeleton, Spacer, SplitView, SyncStatus, Toolbar,
@@ -17,6 +18,7 @@ import { InfoButton, KeyValue, PaneLabel, useClock } from "./ui";
 import { OutputText } from "./result-view";
 import { openExternalUrl } from "./open-url";
 import { RunGlyph, linkTone, runDurationLabel, runLooks, runMoment, runTimeLabel, untilLabel } from "./schedule-looks";
+import { useInvalidateAttention } from "./attention-context";
 import { clearScheduleFocus, focusFromParams, onScheduleFocus, peekScheduleFocus, type ScheduleFocus } from "./schedule-focus";
 import { useScheduleRun, useScheduleRuns } from "./use-schedules";
 
@@ -25,9 +27,9 @@ import { useScheduleRun, useScheduleRuns } from "./use-schedules";
  * merge/pull requests. Paseo's own 计划 page manages schedules; this page only reads.
  */
 const DAY = 86_400_000;
-/** `heartbeats` null: not chosen on this device yet — shown only when every schedule is a heartbeat (see ScheduleSurface). */
-type ViewChoice = { status: RunStatus | "all"; scheduleId: string | "all"; heartbeats: boolean | null };
-const DEFAULT_VIEW: ViewChoice = { status: "all", scheduleId: "all", heartbeats: null };
+/** `heartbeats` null: not chosen on this device yet — shown only when every live schedule is a heartbeat (see ScheduleSurface). */
+type ViewChoice = { status: RunStatus | "all"; scheduleId: string | "all"; heartbeats: boolean | null; deleted: boolean };
+const DEFAULT_VIEW: ViewChoice = { status: "all", scheduleId: "all", heartbeats: null, deleted: false };
 // Filters stay for this app session on this device (never synced); search text is not kept.
 const remembered = new Map<string, ViewChoice & { window: RunWindow }>();
 
@@ -263,7 +265,7 @@ export function ScheduleSurface({ theme, layout, host, navigation, params }: Plu
   const paramFocus = focusFromParams(params), paramKey = paramFocus ? Object.entries(params ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join("&") : "";
   const [initialFocus] = useState<ScheduleFocus | null>(() => paramFocus ?? peekScheduleFocus());
   const [view, setViewState] = useState<ViewChoice>(() => {
-    const saved = remembered.get(host.id), base = saved ? { status: saved.status, scheduleId: saved.scheduleId, heartbeats: saved.heartbeats } : DEFAULT_VIEW;
+    const saved = remembered.get(host.id), base = saved ? { status: saved.status, scheduleId: saved.scheduleId, heartbeats: saved.heartbeats, deleted: saved.deleted } : DEFAULT_VIEW;
     return initialFocus ? { ...base, scheduleId: initialFocus.scheduleId, status: "all" } : base;
   });
   const [window, setWindowState] = useState<RunWindow>(() => remembered.get(host.id)?.window ?? "recent");
@@ -293,34 +295,56 @@ export function ScheduleSurface({ theme, layout, host, navigation, params }: Plu
   // Searched on the server through every reply; the list on screen is narrowed locally until the server's answer arrives.
   const typed = normalizeRunQuery(searchText), settled = useSettled(typed, 300), search = typed ? settled : "";
   const query = useScheduleRuns(host.id, window, true, search);
+  const ackRpc = useRpc(acknowledgeScheduleFailures);
+  const invalidateAttention = useInvalidateAttention();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [acknowledging, setAcknowledging] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const data = query.data;
   const runs = data?.runs ?? [];
   const schedules = data?.schedules ?? [];
-  // Heartbeats stay out of the list unless asked for, except on a host whose only schedules are heartbeats: there the page
+  const liveSchedules = useMemo(() => schedules.filter(schedule => schedule.status !== "deleted"), [schedules]);
+  const deletedSchedules = useMemo(() => schedules.filter(schedule => schedule.status === "deleted"), [schedules]);
+  const activeSchedules = view.deleted ? deletedSchedules : liveSchedules;
+  // Focusing a deleted schedule from an Agent card or run detail switches into the 已删除 view so it stays visible.
+  useEffect(() => {
+    if (view.scheduleId === "all") return;
+    const target = schedules.find(schedule => schedule.id === view.scheduleId);
+    if (!target) return;
+    const targetDeleted = target.status === "deleted";
+    if (view.deleted !== targetDeleted) setViewState(previous => ({ ...previous, deleted: targetDeleted }));
+  }, [view.scheduleId, view.deleted, schedules]);
+  // Heartbeats stay out of the list unless asked for, except on a host whose only live schedules are heartbeats: there the page
   // would otherwise always open empty. Hiding them is remembered like any other choice, and the empty page then says so.
-  const onlyHeartbeats = schedules.length > 0 && schedules.every(schedule => schedule.kind === "heartbeat");
+  const onlyHeartbeats = !view.deleted && liveSchedules.length > 0 && liveSchedules.every(schedule => schedule.kind === "heartbeat");
   const heartbeats = view.heartbeats ?? onlyHeartbeats;
   const setHeartbeats = (next: boolean) => setView({ ...view, heartbeats: next });
+  const toggleDeleted = () => setView({ ...view, deleted: !view.deleted, scheduleId: "all" });
   const serverSearched = (data?.query ?? "") === typed;
-  const filter: RunFilter = { status: view.status, scheduleId: view.scheduleId, heartbeats, query: serverSearched ? "" : typed };
+  const filter: RunFilter = { status: view.status, scheduleId: view.scheduleId, heartbeats, deleted: view.deleted, query: serverSearched ? "" : typed };
+  const hiddenOlder = data ? data.older + data.olderHeartbeats + (data.olderDeleted ?? 0) + (data.olderDeletedHeartbeats ?? 0) : 0;
   // A focused run older than the 30-day window: load everything once so it can be shown.
-  useEffect(() => { if (selectedId && data && !search && window === "recent" && data.older + data.olderHeartbeats > 0 && !runs.some(run => run.id === selectedId)) setWindow("all"); }, [selectedId, data, window, search]);
-  // Counts follow the schedule, heartbeat and search choices but not the status choice, so the chips never hide their own numbers.
-  const scoped = useMemo(() => filterRuns(runs, { ...filter, status: "all" }), [runs, filter.scheduleId, filter.heartbeats, filter.query]);
+  useEffect(() => { if (selectedId && data && !search && window === "recent" && hiddenOlder > 0 && !runs.some(run => run.id === selectedId)) setWindow("all"); }, [selectedId, data, window, search, hiddenOlder]);
+  // Counts follow the schedule, deleted, heartbeat and search choices but not the status choice, so the chips never hide their own numbers.
+  const scoped = useMemo(() => filterRuns(runs, { ...filter, status: "all" }), [runs, filter.scheduleId, filter.heartbeats, filter.deleted, filter.query]);
   const counts = useMemo(() => { const result = { running: 0, succeeded: 0, failed: 0, unknown: 0, recentFailed: 0 }; for (const run of scoped) { result[run.status]++; if (run.status === "failed" && now - parseTime(run.startedAt) < DAY) result.recentFailed++; } return result; }, [scoped, now]);
-  const heartbeatRuns = useMemo(() => filterRuns(runs, { status: "all", scheduleId: "all", heartbeats: true, query: filter.query }).filter(run => run.kind === "heartbeat").length, [runs, filter.query]);
-  const heartbeatTotal = useMemo(() => schedules.reduce((sum, schedule) => schedule.kind === "heartbeat" ? sum + schedule.total : sum, 0), [schedules]);
-  const visible = useMemo(() => filterRuns(runs, filter), [runs, filter.status, filter.scheduleId, filter.heartbeats, filter.query]);
+  const heartbeatRuns = useMemo(() => filterRuns(runs, { status: "all", scheduleId: "all", heartbeats: true, deleted: view.deleted, query: filter.query }).filter(run => run.kind === "heartbeat").length, [runs, view.deleted, filter.query]);
+  const deletedRuns = useMemo(() => filterRuns(runs, { status: "all", scheduleId: "all", heartbeats: true, deleted: true, query: filter.query }).length, [runs, filter.query]);
+  const heartbeatTotal = useMemo(() => activeSchedules.reduce((sum, schedule) => schedule.kind === "heartbeat" ? sum + schedule.total : sum, 0), [activeSchedules]);
+  const visible = useMemo(() => filterRuns(runs, filter), [runs, filter.status, filter.scheduleId, filter.heartbeats, filter.deleted, filter.query]);
   const filtered = view.status !== "all" || view.scheduleId !== "all" || !!typed;
   const scheduleOf = useCallback((id: string) => schedules.find(schedule => schedule.id === id), [schedules]);
   const focused = view.scheduleId !== "all" ? scheduleOf(view.scheduleId) : undefined;
   // Runs outside the window that this view would show: one schedule's own count, else the kinds on screen. The server counts a
   // search's older matches over every schedule, so for one schedule it can only tell whether there may be some.
-  const olderAll = data ? data.older + (heartbeats ? data.olderHeartbeats : 0) : 0;
+  const olderAll = !data ? 0 : view.deleted
+    ? (data.olderDeleted ?? 0) + (heartbeats ? data.olderDeletedHeartbeats ?? 0 : 0)
+    : data.older + (heartbeats ? data.olderHeartbeats : 0);
   const older = !data ? 0 : focused && !search ? Math.max(0, focused.total - runs.filter(run => run.scheduleId === focused.id).length) : focused ? 0 : olderAll;
-  const olderMaybe = !!focused && !!search && data?.window === "recent" && data.older + data.olderHeartbeats > 0;
+  const olderScopeTotal = !data ? 0 : view.deleted ? (data.olderDeleted ?? 0) + (data.olderDeletedHeartbeats ?? 0) : data.older + data.olderHeartbeats;
+  const olderMaybe = !!focused && !!search && data?.window === "recent" && olderScopeTotal > 0;
   const items = useMemo(() => {
     const result: FeedItem[] = [];
     for (const group of groupRunsByDay(visible, now)) {
@@ -330,23 +354,41 @@ export function ScheduleSurface({ theme, layout, host, navigation, params }: Plu
     if ((older > 0 || olderMaybe) && visible.length) result.push({ kind: "more", key: "more" });
     return result;
   }, [visible, now, older, olderMaybe]);
-  // The header sums the last 7 days: the server's count over every run, or the focused schedule's own runs.
+  // The header sums the last 7 days: live runs on the main view, the focused schedule's own runs, or deleted runs in 已删除 view.
   const week = useMemo(() => {
     if (!data) return null;
-    if (!focused) return { total: data.week.runs + (heartbeats ? data.week.heartbeats : 0), failed: data.week.failed + (heartbeats ? data.week.heartbeatsFailed : 0) };
+    if (!focused && !view.deleted) return { total: data.week.runs + (heartbeats ? data.week.heartbeats : 0), failed: data.week.failed + (heartbeats ? data.week.heartbeatsFailed : 0) };
     let total = 0, failed = 0;
-    for (const run of runs) if (run.scheduleId === focused.id && (parseTime(run.startedAt) || parseTime(run.scheduledFor)) >= now - 7 * DAY) { total++; if (run.status === "failed") failed++; }
+    for (const run of runs) {
+      if (focused ? run.scheduleId !== focused.id : (run.source === "schedule" || (!heartbeats && run.kind === "heartbeat"))) continue;
+      if ((parseTime(run.startedAt) || parseTime(run.scheduledFor)) < now - 7 * DAY) continue;
+      total++; if (run.status === "failed") failed++;
+    }
     return { total, failed };
-  }, [data, focused, runs, now, heartbeats]);
+  }, [data, focused, view.deleted, runs, now, heartbeats]);
   const selected = selectedId ? runs.find(run => run.id === selectedId) : undefined;
   const select = useCallback((id: string) => setSelectedId(id), []);
   const toggle = (status: RunStatus) => setView({ ...view, status: view.status === status ? "all" : status });
-  // Running and failing schedules first, deleted ones last.
-  const shownSchedules = useMemo(() => schedules.filter(schedule => heartbeats || schedule.kind !== "heartbeat" || schedule.id === view.scheduleId)
+  const acknowledge = useCallback(async () => {
+    if (acknowledging) return;
+    setAcknowledging(true);
+    try {
+      const runIds = data?.unseenFailureIds;
+      await ackRpc(runIds?.length ? { runIds } : {});
+      await queryClient.invalidateQueries({ queryKey: ["agent-observatory", host.id, "schedules"] });
+      invalidateAttention(host.id);
+    } catch (error) {
+      toast.error(t("secondaryScheduleBoard.acknowledgeFailed", { value1: error instanceof Error ? error.message : t("secondaryScheduleBoard.readFailed") }));
+    } finally {
+      setAcknowledging(false);
+    }
+  }, [acknowledging, data?.unseenFailureIds, ackRpc, queryClient, host.id, invalidateAttention, toast]);
+  // Running and failing schedules first, scoped to live schedules on the main view or deleted ones in 已删除 view.
+  const shownSchedules = useMemo(() => activeSchedules.filter(schedule => heartbeats || schedule.kind !== "heartbeat" || schedule.id === view.scheduleId)
     .map((schedule, index) => ({ schedule, index, rank: schedule.running ? 0 : schedule.recent.at(-1) === "failed" ? 1 : { active: 2, paused: 3, completed: 4, deleted: 5 }[schedule.status] }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index).map(item => item.schedule), [schedules, heartbeats, view.scheduleId]);
+    .sort((a, b) => a.rank - b.rank || a.index - b.index).map(item => item.schedule), [activeSchedules, heartbeats, view.scheduleId]);
   const sync = query.isError && !data ? { state: "error" as const, label: t("secondaryScheduleBoard.readFailed") } : query.isFetching ? { state: "syncing" as const, label: typed ? t("secondaryScheduleBoard.searching") : t("secondaryScheduleBoard.syncing") } : { state: "live" as const, label: t("secondaryScheduleBoard.synced") };
-  const clearFilters = () => { setView({ ...DEFAULT_VIEW, heartbeats: view.heartbeats }); setSearchText(""); };
+  const clearFilters = () => { setView({ ...DEFAULT_VIEW, heartbeats: view.heartbeats, deleted: view.deleted }); setSearchText(""); };
   const menu: MenuAction[] = [
     { key: "heartbeats", label: heartbeats ? t("secondaryScheduleBoard.hideHeartbeats") : t("secondaryScheduleBoard.showHeartbeats"), icon: "HeartPulse", tone: "pink", hint: t("secondaryScheduleBoard.heartbeatsRemindAnExistingAgentOn"), onPress: () => setHeartbeats(!heartbeats) },
     ...(window === "recent" ? [{ key: "older", label: t("secondaryScheduleBoard.loadEarlierRuns"), icon: "History", hint: t("secondaryScheduleBoard.readsUpToRunsFromThe"), onPress: () => setWindow("all") }]
@@ -361,6 +403,7 @@ export function ScheduleSurface({ theme, layout, host, navigation, params }: Plu
     // Heartbeats were hidden on purpose and nothing else ever ran: say what is hidden instead of 「还没有定时运行」.
     : !heartbeats && heartbeatTotal > 0 ? <EmptyState theme={theme} icon="HeartPulse" tone="pink" title={t("secondaryScheduleBoard.onlyHeartbeatRuns", { value1: heartbeatTotal })} message={t("secondaryScheduleBoard.heartbeatsRemindAnExistingAgentOn2")}
       action={{ label: t("secondaryScheduleBoard.showHeartbeats"), icon: "HeartPulse", onPress: () => setHeartbeats(true) }} />
+    : view.deleted ? <EmptyState theme={theme} icon="CalendarX2" tone="neutral" title={t("secondaryScheduleBoard.noDeletedSchedules")} message={t("secondaryScheduleBoard.deletedSchedulesAppearHere")} />
     : <EmptyState theme={theme} icon="CalendarClock" tone="violet" title={t("secondaryScheduleBoard.noScheduledRunsYet")} message={t("secondaryScheduleBoard.createAScheduleInSchedulesIn")} />;
   const more = older > 0 || olderMaybe ? <View style={{ alignItems: "center", gap: space.sm, paddingVertical: space.lg }}>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{older > 0 ? data?.window === "recent" ? t("secondaryScheduleBoard.earlierAvailable", { value1: older, value2: search ? t("secondaryScheduleBoard.matches") : t("secondaryScheduleBoard.runs2") }) : t("secondaryScheduleBoard.earlierAreNotListed", { value1: older, value2: search ? t("secondaryScheduleBoard.matches") : t("secondaryScheduleBoard.runs2") }) : t("secondaryScheduleBoard.earlierRunsMayContainMoreMatches")}</Text>
@@ -368,10 +411,13 @@ export function ScheduleSurface({ theme, layout, host, navigation, params }: Plu
   </View> : null;
   const strip = <ScheduleStrip theme={theme} compact={compact} schedules={shownSchedules} selectedId={view.scheduleId} now={now} zone={zone}
     onSelect={id => setView({ ...view, scheduleId: view.scheduleId === id ? "all" : id })} />;
+  const unseenFailures = data?.unseenFailures ?? 0;
   const banners = [
+    !view.deleted && unseenFailures > 0 ? <Banner key="unseen-failures" theme={theme} tone="danger" message={t("secondaryScheduleBoard.recentFailedBanner", { count: unseenFailures })}
+      action={{ label: t("secondaryScheduleBoard.gotIt"), busy: acknowledging, disabled: acknowledging, onPress: () => void acknowledge() }} /> : null,
     data?.error ? <Banner key="error" theme={theme} tone="warning" message={data.error} /> : null,
     data?.notice ? <Banner key="notice" theme={theme} tone="warning" message={data.notice} /> : null,
-    data?.reconstructed ? <Banner key="rebuilt" theme={theme} tone="info" icon="History" message={t("secondaryScheduleBoard.runsCameFromDeletedSchedulesAnd", { count: data.reconstructed })} /> : null,
+    view.deleted && data?.reconstructed ? <Banner key="rebuilt" theme={theme} tone="info" icon="History" message={t("secondaryScheduleBoard.runsCameFromDeletedSchedulesAnd", { count: data.reconstructed })} /> : null,
     data?.searchLimited && serverSearched ? <Banner key="search" theme={theme} tone="info" icon="SearchSlash" message={t("secondaryScheduleBoard.thereWereTooManyRepliesSome")} /> : null,
   ].filter(Boolean);
   const list = <View style={{ flex: 1, minHeight: 0 }}>
@@ -409,11 +455,12 @@ export function ScheduleSurface({ theme, layout, host, navigation, params }: Plu
     </Toolbar>
     {searching ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><SearchField theme={theme} value={searchText} onChangeText={setSearchText} placeholder={t("secondaryScheduleBoard.searchSchedulesRepliesErrorsOrBranches")} accessibilityLabel={t("secondaryScheduleBoard.searchScheduledRuns")} autoFocus={!searchText} grow={false} /></View> : null}
     <ChipBar>
-      {view.scheduleId !== "all" ? <Chip theme={theme} label={focused?.name ?? t("secondaryScheduleBoard.schedules")} icon="CalendarClock" tone="violet" selected onRemove={() => setView({ ...view, scheduleId: "all" })} /> : null}
-      <StatusChip theme={theme} label={t("secondaryScheduleBoard.failed2")} count={data ? counts.failed : undefined} hue="fail" motion={counts.recentFailed ? "ping" : undefined} selected={view.status === "failed"} onPress={() => toggle("failed")} />
+      {view.scheduleId !== "all" ? <Chip theme={theme} label={focused?.name ?? t("secondaryScheduleBoard.schedules")} icon={focused?.status === "deleted" ? "CalendarX2" : "CalendarClock"} tone="violet" selected onRemove={() => setView({ ...view, scheduleId: "all" })} /> : null}
+      <StatusChip theme={theme} label={t("secondaryScheduleBoard.failed2")} count={data ? counts.failed : undefined} hue="fail" motion={!view.deleted && (data ? unseenFailures > 0 : counts.recentFailed > 0) ? "ping" : undefined} selected={view.status === "failed"} onPress={() => toggle("failed")} />
       <StatusChip theme={theme} label={t("secondaryScheduleBoard.running2")} count={data ? counts.running : undefined} hue="run" motion="spin" selected={view.status === "running"} onPress={() => toggle("running")} />
       <StatusChip theme={theme} label={t("secondaryScheduleBoard.succeeded")} count={data ? counts.succeeded : undefined} hue="ok" selected={view.status === "succeeded"} onPress={() => toggle("succeeded")} />
       <Chip theme={theme} label={t("secondaryScheduleBoard.heartbeat")} icon="HeartPulse" tone={heartbeats ? "pink" : undefined} count={heartbeatRuns || undefined} selected={heartbeats} onPress={() => setHeartbeats(!heartbeats)} />
+      <Chip theme={theme} label={t("secondaryScheduleBoard.deletedFilter")} icon="CalendarX2" tone={view.deleted ? "neutral" : undefined} count={deletedRuns || undefined} selected={view.deleted} onPress={toggleDeleted} />
     </ChipBar>
     {strip}
     <SplitView theme={theme} compact={compact} showDetail={false} list={list} detail={detail} listWidth={430} />

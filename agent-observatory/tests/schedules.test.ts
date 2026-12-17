@@ -7,7 +7,7 @@ import test from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { ScheduleIndex, ScheduleRecorder, registerSchedules, type DirectoryWatcher, type ScheduleDirectory, type ScheduleIndexOptions, type ScheduleLedger } from "../server/schedules";
 import type { StatsDirectoryAgent } from "../server/stats-types";
-import { EMPTY_RUN_FILTER, cadenceLabel, cadenceText, describeRunError, filterRuns, findChangeRequest, groupRunsByDay, knownRunError, zoneLabel, type HeartbeatsState, type ScheduleRunRow,
+import { EMPTY_RUN_FILTER, acknowledgeScheduleFailures, cadenceLabel, cadenceText, describeRunError, filterRuns, findChangeRequest, groupRunsByDay, knownRunError, listScheduleRuns, zoneLabel, type HeartbeatsState, type ScheduleRunRow,
   type ScheduleRunsState } from "../shared/schedules";
 
 const NOW = Date.parse("2026-10-09T06:00:00.000Z");
@@ -591,7 +591,7 @@ test("failure counts split ordinary runs from heartbeats and reuse a recent buil
   } finally { await f.close(); }
 });
 
-test("registerSchedules answers the three RPCs, records in the background and exposes nudge, failure counts and close", async () => {
+test("registerSchedules answers the four RPCs, records in the background and exposes nudge, failure counts and close", async () => {
   const root = await mkdtemp(join(tmpdir(), "observatory-register-"));
   const previous = process.env.PASEO_HOME;
   process.env.PASEO_HOME = root;
@@ -603,9 +603,13 @@ test("registerSchedules answers the three RPCs, records in the background and ex
     const server = { handle(contract: { name: string }, handler: (input: unknown, context: { paseo: unknown }) => unknown) { handlers.set(contract.name, handler); } } as unknown as PluginServerContext;
     const directory: ScheduleDirectory = { agents: [], digest: "d", async refresh() {} };
     const schedules = registerSchedules(server, { directory }, { debounceMs: 10, pollMs: 60_000 });
-    assert.deepEqual([...handlers.keys()].sort(), ["observatory.schedules.heartbeats", "observatory.schedules.list", "observatory.schedules.run"]);
+    assert.deepEqual([...handlers.keys()].sort(), ["observatory.schedules.ack-failures", "observatory.schedules.heartbeats", "observatory.schedules.list", "observatory.schedules.run"]);
     assert.equal(await schedules.failuresSince(NOW - 60_000), 1); assert.equal(await schedules.heartbeatFailuresSince(NOW - 60_000), 1);
     assert.equal(await schedules.failuresSince(NOW), 0);
+    const acked = await handlers.get("observatory.schedules.ack-failures")!({ runIds: ["r-failed"] }, { paseo: null }) as { ok: true; acknowledged: number; unseenFailures: number };
+    assert.deepEqual(acked, { ok: true, acknowledged: 1, unseenFailures: 0 });
+    assert.equal(await schedules.failuresSince(NOW - 60_000), 0, "acked ordinary failures clear the sidebar count");
+    assert.equal(await schedules.heartbeatFailuresSince(NOW - 60_000), 1, "heartbeats stay separate");
     const answer = await handlers.get("observatory.schedules.heartbeats")!({}, { paseo: null }) as HeartbeatsState;
     assert.deepEqual(answer.heartbeats.map(item => [item.scheduleId, item.agentId, item.lastRun?.status]), [["hb", "a-hb", "failed"]]);
     schedules.nudge("a-hb");
@@ -671,5 +675,176 @@ test("a ledger damaged again keeps one backup; log lines name the error, never q
     assert.match(f.warnings.join("\n"), /ledger unreadable: SyntaxError/);
     assert.match(f.warnings.join("\n"), /could not read the workspace registry: SyntaxError/);
     assert.equal(f.warnings.some(line => line.includes("QX7")), false, f.warnings.join("\n"));
+  } finally { await f.close(); }
+});
+
+test("deleted schedules stay out of main filter, 7-day stats, older counts, and failure counts", async () => {
+  const f = await fixture([
+    agent("a-orphan-fail", { status: "error", attentionReason: null, scheduleId: "s-orphan", scheduleRunId: "r-orphan-fail", createdAt: new Date(NOW - 1800_000).toISOString() }),
+  ]);
+  try {
+    await f.write("s-live", schedule("s-live", { runs: [
+      run("r-live-ok", NOW - 3600_000),
+      run("r-live-fail", NOW - 7200_000, { status: "failed", output: null, error: "live boom" }),
+    ] }));
+    await f.write("s-gone", schedule("s-gone", { runs: [
+      run("r-gone-fail", NOW - 1200_000, { status: "failed", output: null, error: "gone boom" }),
+      run("r-gone-old", NOW - 45 * 86_400_000),
+    ] }));
+    const first = f.make();
+    full(await first.list(null, { window: "all" }));
+    await first.flush(); await first.close();
+    await rm(join(f.home, "schedules", "s-gone.json"));
+
+    const index = f.make();
+    const recent = full(await index.list(null, { window: "recent" }));
+    assert.deepEqual(recent.week, { runs: 2, failed: 1, heartbeats: 0, heartbeatsFailed: 0 }, "week excludes both ledger and agent-rebuilt deleted runs");
+    assert.equal(recent.older, 0, "older counts live runs only");
+    assert.equal(recent.olderDeleted, 1, "older deleted runs are counted separately");
+    assert.equal(recent.unseenFailures, 1);
+    assert.deepEqual(recent.unseenFailureIds, ["r-live-fail"]);
+    assert.deepEqual(await index.failures(NOW - 86_400_000), { runs: 1, heartbeats: 0 }, "sidebar failure count excludes deleted schedules (ledger & agent)");
+
+    assert.deepEqual(filterRuns(recent.runs, EMPTY_RUN_FILTER).map(row => row.id), ["r-live-ok", "r-live-fail"], "default filter hides deleted runs");
+    assert.deepEqual(filterRuns(recent.runs, { ...EMPTY_RUN_FILTER, deleted: true }).map(row => row.id), ["r-gone-fail", "r-orphan-fail"], "deleted filter shows only deleted runs");
+    assert.deepEqual(filterRuns(recent.runs, { ...EMPTY_RUN_FILTER, deleted: true, status: "failed" }).map(row => row.id), ["r-gone-fail", "r-orphan-fail"]);
+    assert.deepEqual(filterRuns(recent.runs, { ...EMPTY_RUN_FILTER, scheduleId: "s-gone" }).map(row => row.id), ["r-gone-fail"], "focusing a deleted schedule still shows its run");
+  } finally { await f.close(); }
+});
+
+test("acknowledging failures persists across restarts in schedule-acks.json and re-alerts on new failures", async () => {
+  const f = await fixture([]);
+  try {
+    const fail = (id: string, at: number) => run(id, at, { status: "failed", output: null, error: "boom" });
+    await f.write("s1", schedule("s1", { runs: [
+      fail("r-fail-1", NOW - 3600_000),
+      run("r-running", NOW - 1800_000, { status: "running", endedAt: null, output: null }),
+    ] }));
+    const index = f.make();
+    const before = full(await index.list(null, { window: "recent" }));
+    assert.equal(before.unseenFailures, 1);
+    assert.deepEqual(before.unseenFailureIds, ["r-fail-1"]);
+    assert.deepEqual(await index.failures(NOW - 86_400_000), { runs: 1, heartbeats: 0 });
+
+    const acked = await index.acknowledgeFailures({ runIds: before.unseenFailureIds });
+    assert.deepEqual(acked, { ok: true, acknowledged: 1, unseenFailures: 0 });
+    assert.deepEqual(await index.failures(NOW - 86_400_000, 60_000), { runs: 0, heartbeats: 0 }, "shared ack clears failuresSince immediately even with cache");
+    const after = full(await index.list(null, { window: "recent", revision: before.revision }));
+    assert.equal(after.unseenFailures, 0);
+    assert.deepEqual(after.unseenFailureIds, []);
+    await index.close();
+
+    // Persisted in schedule-acks.json (private mode), without changing schedule-ledger.json schema.
+    const ackPath = join(f.data, "schedule-acks.json");
+    const ackJson = JSON.parse(await readFile(ackPath, "utf8")) as { version: number; runs: Record<string, string> };
+    assert.equal(ackJson.version, 1);
+    assert.ok(ackJson.runs["r-fail-1"]);
+    if (process.platform !== "win32") assert.equal((await stat(ackPath)).mode & 0o777, 0o600, "acks file is owner-only");
+    const ledger = await ledgerOf(f.data);
+    assert.equal("acks" in (ledger ?? {}), false, "schedule-ledger.json schema is untouched");
+
+    // Restart: new ScheduleIndex loads schedule-acks.json and keeps old failure dismissed.
+    const restarted = f.make();
+    assert.deepEqual(await restarted.failures(NOW - 86_400_000), { runs: 0, heartbeats: 0 });
+    assert.equal(full(await restarted.list(null, { window: "recent" })).unseenFailures, 0);
+
+    // An in-flight run that started earlier fails later, plus a brand-new failure arrives: both re-trigger the alert.
+    await f.write("s1", schedule("s1", { runs: [
+      fail("r-fail-1", NOW - 3600_000),
+      fail("r-running", NOW - 1800_000),
+      fail("r-fail-2", NOW - 60_000),
+    ] }));
+    const next = full(await restarted.list(null, { window: "recent" }));
+    assert.equal(next.unseenFailures, 2);
+    assert.deepEqual(next.unseenFailureIds, ["r-fail-2", "r-running"]);
+    assert.deepEqual(await restarted.failures(NOW - 86_400_000), { runs: 2, heartbeats: 0 });
+
+    // Acknowledging only r-running leaves r-fail-2 unseen (concurrent failure protection).
+    const partial = await restarted.acknowledgeFailures({ runIds: ["r-running"] });
+    assert.deepEqual(partial, { ok: true, acknowledged: 1, unseenFailures: 1 });
+    assert.deepEqual(await restarted.failures(NOW - 86_400_000), { runs: 1, heartbeats: 0 });
+    await restarted.close();
+
+    // Corrupt acks file recovers gracefully without crashing.
+    await writeFile(ackPath, "{broken");
+    const recovered = f.make();
+    assert.deepEqual(await recovered.failures(NOW - 86_400_000), { runs: 3, heartbeats: 0 });
+    const files = await readdir(f.data);
+    assert.ok(files.includes("schedule-acks.corrupt.json"));
+    await recovered.close();
+  } finally { await f.close(); }
+});
+
+test("over 800 unseen failures list the newest 800 ids with the full count, and 知道了 by the list's time clears every one the page counted", async () => {
+  const f = await fixture([]);
+  try {
+    // A broken every-minute schedule: 900 failed runs in the last 24 hours, and one run still going when the page reads.
+    const failed = Array.from({ length: 900 }, (_, index) => run(`r-${String(index).padStart(4, "0")}`, NOW - (index + 2) * 60_000, { status: "failed", output: null, error: "boom" }));
+    const going = run("r-going", NOW - 30_000, { status: "running", endedAt: null, output: null });
+    const minutely = (runs: unknown[]) => schedule("s1", { cadence: { type: "cron", expression: "* * * * *" }, runs });
+    await f.write("s1", minutely([going, ...failed]));
+    const index = f.make();
+    const listed = full(await index.list(null));
+    // The client parses every answer with the contract: more ids than it allows would fail the whole page.
+    await listScheduleRuns.output.parseAsync(listed);
+    assert.equal(listed.unseenFailures, 900);
+    assert.equal(listed.unseenFailureIds?.length, 800);
+    assert.deepEqual(listed.unseenFailureIds?.slice(0, 2), ["r-0000", "r-0001"], "the newest failures are the ones listed");
+    assert.deepEqual(await index.failures(NOW - 86_400_000), { runs: 900, heartbeats: 0 });
+
+    // The running run fails after the page read the list: 知道了 must not swallow it.
+    f.advance(60_000);
+    await f.write("s1", minutely([{ ...going, status: "failed", endedAt: iso(NOW + 30_000), error: "late boom" }, ...failed]));
+    const input = await acknowledgeScheduleFailures.input.parseAsync({ until: listed.generatedAt });
+    assert.deepEqual(await index.acknowledgeFailures(input), { ok: true, acknowledged: 900, unseenFailures: 1 });
+    assert.deepEqual(await index.failures(NOW - 86_400_000), { runs: 1, heartbeats: 0 });
+    const after = full(await index.list(null));
+    assert.equal(after.unseenFailures, 1);
+    assert.deepEqual(after.unseenFailureIds, ["r-going"]);
+    await index.close();
+
+    // Kept across a restart as one time, not 900 ids.
+    const stored = JSON.parse(await readFile(join(f.data, "schedule-acks.json"), "utf8")) as { runs: Record<string, string>; until?: string };
+    assert.deepEqual(stored.runs, {});
+    assert.equal(stored.until, listed.generatedAt);
+    const restarted = f.make();
+    assert.deepEqual(await restarted.failures(NOW - 86_400_000), { runs: 1, heartbeats: 0 });
+    // A time in the future counts as now: a failure that ends later still alerts.
+    assert.deepEqual(await restarted.acknowledgeFailures({ until: "2099-01-01T00:00:00.000Z" }), { ok: true, acknowledged: 1, unseenFailures: 0 });
+    await f.write("s1", minutely([run("r-next", NOW + 60_000, { status: "failed", output: null, error: "boom" }), { ...going, status: "failed", endedAt: iso(NOW + 30_000) }, ...failed]));
+    f.advance(120_000);
+    assert.deepEqual(await restarted.failures(NOW - 86_400_000), { runs: 1, heartbeats: 0 });
+  } finally { await f.close(); }
+});
+
+test("知道了 keeps only failed ordinary runs of live schedules, so made-up ids never push real acknowledgements out", async () => {
+  const f = await fixture([agent("a-hb", { archivedAt: null, status: "idle" })]);
+  try {
+    const fail = (id: string, at: number) => run(id, at, { status: "failed", output: null, error: "boom" });
+    await f.write("s1", schedule("s1", { runs: [fail("r-fail", NOW - 3600_000), run("r-ok", NOW - 1800_000), run("r-going", NOW - 600_000, { status: "running", endedAt: null, output: null }),
+      fail("r-old", NOW - 3 * 86_400_000)] }));
+    await f.write("hb", schedule("hb", { target: { type: "agent", agentId: "a-hb" }, runs: [fail("r-hb", NOW - 1200_000)] }));
+    await f.write("gone", schedule("gone", { runs: [fail("r-gone", NOW - 900_000)] }));
+    const first = f.make();
+    full(await first.list(null));
+    await first.flush(); await first.close();
+    await rm(join(f.home, "schedules", "gone.json"));
+
+    const index = f.make();
+    const answer = await index.acknowledgeFailures({ runIds: ["r-fail", "r-ok", "r-going", "r-hb", "r-gone", "nope", "r-old", "r-fail"] });
+    assert.deepEqual(answer, { ok: true, acknowledged: 2, unseenFailures: 0 }, "a success, a running run, a heartbeat, a deleted schedule's run and an unknown id are not kept");
+    const path = join(f.data, "schedule-acks.json");
+    assert.deepEqual(Object.keys((JSON.parse(await readFile(path, "utf8")) as { runs: Record<string, string> }).runs), ["r-fail", "r-old"]);
+
+    // Three full requests of ids that are no run at all: nothing is stored, and the real acknowledgement stays.
+    for (let round = 0; round < 3; round++) {
+      f.advance(1000);
+      const junk = Array.from({ length: 800 }, (_, item) => `junk-${round}-${item}`);
+      assert.deepEqual(await index.acknowledgeFailures(await acknowledgeScheduleFailures.input.parseAsync({ runIds: junk })), { ok: true, acknowledged: 0, unseenFailures: 0 });
+    }
+    assert.deepEqual(Object.keys((JSON.parse(await readFile(path, "utf8")) as { runs: Record<string, string> }).runs), ["r-fail", "r-old"]);
+    assert.deepEqual(await index.failures(NOW - 86_400_000), { runs: 0, heartbeats: 1 });
+    await index.close();
+    assert.deepEqual(await f.make().failures(NOW - 86_400_000), { runs: 0, heartbeats: 1 }, "still seen after a restart");
   } finally { await f.close(); }
 });

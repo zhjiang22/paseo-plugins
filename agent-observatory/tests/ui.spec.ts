@@ -2157,26 +2157,27 @@ test.describe("定时运行", () => {
   }
   const nestedButtons = (page: Page) => page.locator("button button, [role=button] [role=button], a a").count();
 
-  test("groups runs by day, hides heartbeats until asked, and sums the last 7 days", async ({ page }, testInfo) => {
+  test("groups runs by day, hides heartbeats and deleted schedules until asked, and sums the last 7 days", async ({ page }, testInfo) => {
     const errors = collectErrors(page);
     await openSchedules(page, testInfo);
-    await expect(page.getByText("近 7 天 19 次运行", { exact: true })).toBeVisible();
-    await expect(page.getByText("失败 5 次 · 成功率 74%", { exact: true })).toBeVisible();
-    for (const chip of ["失败 5", "执行中 1", "成功 17", "心跳 12"]) await expect(page.getByRole("button", { name: chip, exact: true })).toBeVisible();
+    await expect(page.getByText("近 7 天 17 次运行", { exact: true })).toBeVisible();
+    await expect(page.getByText("失败 4 次 · 成功率 76%", { exact: true })).toBeVisible();
+    for (const chip of ["失败 4", "执行中 1", "成功 15", "心跳 12", "已删除 4"]) await expect(page.getByRole("button", { name: chip, exact: true })).toBeVisible();
     await expect(page.getByText("今天", { exact: true })).toBeVisible();
     await expect(runRow(page, "依赖升级 · 每日", "执行中")).toBeVisible();
     await expect(runRow(page, "每日站会摘要", "成功").first().getByText("!42", { exact: true })).toBeVisible();
-    await expect(page.getByText("2 次运行来自已删除的定时任务，只能从 Agent 还原", { exact: true })).toBeVisible();
+    await expect(runRow(page, "旧版发布巡检", "成功")).toHaveCount(0);
+    await expect(page.getByText("2 次运行来自已删除的定时任务，只能从 Agent 还原", { exact: true })).toHaveCount(0);
     await expect(runRow(page, "巡检心跳", "成功")).toHaveCount(0);
     await page.getByRole("button", { name: "心跳 12", exact: true }).click();
     await expect(runRow(page, "巡检心跳", "成功").first()).toBeVisible();
-    await expect(page.getByText("近 7 天 31 次运行", { exact: true })).toBeVisible();
+    await expect(page.getByText("近 7 天 29 次运行", { exact: true })).toBeVisible();
     await expect(page.getByText("Agent 正在忙，这次心跳被跳过", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "心跳 12", exact: true }).click();
     await expect(runRow(page, "巡检心跳", "成功")).toHaveCount(0);
     // A refresh with the same revision costs a few bytes and keeps the list.
     await menu(page, "刷新");
-    await expect.poll(async () => (await rpcCalls(page, "observatory.schedules.list")).at(-1)).toEqual({ window: "recent", revision: "fixture-schedules-recent" });
+    await expect.poll(async () => (await rpcCalls(page, "observatory.schedules.list")).at(-1)).toEqual({ window: "recent", revision: "fixture-schedules-recent-0" });
     await expect(runRow(page, "依赖升级 · 每日", "执行中")).toBeVisible();
     expect(await nestedButtons(page)).toBe(0);
     await noHorizontalOverflow(page);
@@ -2227,9 +2228,9 @@ test.describe("定时运行", () => {
 
   test("failed runs explain themselves in Chinese and read the session only on tap", async ({ page }, testInfo) => {
     await openSchedules(page, testInfo);
-    await page.getByRole("button", { name: "失败 5", exact: true }).click();
+    await page.getByRole("button", { name: "失败 4", exact: true }).click();
     await expect(runRow(page, "每日站会摘要", "成功")).toHaveCount(0);
-    for (const text of ["工作目录已不存在：/workspace/delivery-nightly（任务已自动结束）", "Provider「opencode」启动超时", "Agent 在等你审批，这次没能跑完", "daemon 重启，打断了这次运行", "会话无法恢复：这个 ACP Agent 不支持重新载入"])
+    for (const text of ["工作目录已不存在：/workspace/delivery-nightly（任务已自动结束）", "Provider「opencode」启动超时", "Agent 在等你审批，这次没能跑完", "daemon 重启，打断了这次运行"])
       await expect(page.getByText(text, { exact: true }).first()).toBeVisible();
     await expect(runRow(page, "夜间回归测试", "失败").getByText("未启动 Agent", { exact: true })).toBeVisible();
     const detail = await openRun(page, "每日站会摘要", "失败");
@@ -2264,8 +2265,16 @@ test.describe("定时运行", () => {
     await noHorizontalOverflow(page);
   });
 
-  test("runs of deleted schedules come from the ledger or, before it, from Agent labels", async ({ page }, testInfo) => {
+  test("runs of deleted schedules stay behind the 已删除 chip and come from the ledger or Agent labels", async ({ page }, testInfo) => {
     await openSchedules(page, testInfo);
+    await expect(runRow(page, "旧版发布巡检", "成功")).toHaveCount(0);
+    await expect(runRow(page, "发布前检查", "成功")).toHaveCount(0);
+    await page.getByRole("button", { name: "已删除 4", exact: true }).click();
+    await expect(runRow(page, "每日站会摘要", "成功")).toHaveCount(0);
+    await expect(page.getByText("2 次运行来自已删除的定时任务，只能从 Agent 还原", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "失败 1", exact: true }).click();
+    await expect(page.getByText("会话无法恢复：这个 ACP Agent 不支持重新载入", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "失败 1", exact: true }).click();
     await (await scheduleCard(page, "旧版发布巡检")).click();
     let detail = await openRun(page, "旧版发布巡检", "成功");
     await expect(detail.getByText("这个定时任务已被删除，回复没有保留；可以读取会话记录查看最后回复。", { exact: true })).toBeVisible();
@@ -2361,10 +2370,36 @@ test.describe("定时运行", () => {
     await noHorizontalOverflow(page);
   });
 
+  test("recent failure banner clears when clicking 知道了 and stays hidden after refresh", async ({ page }, testInfo) => {
+    const errors = collectErrors(page);
+    await openSchedules(page, testInfo);
+    await expect(page.getByText("近 24 小时 1 次定时运行失败", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "知道了", exact: true }).click();
+    await expect.poll(() => rpcCalls(page, "observatory.schedules.ack-failures")).toEqual([{ runIds: ["258958c2-1e0e-48ed-9714-79f22f999ee3"] }]);
+    await expect(page.getByText("近 24 小时 1 次定时运行失败", { exact: true })).toHaveCount(0);
+    await menu(page, "刷新");
+    await expect(page.getByText("近 24 小时 1 次定时运行失败", { exact: true })).toHaveCount(0);
+    await noHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("知道了 on more failures than a list carries (800 ids) acknowledges everything that had failed when the list was read", async ({ page }, testInfo) => {
+    const errors = collectErrors(page);
+    await openSchedules(page, testInfo, "schedules-failure-flood");
+    await expect(page.getByText("近 24 小时 851 次定时运行失败", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "知道了", exact: true }).click();
+    await expect.poll(() => rpcCalls(page, "observatory.schedules.ack-failures")).toEqual([{ until: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) }]);
+    await expect(page.getByText(/^近 24 小时 \d+ 次定时运行失败$/)).toHaveCount(0);
+    await noHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
   test("empty, unreadable and ledger-notice states", async ({ page }, testInfo) => {
     await openSchedules(page, testInfo, "schedules-empty");
     await expect(page.getByText("还没有定时运行", { exact: true })).toBeVisible();
     await expect(page.getByText("这 7 天没有运行", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "已删除", exact: true }).click();
+    await expect(page.getByText("没有已删除的定时任务", { exact: true })).toBeVisible();
     await openSchedules(page, testInfo, "schedules-error");
     await expect(page.getByText("暂时读不到定时运行", { exact: true })).toBeVisible();
     await expect(page.getByText("模拟：定时任务目录暂时读不到", { exact: true })).toBeVisible();

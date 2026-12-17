@@ -117,10 +117,19 @@ const deleted = [
   { id: "37142edd", name: "旧版发布巡检", cadence: "每天 06:00", timezone: "Asia/Tokyo", target: "commerce-platform", provider: "codex" },
   { id: "1f0a9b3e", name: "发布前检查", cadence: "", timezone: null, target: "Delivery Systems", provider: null },
 ];
+// `schedules-failure-flood`: a broken every-minute check failed 850 times in the last day, more than the 800 ids a list carries.
+const flood = { id: "f1a2b3c4", name: "每分钟健康检查", kind: "new-agent", status: "active", cadence: { type: "cron", expression: "* * * * *", timezone: null }, target: "commerce-platform", provider: "codex", next: 1,
+  prompt: "检查结算服务的健康接口。" };
+const floodRuns = Array.from({ length: 850 }, (_, index) => ({ id: `f1a2b3c4-run-${String(index).padStart(4, "0")}`, scheduleId: flood.id, scheduleName: flood.name, kind: "new-agent", status: "failed",
+  source: "schedule", scheduledFor: minutesAgo(index + 1), startedAt: minutesAgo(index + 1), endedAt: minutesAgo(index + 1), output: null, error: "Internal error: Timed out refreshing codex after 60000ms",
+  agent: null, workspace: null, projectName: "Commerce Platform", link: null }));
+const scenarioRuns = scenario => scenario === "schedules-empty" ? [] : scenario === "schedules-failure-flood"
+  ? [...floodRuns, ...runs].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt)) : runs;
 const row = run => ({ id: run.id, scheduleId: run.scheduleId, scheduleName: run.scheduleName, kind: run.kind, status: run.status, source: run.source, scheduledFor: run.scheduledFor, startedAt: run.startedAt,
   endedAt: run.endedAt, preview: previewOf(run.output), hasOutput: !!run.output, error: run.error, agent: run.agent, workspace: run.workspace, projectName: run.projectName, link: run.link });
-function summaries() {
-  const all = [...schedules.map(item => ({ id: item.id, name: item.name, kind: item.kind, status: item.status, cadence: cadenceLabel(item.cadence),
+function summaries(scenario = null) {
+  const runs = scenarioRuns(scenario), live = scenario === "schedules-failure-flood" ? [...schedules, flood] : schedules;
+  const all = [...live.map(item => ({ id: item.id, name: item.name, kind: item.kind, status: item.status, cadence: cadenceLabel(item.cadence),
     timezone: item.cadence.type === "cron" ? item.cadence.timezone ?? "UTC" : null, target: item.target, nextRunAt: item.next === null ? null : new Date(base + item.next * 60_000).toISOString(),
     lastRunAt: runs.find(run => run.scheduleId === item.id)?.startedAt ?? null, provider: item.provider })),
   ...deleted.map(item => ({ ...item, kind: "new-agent", status: "deleted", nextRunAt: null, lastRunAt: null }))];
@@ -130,24 +139,57 @@ function summaries() {
   }).sort((a, b) => Number(a.status === "deleted") - Number(b.status === "deleted") || Number(b.running > 0) - Number(a.running > 0) || a.name.localeCompare(b.name, "zh-CN"));
 }
 
-/** observatory.schedules.list for a scenario: `schedules-empty`, `schedules-notice`, `schedules-error`, or the full fixture. */
+// 知道了 as the server keeps it: run ids it listed (failed runs of live ordinary schedules only), or a time for more than 800.
+const ackedRunIds = new Set();
+let ackedUntil = 0, ackSequence = 0;
+const DELETED_LIMITS = { recent: { runs: 100, heartbeats: 50 }, all: { runs: 250, heartbeats: 150 } };
+const ackable = run => run.source === "schedule" && run.kind !== "heartbeat" && run.status === "failed" && !ackedRunIds.has(run.id) && Date.parse(run.endedAt ?? run.startedAt) > ackedUntil;
+const unseenIdsOf = all => all.filter(run => ackable(run) && Date.parse(run.startedAt) >= base - DAY).map(run => run.id);
+
+/** observatory.schedules.ack-failures for preview & UI tests. */
+export function ackFixtureScheduleFailures(input, scenario = null) {
+  const all = scenarioRuns(scenario), before = unseenIdsOf(all).length, now = Date.now();
+  for (const id of input?.runIds ?? []) { const run = all.find(item => item.id === id); if (run && ackable(run)) ackedRunIds.add(id); }
+  if (input?.runIds === undefined || input.until !== undefined) ackedUntil = Math.max(ackedUntil, Math.min(input?.until === undefined ? now : Date.parse(input.until) || 0, now));
+  const after = unseenIdsOf(all).length;
+  if (after !== before) ackSequence++;
+  return { ok: true, acknowledged: before - after, unseenFailures: after };
+}
+
+/** observatory.schedules.list for a scenario: `schedules-empty`, `schedules-notice`, `schedules-error`, `schedules-failure-flood`, or the full fixture. */
 export function fixtureScheduleList(window = "recent", scenario = null) {
   if (scenario === "schedules-error") throw new Error("模拟：定时任务目录暂时读不到");
   const empty = scenario === "schedules-empty";
-  const limits = RUN_WINDOWS[window], cutoff = limits.days === null ? null : base - limits.days * DAY;
-  let newAgent = 0, heartbeats = 0;
-  const kept = empty ? [] : runs.filter(run => {
+  const limits = RUN_WINDOWS[window], deletedLimits = DELETED_LIMITS[window], cutoff = limits.days === null ? null : base - limits.days * DAY;
+  let liveRuns = 0, liveHeartbeats = 0, deletedRuns = 0, deletedHeartbeats = 0;
+  let allLiveRuns = 0, allLiveHeartbeats = 0, allDeletedRuns = 0, allDeletedHeartbeats = 0;
+  const all = scenarioRuns(scenario);
+  const kept = all.filter(run => {
+    const isDeleted = run.source !== "schedule", isHeartbeat = run.kind === "heartbeat";
+    if (isDeleted) { if (isHeartbeat) allDeletedHeartbeats++; else allDeletedRuns++; }
+    else { if (isHeartbeat) allLiveHeartbeats++; else allLiveRuns++; }
     if (cutoff !== null && Date.parse(run.startedAt) < cutoff && run.status !== "running") return false;
-    return run.kind === "heartbeat" ? heartbeats++ < limits.heartbeats : newAgent++ < limits.runs;
+    if (isDeleted) {
+      if (isHeartbeat) { if (deletedHeartbeats < deletedLimits.heartbeats) { deletedHeartbeats++; return true; } return false; }
+      if (deletedRuns < deletedLimits.runs) { deletedRuns++; return true; }
+      return false;
+    }
+    if (isHeartbeat) { if (liveHeartbeats < limits.heartbeats) { liveHeartbeats++; return true; } return false; }
+    if (liveRuns < limits.runs) { liveRuns++; return true; }
+    return false;
   });
-  const all = empty ? [] : runs, allHeartbeats = all.filter(run => run.kind === "heartbeat").length, keptHeartbeats = kept.filter(run => run.kind === "heartbeat").length;
   const week = { runs: 0, failed: 0, heartbeats: 0, heartbeatsFailed: 0 };
   for (const run of all) {
+    if (run.source !== "schedule") continue;
     if (Date.parse(run.startedAt) < base - 7 * DAY) continue;
     if (run.kind === "heartbeat") { week.heartbeats++; if (run.status === "failed") week.heartbeatsFailed++; } else { week.runs++; if (run.status === "failed") week.failed++; }
   }
-  return { mode: "full", unchanged: false, revision: `fixture-schedules-${window}`, generatedAt: new Date().toISOString(), window, schedules: empty ? [] : summaries(), runs: kept.map(row),
-    older: all.length - allHeartbeats - (kept.length - keptHeartbeats), olderHeartbeats: allHeartbeats - keptHeartbeats, truncated: kept.length < all.length, week,
+  // Like the server: the newest 800 ids, and the count of every one.
+  const unseen = unseenIdsOf(all), unseenFailureIds = unseen.slice(0, 800);
+  return { mode: "full", unchanged: false, revision: `fixture-schedules-${window}-${ackSequence}`, generatedAt: new Date().toISOString(), window, schedules: empty ? [] : summaries(scenario), runs: kept.map(row),
+    older: allLiveRuns - liveRuns, olderHeartbeats: allLiveHeartbeats - liveHeartbeats,
+    olderDeleted: allDeletedRuns - deletedRuns, olderDeletedHeartbeats: allDeletedHeartbeats - deletedHeartbeats,
+    truncated: kept.length < all.length, week, unseenFailures: unseen.length, unseenFailureIds,
     reconstructed: empty ? 0 : runs.filter(run => run.source === "agent").length, error: null,
     notice: scenario === "schedules-notice" ? "定时运行账本损坏，已另存为 schedule-ledger.corrupt.json 并重新记录；已删除任务的旧运行会从 Agent 记录还原。" : null };
 }

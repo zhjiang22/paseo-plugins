@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import type { PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { HEARTBEAT_LIST_MAX, HEARTBEAT_TARGETS_MAX, RUN_WINDOWS, cadenceLabel, findChangeRequest, getScheduleHeartbeats, getScheduleRun, listScheduleRuns, normalizeRunQuery, parseTime, previewOf, runSearchText, searchFold,
+import { HEARTBEAT_LIST_MAX, HEARTBEAT_TARGETS_MAX, RUN_WINDOWS, acknowledgeScheduleFailures, cadenceLabel, findChangeRequest, getScheduleHeartbeats, getScheduleRun, listScheduleRuns, normalizeRunQuery, parseTime, previewOf, runSearchText, searchFold,
   type HeartbeatSummary, type HeartbeatsResponse, type RunLink, type RunStatus, type RunWindow, type ScheduleRunDetail, type ScheduleRunRow, type ScheduleRunsResponse,
   type ScheduleRunsState, type ScheduleSummary } from "../shared/schedules";
 import { contentRevision } from "./revision";
@@ -34,8 +34,12 @@ import { withoutUserinfo } from "../shared/change-request";
  */
 
 const LOG = "[agent-observatory:schedules]";
-const MAX_FILE_BYTES = 32 * 1024 * 1024, LEDGER_MAX_BYTES = 8 * 1024 * 1024;
-const LEDGER_RUNS = 3000, LEDGER_SCHEDULES = 400, LEDGER_DAYS = 400;
+const MAX_FILE_BYTES = 32 * 1024 * 1024, LEDGER_MAX_BYTES = 8 * 1024 * 1024, ACKS_MAX_BYTES = 2 * 1024 * 1024;
+const LEDGER_RUNS = 3000, LEDGER_SCHEDULES = 400, LEDGER_DAYS = 400, ACKS_MAX_ENTRIES = 2000, ACKS_DAYS = 30;
+/** The list contract's cap on `unseenFailureIds`: past it the page acknowledges by time (`until`), not by id. */
+const UNSEEN_IDS_MAX = 800;
+/** Separate per-window caps for deleted schedules so their history never crowds out live runs. */
+const DELETED_RUN_LIMITS = { recent: { runs: 100, heartbeats: 50 }, all: { runs: 250, heartbeats: 150 } } as const;
 const OUTPUT_MAX = 60_000, PROMPT_MAX = 8000, ERROR_MAX = 2000;
 const DAY_MS = 86_400_000, WINDOW_STEP_MS = 10 * 60_000;
 /**
@@ -84,6 +88,10 @@ const ledgerScheduleSchema = z.object({ name: z.string().max(200), kind: z.enum(
   provider: z.string().max(120).nullable(), projectName: z.string().max(240).nullable(), lastSeenAt: z.string(), deletedAt: z.string().nullable() });
 const ledgerSchema = z.object({ version: z.literal(1), schedules: z.record(z.string(), ledgerScheduleSchema), runs: z.record(z.string(), ledgerRunSchema) });
 export type ScheduleLedger = z.infer<typeof ledgerSchema>;
+const acksSchema = z.object({ version: z.literal(1), runs: z.record(z.string().max(120), z.string()),
+  /** 知道了 on more failures than the page listed: every failure that ended by then counts as seen. */
+  until: z.string().max(40).nullable().optional() });
+export type ScheduleAcks = z.infer<typeof acksSchema>;
 
 interface Cached<Value> { mtimeMs: number; size: number; value: Value }
 async function readCached<Value>(path: string, cached: Cached<Value> | undefined, parse: (raw: unknown) => Value, maxBytes = MAX_FILE_BYTES, budget = Infinity): Promise<Cached<Value> | null> {
@@ -216,6 +224,7 @@ function agentRunStatus(agent: StatsDirectoryAgent): RunStatus {
 export class ScheduleIndex {
   private readonly home: string;
   private readonly ledgerFile: string;
+  private readonly acksFile: string;
   private readonly now: () => number;
   private readonly writeDelayMs: number;
   private files = new Map<string, Cached<ScheduleFile>>();
@@ -224,6 +233,9 @@ export class ScheduleIndex {
   private ledgerRevision = contentRevision(this.ledger);
   /** False when an unreadable ledger could not be set aside: it is never overwritten then. */
   private ledgerWritable = true;
+  private acks: ScheduleAcks = { version: 1, runs: {} };
+  private acksWritable = true;
+  private ackLock: Promise<void> = Promise.resolve();
   private notice: string | null = null;
   private writeFailed = false;
   private ready: Promise<void>;
@@ -255,12 +267,14 @@ export class ScheduleIndex {
 
   constructor(private readonly options: ScheduleIndexOptions) {
     this.home = options.home ?? resolvePaseoHome();
-    this.ledgerFile = join(options.dataDirectory ?? telemetryDirectory(), "schedule-ledger.json");
+    const dataDirectory = options.dataDirectory ?? telemetryDirectory();
+    this.ledgerFile = join(dataDirectory, "schedule-ledger.json");
+    this.acksFile = join(dataDirectory, "schedule-acks.json");
     this.now = options.now ?? Date.now;
     this.writeDelayMs = options.writeDelayMs ?? 2000;
     this.warn = options.log ?? (message => console.warn(`${LOG} ${message}`));
     this.limits = { ...SCHEDULE_SCAN_LIMITS, ...options.limits };
-    this.ready = this.loadLedger();
+    this.ready = Promise.all([this.loadLedger(), this.loadAcks()]).then(() => undefined);
   }
 
   /** A damaged or oversized ledger is renamed aside (never silently overwritten) and recording starts again. */
@@ -285,6 +299,56 @@ export class ScheduleIndex {
       }
       this.warn(`ledger unreadable: ${errorKind(error)}`);
     }
+  }
+
+  /** Separate small file keeping acknowledged failed run ids so the ledger schema stays unchanged. */
+  private async loadAcks() {
+    try {
+      const info = await stat(this.acksFile);
+      if (info.size > ACKS_MAX_BYTES) throw new Error("acks file too large");
+      const parsed = acksSchema.parse(JSON.parse(await readFile(this.acksFile, "utf8")));
+      this.acks = { version: 1, runs: this.trimAcks(parsed.runs), until: parsed.until ?? null };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      const backup = this.acksFile.replace(/\.json$/, ".corrupt.json");
+      try { await rename(this.acksFile, backup); } catch { this.acksWritable = false; }
+      this.warn(`schedule acks unreadable: ${errorKind(error)}`);
+    }
+  }
+
+  private trimAcks(runs: Record<string, string>): Record<string, string> {
+    const floor = this.now() - ACKS_DAYS * DAY_MS;
+    const entries = Object.entries(runs)
+      .filter(([, at]) => (parseTime(at) || this.now()) >= floor)
+      .sort((a, b) => parseTime(b[1]) - parseTime(a[1]))
+      .slice(0, ACKS_MAX_ENTRIES);
+    return Object.fromEntries(entries);
+  }
+
+  private async writeAcksFile(snapshot: string): Promise<void> {
+    await ensurePrivateDirectory(dirname(this.acksFile));
+    const temporary = `${this.acksFile}.${randomUUID()}.tmp`;
+    try {
+      const handle = await open(temporary, "wx", 0o600);
+      try { await handle.writeFile(snapshot, "utf8"); } finally { await handle.close(); }
+      await rename(temporary, this.acksFile);
+    } catch (error) { await rm(temporary, { force: true }).catch(() => {}); throw error; }
+  }
+
+  /** Whether 知道了 covered this failure: its id, or (for more failures than the page could list) its end by the time acknowledged. */
+  private acknowledged(row: ScheduleRunRow): boolean {
+    if (this.acks.runs[row.id]) return true;
+    const until = parseTime(this.acks.until);
+    return until > 0 && (parseTime(row.endedAt) || parseTime(row.startedAt) || parseTime(row.scheduledFor)) <= until;
+  }
+
+  private isUnseenFailure(row: ScheduleRunRow, sinceMs: number): boolean {
+    return row.source === "schedule" && row.kind !== "heartbeat" && row.status === "failed"
+      && (parseTime(row.startedAt) || parseTime(row.scheduledFor)) >= sinceMs && !this.acknowledged(row);
+  }
+
+  private unseenFailureIds(base: Base, sinceMs: number): string[] {
+    return base.rows.filter(row => this.isUnseenFailure(row, sinceMs)).map(row => row.id);
   }
 
   /**
@@ -426,27 +490,43 @@ export class ScheduleIndex {
     const cutoff = limits.days === null ? null : bucket - limits.days * DAY_MS;
     const notice = [this.notice, this.cut.schedules ? t("serverSchedules.m010", { value1: this.limits.scheduleFiles, value2: Math.round(this.limits.scheduleBytes / 1024 ** 2) }) : null,
       this.cut.agents ? t("serverSchedules.m011", { value1: this.limits.agentRecords, value2: Math.round(this.limits.agentBytes / 1024 ** 2), value3: this.limits.entries }) : null].filter(Boolean).join(" ").slice(0, 500) || null;
-    const cacheKey = `${bucket}:${notice ?? ""}`, slot = `${window}\n${query}`;
+    // Newest first: the contract carries at most 800 ids, the count is every one (知道了 then acknowledges by this answer's time).
+    const unseen = this.unseenFailureIds(base, this.now() - DAY_MS), unseenFailureIds = unseen.slice(0, UNSEEN_IDS_MAX);
+    const cacheKey = `${bucket}:${notice ?? ""}:${unseen.length}:${unseenFailureIds.join(",")}`, slot = `${window}\n${query}`;
     let state = this.windows.get(slot)?.key === cacheKey ? this.windows.get(slot)!.state : undefined;
     if (!state) {
-      // A search narrows the runs first; the window then caps what matched, and older / truncated count matches only.
+      // A search narrows the runs first; the window then caps live and deleted matches separately so deleted history never crowds out live runs.
       const search = query ? this.search(base, query.split(" ")) : null;
       const pool = search ? base.rows.filter(row => search.ids.has(row.id)) : base.rows;
-      let runs = 0, heartbeats = 0;
+      const deletedLimits = DELETED_RUN_LIMITS[window];
+      let liveRuns = 0, liveHeartbeats = 0, deletedRuns = 0, deletedHeartbeats = 0;
+      let poolLiveRuns = 0, poolLiveHeartbeats = 0, poolDeletedRuns = 0, poolDeletedHeartbeats = 0;
       const kept = pool.filter(row => {
+        const deleted = row.source !== "schedule", heartbeat = row.kind === "heartbeat";
+        if (deleted) { if (heartbeat) poolDeletedHeartbeats++; else poolDeletedRuns++; }
+        else { if (heartbeat) poolLiveHeartbeats++; else poolLiveRuns++; }
         if (cutoff !== null && (parseTime(row.startedAt) || parseTime(row.scheduledFor)) < cutoff && row.status !== "running") return false;
-        return row.kind === "heartbeat" ? heartbeats++ < limits.heartbeats : runs++ < limits.runs;
+        if (deleted) {
+          if (heartbeat) { if (deletedHeartbeats < deletedLimits.heartbeats) { deletedHeartbeats++; return true; } return false; }
+          if (deletedRuns < deletedLimits.runs) { deletedRuns++; return true; }
+          return false;
+        }
+        if (heartbeat) { if (liveHeartbeats < limits.heartbeats) { liveHeartbeats++; return true; } return false; }
+        if (liveRuns < limits.runs) { liveRuns++; return true; }
+        return false;
       });
       const week = { runs: 0, failed: 0, heartbeats: 0, heartbeatsFailed: 0 }, weekFloor = bucket - 7 * DAY_MS;
       for (const row of base.rows) {
+        if (row.source !== "schedule") continue;
         if ((parseTime(row.startedAt) || parseTime(row.scheduledFor)) < weekFloor) continue;
         if (row.kind === "heartbeat") { week.heartbeats++; if (row.status === "failed") week.heartbeatsFailed++; }
         else { week.runs++; if (row.status === "failed") week.failed++; }
       }
-      const keptHeartbeats = kept.filter(row => row.kind === "heartbeat").length, allHeartbeats = pool.filter(row => row.kind === "heartbeat").length;
       // The query is part of the body, so each search has its own revision.
       const body = { window, query, ...(search?.limited ? { searchLimited: true } : {}), schedules: base.summaries.slice(0, 400), runs: kept,
-        older: pool.length - allHeartbeats - (kept.length - keptHeartbeats), olderHeartbeats: allHeartbeats - keptHeartbeats, truncated: kept.length < pool.length, week,
+        older: poolLiveRuns - liveRuns, olderHeartbeats: poolLiveHeartbeats - liveHeartbeats,
+        olderDeleted: poolDeletedRuns - deletedRuns, olderDeletedHeartbeats: poolDeletedHeartbeats - deletedHeartbeats,
+        truncated: kept.length < pool.length, week, unseenFailures: unseen.length, unseenFailureIds,
         reconstructed: base.reconstructed, error: base.error, notice };
       state = { mode: "full", unchanged: false, revision: contentRevision(body), generatedAt: new Date(this.now()).toISOString(), ...body };
       this.windows.delete(slot);
@@ -502,15 +582,50 @@ export class ScheduleIndex {
     return input.revision === revision ? { mode: "unchanged", unchanged: true, revision } : { mode: "full", unchanged: false, revision, generatedAt: new Date(this.now()).toISOString(), ...body };
   }
 
-  /** Failed runs that started at or after `sinceMs`, ordinary schedules and heartbeats apart, from a build at most `maxAgeMs` old. */
+  /** Failed runs of live schedules that started at or after `sinceMs`, ordinary schedules (unacknowledged only) and heartbeats apart. */
   async failures(sinceMs: number, maxAgeMs = 0): Promise<{ runs: number; heartbeats: number }> {
     const base = await this.recent(maxAgeMs);
     const counts = { runs: 0, heartbeats: 0 };
     for (const row of base.rows) {
-      if (row.status !== "failed" || (parseTime(row.startedAt) || parseTime(row.scheduledFor)) < sinceMs) continue;
-      if (row.kind === "heartbeat") counts.heartbeats++; else counts.runs++;
+      if (row.source !== "schedule" || row.status !== "failed" || (parseTime(row.startedAt) || parseTime(row.scheduledFor)) < sinceMs) continue;
+      if (row.kind === "heartbeat") counts.heartbeats++;
+      else if (!this.acknowledged(row)) counts.runs++;
     }
     return counts;
+  }
+
+  /**
+   * 知道了: marks failures the page showed as seen in schedule-acks.json. `runIds` are the ids it listed; only failed runs of live
+   * ordinary schedules not acknowledged yet are kept, so made-up ids never push real ones out. `until` (the list's `generatedAt`, for more
+   * failures than it could list) covers every failure that had ended by then, never later than now. Without either, every failure so far.
+   */
+  async acknowledgeFailures(input?: { runIds?: readonly string[]; until?: string }): Promise<{ ok: true; acknowledged: number; unseenFailures: number }> {
+    const run = async (): Promise<{ ok: true; acknowledged: number; unseenFailures: number }> => {
+      await this.ready;
+      const base = await this.current(null);
+      const now = this.now(), sinceMs = now - DAY_MS;
+      const before = this.unseenFailureIds(base, sinceMs), rows = new Map(base.rows.map(row => [row.id, row]));
+      const added: Record<string, string> = {}, nowIso = new Date(now).toISOString();
+      for (const id of input?.runIds ?? []) {
+        const row = rows.get(id);
+        if (row && row.source === "schedule" && row.kind !== "heartbeat" && row.status === "failed" && !this.acknowledged(row)) added[id] = nowIso;
+      }
+      const requested = input?.runIds === undefined || input.until !== undefined ? Math.min(input?.until === undefined ? now : parseTime(input.until), now) : 0;
+      const until = requested > parseTime(this.acks.until) ? new Date(requested).toISOString() : this.acks.until ?? null;
+      if (Object.keys(added).length || until !== (this.acks.until ?? null)) {
+        if (!this.acksWritable) throw new Error("schedule acks file is not writable");
+        const next: ScheduleAcks = { version: 1, runs: this.trimAcks({ ...this.acks.runs, ...added }), until };
+        await this.writeAcksFile(JSON.stringify(next));
+        this.acks = next;
+        this.windows.clear();
+      }
+      // The ids kept, plus the recent failures `until` covered.
+      const after = this.unseenFailureIds(base, sinceMs).length, covered = before.filter(id => !added[id]).length - after;
+      return { ok: true, acknowledged: Object.keys(added).length + covered, unseenFailures: after };
+    };
+    const result = this.ackLock.then(run, run);
+    this.ackLock = result.then(() => undefined, () => undefined);
+    return result;
   }
 
   /** Reads the schedule files and records what changed in the ledger, as the page would; for background recording. */
@@ -683,12 +798,13 @@ export class ScheduleIndex {
     return this.writes;
   }
 
-  /** Stops the write timer, saves pending changes once and waits for every write (and the initial ledger read); later changes stay in memory. */
+  /** Stops the write timer, saves pending changes once and waits for every write (and the initial ledger/acks reads); later changes stay in memory. */
   async close(): Promise<void> {
-    if (this.closed) return this.writes;
+    if (this.closed) { await this.ackLock.catch(() => {}); return this.writes; }
     this.closed = true;
     if (this.writeTimer) { clearTimeout(this.writeTimer); this.writeTimer = null; }
     await this.ready.catch(() => {});
+    await this.ackLock.catch(() => {});
     return this.dirty ? this.flush() : this.writes;
   }
 
@@ -885,6 +1001,7 @@ export function registerSchedules(server: PluginServerContext, dependencies: { d
   const recorder = new ScheduleRecorder(index, options);
   const maxAge = () => recorder.watching ? 10 * 60_000 : 60_000;
   server.handle(listScheduleRuns, (input, { paseo }) => index.list(paseo, input));
+  server.handle(acknowledgeScheduleFailures, input => index.acknowledgeFailures(input));
   server.handle(getScheduleRun, (input, { paseo }) => index.run(paseo, input.runId));
   server.handle(getScheduleHeartbeats, input => index.heartbeats(input, maxAge()));
   recorder.start();

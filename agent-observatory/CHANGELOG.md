@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Deleted schedules move behind 已删除 (Deleted), and 知道了 (Got it) clears recent scheduled-run failures** (PR #61, by @xuxiangsun)
+- 定时运行 (Scheduled runs) no longer mixes deleted schedules into its list: their cards and runs, the 7-day header, the counts and the sidebar's failure count leave them out. The 已删除 (Deleted) chip shows only deleted schedules and their runs, and opening a deleted schedule from an Agent card or a run switches to it. Deleted runs have their own caps (100 runs and 50 heartbeat runs in the recent window, 250 and 150 in all), so their history never pushes live runs out.
+- While ordinary schedules have failures from the last 24 hours that you have not acknowledged, a banner says how many, with 知道了 (Got it). It clears the banner and the sidebar's red count until a new failure arrives; heartbeat failures and deleted schedules' failures never count. The acknowledged run ids go to `schedule-acks.json` in the plugin's data directory (0600, at most 2000 ids, 30 days), never to Paseo's files. Only failed runs of live ordinary schedules are kept, so ids that are no such run never push real ones out.
+- Past 800 failures in a day (a broken every-minute schedule), a list carries the newest 800 ids and the full count, and 知道了 records the time the list was read instead: every failure that had ended by then counts as seen, never one that came after.
+
 **Factory Droid turns are counted** (issue #57, reported by @xuxiangsun)
 - Droid writes no token counts in its own transcripts (`~/.factory/sessions`, its settings and index database carry none), so its usage existed only in Paseo's `turn_completed` event, and the daemon keeps just the latest figure on the Agent. The plugin now records each completed turn of an Agent on the third-party `droid-native` provider (sunnypsk/paseo-droid-plugin) in its own data directory, `turn-usage.jsonl` (turn id, model, working directory, input, cache read, output), deduplicated by Agent and turn id and trimmed to 60 days, and the Token page reads it as Factory Droid. Only that file of the data directory is read.
 - Counting starts when this version first runs: earlier turns left no usage behind and cannot be recovered. Only `droid-native` is counted; droid run in a terminal, an ACP provider running `droid`, and turns that fail or are interrupted are not.

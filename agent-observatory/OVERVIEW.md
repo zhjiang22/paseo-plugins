@@ -33,7 +33,7 @@ It makes no network requests of its own. Imports and scans are capped (for examp
 
 ## What it writes
 
-Everything goes to `$PASEO_HOME/plugin-data/agent-observatory` (folder 0700; files 0600, bounded, replaced atomically): telemetry, statistics, token counts, Factory Droid's per-turn usage (60 days), usage-limit history, read receipts, preferences, review settings, reports and suggestions, turn summaries, the schedule and resume ledgers, the device's time zone name, the send ledger (messages on their way, with any scheduled time, then a week of short previews), its own workspace labels and pins, language state and translation templates.
+Everything goes to `$PASEO_HOME/plugin-data/agent-observatory` (folder 0700; files 0600, bounded, replaced atomically): telemetry, statistics, token counts, Factory Droid's per-turn usage (60 days), usage-limit history, read receipts, preferences, review settings, reports and suggestions, turn summaries, the schedule and resume ledgers, which scheduled-run failures you acknowledged, the device's time zone name, the send ledger (messages on their way, with any scheduled time, then a week of short previews), its own workspace labels and pins, language state and translation templates.
 
 The schedule ledger keeps run times, status, ids, host errors (300 characters), links without credentials, schedule names and cadences, never replies or prompts. Usage-limit history hashes account names. Telemetry keeps why a turn stopped, never the reply. Reports and summaries can quote sessions.
 

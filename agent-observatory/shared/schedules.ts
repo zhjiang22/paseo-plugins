@@ -67,11 +67,18 @@ export const listScheduleRuns = defineRpc({
       query: z.string().max(200).optional(),
       /** Some replies were too long to search in one request: those runs matched on their name, error and links only. */
       searchLimited: z.boolean().optional(),
-      schedules: z.array(scheduleSummarySchema).max(400), runs: z.array(scheduleRunRowSchema).max(800),
-      /** Runs left out by the window or the cap; 「加载更早」 asks for the 「全部」 window. */
-      older: z.number().int().nonnegative(), olderHeartbeats: z.number().int().nonnegative(), truncated: z.boolean(),
-      /** The last 7 days over every run (not just the window), split so the 心跳 switch can include heartbeats. */
+      schedules: z.array(scheduleSummarySchema).max(400), runs: z.array(scheduleRunRowSchema).max(1200),
+      /** Live runs left out by the window or the cap; 「加载更早」 asks for the 「全部」 window. */
+      older: z.number().int().nonnegative(), olderHeartbeats: z.number().int().nonnegative(),
+      /** Deleted-schedule runs left out by the window or the cap (shown only in the 已删除 view). */
+      olderDeleted: z.number().int().nonnegative().optional(), olderDeletedHeartbeats: z.number().int().nonnegative().optional(),
+      truncated: z.boolean(),
+      /** The last 7 days over live runs (not just the window), split so the 心跳 switch can include heartbeats. */
       week: z.object({ runs: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), heartbeats: z.number().int().nonnegative(), heartbeatsFailed: z.number().int().nonnegative() }),
+      /** Unacknowledged failed ordinary runs of live schedules in the last 24 hours (same rule as the sidebar badge). */
+      unseenFailures: z.number().int().nonnegative().optional(),
+      /** The exact run ids counted in unseenFailures, sent back when the user taps 知道了 so newer failures are not swallowed. */
+      unseenFailureIds: z.array(z.string().max(120)).max(800).optional(),
       /** Runs whose schedule file is gone and that only Agent labels still describe. */
       reconstructed: z.number().int().nonnegative(),
       /** The schedules directory could not be read. */ error: z.string().max(500).nullable(),
@@ -86,6 +93,13 @@ export function mergeScheduleRuns(previous: ScheduleRunsState | undefined, respo
   if (!previous) throw new Error(t("sharedSchedules.m001"));
   return previous;
 }
+
+/** Marks recent failed runs of ordinary live schedules as seen (clears the sidebar badge and top banner). */
+export const acknowledgeScheduleFailures = defineRpc({
+  name: "observatory.schedules.ack-failures",
+  input: z.object({ runIds: z.array(z.string().min(1).max(120)).max(800).optional() }).optional(),
+  output: z.object({ ok: z.literal(true), acknowledged: z.number().int().nonnegative(), unseenFailures: z.number().int().nonnegative() }),
+});
 
 /** The full recorded reply of one run, read only when its detail opens. */
 export const getScheduleRun = defineRpc({
@@ -540,17 +554,21 @@ export function groupRunsByDay(runs: readonly ScheduleRunRow[], now: number): Ru
   return [...groups.values()].sort((a, b) => b.start - a.start).map(({ key, label, runs: items }) => ({ key, label, runs: items }));
 }
 
-export interface RunFilter { status: RunStatus | "all"; scheduleId: string | "all"; heartbeats: boolean; query: string }
-export const EMPTY_RUN_FILTER: RunFilter = { status: "all", scheduleId: "all", heartbeats: false, query: "" };
+export interface RunFilter { status: RunStatus | "all"; scheduleId: string | "all"; heartbeats: boolean; deleted?: boolean; query: string }
+export const EMPTY_RUN_FILTER: RunFilter = { status: "all", scheduleId: "all", heartbeats: false, deleted: false, query: "" };
 /**
- * Status, schedule and heartbeat choices; `query` matches what a row carries (schedule name, Agent title, workspace, branch,
+ * Status, schedule, heartbeat and deleted choices; `query` matches what a row carries (schedule name, Agent title, workspace, branch,
  * preview, error, link) — the server's search also reads each full reply, so the page passes "" once the server applied it.
  */
 export function filterRuns(runs: readonly ScheduleRunRow[], filter: RunFilter): ScheduleRunRow[] {
   const words = searchWords(filter.query);
+  const deleted = filter.deleted ?? false;
   return runs.filter(run => {
+    const isDeleted = run.source !== "schedule";
+    if (filter.scheduleId !== "all") {
+      if (run.scheduleId !== filter.scheduleId) return false;
+    } else if (deleted !== isDeleted) return false;
     if (!filter.heartbeats && run.kind === "heartbeat" && filter.scheduleId !== run.scheduleId) return false;
-    if (filter.scheduleId !== "all" && run.scheduleId !== filter.scheduleId) return false;
     if (filter.status !== "all" && run.status !== filter.status) return false;
     if (!words.length) return true;
     const haystack = runSearchText(run);

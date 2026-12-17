@@ -373,8 +373,9 @@ export function ScheduleSurface({ theme, layout, host, navigation, params }: Plu
     if (acknowledging) return;
     setAcknowledging(true);
     try {
-      const runIds = data?.unseenFailureIds;
-      await ackRpc(runIds?.length ? { runIds } : {});
+      // Past the 800 ids a list carries, everything that had failed when it was read counts as seen (never a failure that came after).
+      const runIds = data?.unseenFailureIds ?? [];
+      await ackRpc(data && (data.unseenFailures ?? 0) > runIds.length ? { until: data.generatedAt } : { runIds });
       await queryClient.invalidateQueries({ queryKey: ["agent-observatory", host.id, "schedules"] });
       invalidateAttention(host.id);
     } catch (error) {
@@ -382,7 +383,7 @@ export function ScheduleSurface({ theme, layout, host, navigation, params }: Plu
     } finally {
       setAcknowledging(false);
     }
-  }, [acknowledging, data?.unseenFailureIds, ackRpc, queryClient, host.id, invalidateAttention, toast]);
+  }, [acknowledging, data, ackRpc, queryClient, host.id, invalidateAttention, toast]);
   // Running and failing schedules first, scoped to live schedules on the main view or deleted ones in 已删除 view.
   const shownSchedules = useMemo(() => activeSchedules.filter(schedule => heartbeats || schedule.kind !== "heartbeat" || schedule.id === view.scheduleId)
     .map((schedule, index) => ({ schedule, index, rank: schedule.running ? 0 : schedule.recent.at(-1) === "failed" ? 1 : { active: 2, paused: 3, completed: 4, deleted: 5 }[schedule.status] }))

@@ -272,7 +272,7 @@ export function useRpc(contract) {
       case "observatory.recap.key.set": result = setFixtureRecapKey(input.baseUrl, input.apiKey); break;
       case "observatory.recap.key.clear": result = clearFixtureRecapKey(); break;
       case "observatory.schedules.list": { const full = fixtureScheduleList(input.window ?? "recent", scenarioName()); result = input.revision === full.revision ? { mode: "unchanged", unchanged: true, revision: full.revision } : full; break; }
-      case "observatory.schedules.ack-failures": result = ackFixtureScheduleFailures(input?.runIds); break;
+      case "observatory.schedules.ack-failures": result = ackFixtureScheduleFailures(input, scenarioName()); break;
       case "observatory.schedules.run": result = fixtureScheduleRun(input.runId); if (scenarioName() === "schedule-no-reply") result = { ...result, output: null, prompt: null, note: "定时任务记录已不存在，可以读取会话记录查看最后回复。" }; break;
       case "observatory.read-state.list": result = { receipts: [...fixtureReadReceipts], archiveOrigins:[...fixtureArchiveOrigins], error: null }; break;
       case "observatory.read-state.mark": {

@@ -2383,6 +2383,17 @@ test.describe("定时运行", () => {
     expect(errors).toEqual([]);
   });
 
+  test("知道了 on more failures than a list carries (800 ids) acknowledges everything that had failed when the list was read", async ({ page }, testInfo) => {
+    const errors = collectErrors(page);
+    await openSchedules(page, testInfo, "schedules-failure-flood");
+    await expect(page.getByText("近 24 小时 851 次定时运行失败", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "知道了", exact: true }).click();
+    await expect.poll(() => rpcCalls(page, "observatory.schedules.ack-failures")).toEqual([{ until: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) }]);
+    await expect(page.getByText(/^近 24 小时 \d+ 次定时运行失败$/)).toHaveCount(0);
+    await noHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
   test("empty, unreadable and ledger-notice states", async ({ page }, testInfo) => {
     await openSchedules(page, testInfo, "schedules-empty");
     await expect(page.getByText("还没有定时运行", { exact: true })).toBeVisible();

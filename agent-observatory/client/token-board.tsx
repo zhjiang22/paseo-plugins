@@ -393,7 +393,6 @@ export function TokenBoard({ theme, compact, range, onRange, onRefresh, tokens, 
     body = <>
       {error ? <Banner theme={theme} tone="warning" message={t("secondaryTokenBoard.tokenStatisticsSyncFailedShowingThe", { value1: error })} action={{ label: t("secondaryTokenBoard.retry"), onPress: onRefresh }} /> : null}
       <Hero theme={theme} snapshot={tokens} live={live} narrow={width > 0 && width < 420} />
-      <LiveRateCard theme={theme} live={live} error={liveError} windowMinutes={liveWindow} onWindow={onLiveWindow} onOpenAgent={onOpenAgent} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", margin: -space.xs }}>{tiles(tokens).map(tile => <KpiTile key={tile.key} theme={theme} tile={tile} width={`${100 / columns}%`} />)}</View>
       {pair(<TrendCard theme={theme} snapshot={tokens} />, <CompositionCard theme={theme} counts={tokens.totals} />)}
       {/* Providers sit above projects: together they balance the taller model list on wide screens. */}
@@ -417,6 +416,7 @@ export function TokenBoard({ theme, compact, range, onRange, onRefresh, tokens, 
   return <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ paddingHorizontal: inset, paddingTop: space.md, paddingBottom: space.xxl }}>
     <View onLayout={event => setWidth(event.nativeEvent.layout.width)} style={{ gap: space.lg, width: "100%", maxWidth: 1180, alignSelf: "center" }}>
       <StatsHeader theme={theme} compact={compact} range={range} onRange={onRange} generatedAt={tokens?.generatedAt} info={tokenInfo()} infoTitle={t("secondaryTokenBoard.aboutTokenStatistics")} />
+      <LiveRateCard theme={theme} live={live} error={liveError} windowMinutes={liveWindow} onWindow={onLiveWindow} onOpenAgent={onOpenAgent} />
       {quota ? <QuotaCard theme={theme} compact={compact || (width > 0 && width < 560)} {...quota} /> : null}
       {body}
     </View>

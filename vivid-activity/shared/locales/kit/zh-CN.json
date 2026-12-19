@@ -150,7 +150,7 @@
     "custom": "{name}（自定义，{percent}%）",
     "customOverride": "{name}（含你的修改）",
     "folderLabel": "添加其他语言",
-    "folderHint": "把翻译文件放进 {folder}，文件名用语言代码，如 ko.json。可以从 templates/en.json 或 templates/zh-CN.json 复制一份再翻译；没翻译的条目显示英文。",
+    "folderHint": "把翻译文件放进 {folder}，文件名用语言代码，如 fr.json。可以从 templates/en.json 或 templates/zh-CN.json 复制一份再翻译；没翻译的条目显示英文。",
     "rescanLabel": "改过语言文件后",
     "rescan": "重新读取",
     "issuesLabel": "{file} 里有问题",

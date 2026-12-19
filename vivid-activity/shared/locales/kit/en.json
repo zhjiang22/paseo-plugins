@@ -156,7 +156,7 @@
     "custom": "{name} (custom, {percent}%)",
     "customOverride": "{name} (with your changes)",
     "folderLabel": "Add a language",
-    "folderHint": "Put a translation in {folder}, named by its language code, such as ko.json. Copy templates/en.json or templates/zh-CN.json and translate it; entries you leave out show in English.",
+    "folderHint": "Put a translation in {folder}, named by its language code, such as fr.json. Copy templates/en.json or templates/zh-CN.json and translate it; entries you leave out show in English.",
     "rescanLabel": "After editing a language file",
     "rescan": "Reload",
     "issuesLabel": "Problems in {file}",

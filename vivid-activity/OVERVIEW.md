@@ -12,7 +12,7 @@ Expanded rows show highlighted commands with output (escape codes hidden, colors
 
 No setup needed; requires Paseo 0.11.1 or later. The settings page (Settings → Plugins, its sidebar row or the Command Center) previews sample rows live. Settings live on the daemon, apply to every device and survive upgrades.
 
-- Language: device language (default), English, Simplified Chinese or your own translation in `~/.paseo/plugin-data/vivid-activity/locales/`. Agent output, prompts and paths keep their original text.
+- Language: device language (default), English, Simplified Chinese, Korean or your own translation in `~/.paseo/plugin-data/vivid-activity/locales/`. Agent output, prompts and paths keep their original text.
 - Takeover: all rows (default), thinking rows only, or off. Folding finished steps and pinning the turn's question are on by default.
 - Look: row density, palette, running animation and code font.
 - Strength: full (default), 65%, 45% or 30%. Finished rows and fold summaries dim to it until hovered or expanded (rows also on focus), unless there is nothing to expand.

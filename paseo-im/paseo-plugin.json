@@ -1,0 +1,35 @@
+{
+  "id": "paseo-im",
+  "name": "IM",
+  "description": "Connect Feishu, WeChat, DingTalk, WeCom, QQ, Slack, Telegram, Discord, WhatsApp, iMessage and Matrix bots to Paseo agents.",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/screenshots/im-screen-en.png",
+    "assets/screenshots/settings-en.png",
+    "assets/screenshots/language-en.png",
+    "assets/screenshots/compact-en.png"
+  ],
+  "translations": {
+    "zh-CN": {
+      "name": "IM 机器人",
+      "description": "把飞书、微信、钉钉、企业微信、QQ、Slack、Telegram、Discord、WhatsApp、iMessage 和 Matrix 机器人接入 Paseo agent。",
+      "media": [
+        "assets/screenshots/im-screen-zh.png",
+        "assets/screenshots/settings-zh.png",
+        "assets/screenshots/language-zh.png",
+        "assets/screenshots/compact-zh.png"
+      ]
+    }
+  },
+  "requirements": {
+    "paseo": ">=0.16.0"
+  },
+  "build": [
+    [
+      "npm",
+      "ci",
+      "--omit=dev",
+      "--ignore-scripts"
+    ]
+  ]
+}

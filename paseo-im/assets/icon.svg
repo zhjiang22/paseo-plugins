@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14B8A6" />
+      <stop offset="0.46" stop-color="#0EA5E9" />
+      <stop offset="1" stop-color="#4F46E5" />
+    </linearGradient>
+    <radialGradient id="glow" cx="0.24" cy="0.12" r="0.9">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.30" />
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="bubble" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" />
+      <stop offset="1" stop-color="#F1F5F9" />
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="0" y="0" width="512" height="512" rx="112" />
+    </clipPath>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="15" />
+    </filter>
+  </defs>
+
+  <g clip-path="url(#tileClip)">
+    <rect x="0" y="0" width="512" height="512" fill="url(#tile)" />
+    <rect x="0" y="0" width="512" height="512" fill="url(#glow)" />
+
+    <!-- Soft depth under the conversation bubble -->
+    <g filter="url(#soft)" opacity="0.30" fill="#0B1220">
+      <rect x="120" y="182" width="272" height="196" rx="64" />
+      <path d="M168 348 L156 424 Q153 438 169 429 L234 360 Z" />
+    </g>
+
+    <!-- Conversation bubble -->
+    <rect x="120" y="164" width="272" height="196" rx="64" fill="url(#bubble)" />
+    <path d="M168 342 L156 420 Q153 435 169 426 L234 356 Z" fill="url(#bubble)" />
+
+    <!-- Three channel colors inside the conversation -->
+    <circle cx="200" cy="262" r="21" fill="#38BDF8" />
+    <circle cx="256" cy="262" r="21" fill="#2DD4BF" />
+    <circle cx="312" cy="262" r="21" fill="#FBBF24" />
+  </g>
+</svg>

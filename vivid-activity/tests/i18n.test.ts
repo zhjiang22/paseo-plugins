@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { auditCatalogs, findMessageIds, findUntranslated } from "../server/i18n-audit";
-import { bindTranslator, catalogIds, checkCatalog, createTranslator, type Catalog } from "../shared/i18n";
+import { bindTranslator, catalogIds, checkCatalog, createTranslator, lookup, placeholdersOf, resolveLanguage, type Catalog } from "../shared/i18n";
+import { BUILTIN_CATALOGS } from "../server/locales";
 import zh from "../shared/locales/zh-CN.json";
 import en from "../shared/locales/en.json";
 import kitZh from "../shared/locales/kit/zh-CN.json";
@@ -24,8 +25,28 @@ afterEach(() => bindTranslator(createTranslator("zh-CN", [zh, kitZh])));
 const dynamicPrefixes: string[] = [];
 
 describe("Vivid Activity language catalogs", () => {
-  it("has matching ids and placeholders in both built-in languages", () => {
+  it("has matching ids and placeholders in English and Simplified Chinese", () => {
     expect(auditCatalogs({ zh, en })).toEqual([]);
+  });
+  it("matches every Korean message and placeholder to its English counterpart", () => {
+    for (const [index, reference] of BUILTIN_CATALOGS.en.entries()) {
+      const korean = BUILTIN_CATALOGS.ko[index]!;
+      expect(catalogIds(korean).sort()).toEqual(catalogIds(reference).sort());
+      for (const id of catalogIds(reference)) {
+        expect(placeholdersOf(lookup(korean, id)!), id).toEqual(placeholdersOf(lookup(reference, id)!));
+      }
+    }
+  });
+  it("selects Korean for ko-KR and renders activity, counts and relative time", () => {
+    const language = resolveLanguage("auto", "ko-KR", Object.keys(BUILTIN_CATALOGS));
+    expect(language).toBe("ko");
+    bindTranslator(createTranslator(language, BUILTIN_CATALOGS.ko));
+    expect(looks.think.label).toBe("Thinking");
+    expect(looks.agent.label).toBe("서브에이전트");
+    expect(t("ui.expandAllLinesCharacters", { count: 1, lines: 1, characters: 5000 })).toBe("모두 펼치기(1줄, 5000자)");
+    expect(foldTitle({ mode: "done", steps: 3, hidden: 3 })).toBe("3단계");
+    const now = new Date(2026, 9, 12, 20).getTime();
+    expect(instantText(new Date(2026, 9, 13, 5).toISOString(), now)).toBe("내일 05:00 (9시간 후)");
   });
   it("leaves only documented protocol/data CJK literals in source", () => {
     expect(findUntranslated(root)).toEqual([]);

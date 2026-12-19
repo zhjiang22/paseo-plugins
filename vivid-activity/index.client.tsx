@@ -1,5 +1,6 @@
 import { createClientI18n } from "./client/i18n-client";
 import { boot as bootEn } from "./shared/locales/en.json";
+import { boot as bootKo } from "./shared/locales/ko.json";
 import { boot as bootZh } from "./shared/locales/zh-CN.json";
 import { t } from "./shared/text";
 import { settingsRpc } from "@getpaseo/plugin";
@@ -84,7 +85,7 @@ function SettingsSidebarItem({ currentScreen, openScreen }: PluginSidebarItemPro
 }
 
 export default function contribute(client: PluginClientContext) {
-  const i18n = createClientI18n(client, { pluginId: "vivid-activity", boot: { "zh-CN": { boot: bootZh }, en: { boot: bootEn } } });
+  const i18n = createClientI18n(client, { pluginId: "vivid-activity", boot: { "zh-CN": { boot: bootZh }, en: { boot: bootEn }, ko: { boot: bootKo } } });
   const surface = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n, fallback: (id, props) => id === "settings" ? <ActivityIndicator color={props.theme?.colors.foregroundMuted} /> : <PlainDetail {...props} /> });
   const details = { DetailBody: surface("detail"), ReasoningText: surface("reasoning") };
   const LazySettings = surface("settings");

@@ -2,7 +2,7 @@
 
 A [Paseo](https://paseo.sh) plugin that redraws an agent's thinking and tool-call rows as compact,
 color-coded activity rows with live states, folds finished runs of steps into one summary row and shows how
-long every step took. The interface supports English, Simplified Chinese and user-defined languages.
+long every step took. The interface supports English, Simplified Chinese, Korean and user-defined languages.
 
 Based on [Colorful Agent Activity](https://github.com/mcowger/paseo-plugins/tree/e65409bbccf6d07c1bbe24dc8eddd902ee10a769/colorful-agent-activity)
 0.3.0 by Matt Cowger (MIT). The layered detail cards take design ideas from
@@ -83,7 +83,7 @@ The Vivid Activity settings page offers:
 
 | Setting | Options |
 | --- | --- |
-| Language | follow system (default), English, Simplified Chinese, custom languages |
+| Language | follow system (default), English, Simplified Chinese, Korean, custom languages |
 | Takeover | all rows (default), thinking rows only, off |
 | Fold finished steps | on (default), off |
 | Fold failed steps too | off (default), on — also folds earlier failed steps while running and keeps finished failed segments collapsed |
@@ -110,13 +110,13 @@ Settings saved by earlier versions carry over when you upgrade; new settings sta
 
 ## Languages
 
-Open **Settings → Plugins → vivid-activity → Vivid Activity**. The first section, **Language**, defaults to **Follow system**. English and Simplified Chinese are built in. Other device languages use English unless you add a translation. Changing the setting updates open rows, details, notices and subagent summaries without reloading the plugin. Agent output, user prompts, paths and protocol fields keep their original text.
+Open **Settings → Plugins → vivid-activity → Vivid Activity**. The first section, **Language**, defaults to **Follow system**. English, Simplified Chinese and Korean are built in. Other device languages use English unless you add a translation. Changing the setting updates open rows, details, notices and subagent summaries without reloading the plugin. Agent output, user prompts, paths and protocol fields keep their original text.
 
 Add translations in `~/.paseo/plugin-data/vivid-activity/locales/`, or `$PASEO_HOME/plugin-data/vivid-activity/locales/` with a custom daemon home:
 
-1. Copy `templates/en.json` or `templates/zh-CN.json` into that folder and name it by language code, such as `ko.json`.
+1. Copy `templates/en.json` or `templates/zh-CN.json` into that folder and name it by language code, such as `fr.json`.
 2. Set `$meta.name` to the language's own name. Translate message values, preserving message ids and `{placeholder}` names. Plural messages use CLDR forms such as `one` and `other`; `other` is required.
-3. Press **Reload** in Language settings to see coverage and problems, then choose the language. For a new custom language, missing or invalid entries fall back to English. An `en.json` or `zh-CN.json` file overrides only the entries it contains; other entries keep their built-in language. Templates update with the plugin, so edit your copy.
+3. Press **Reload** in Language settings to see coverage and problems, then choose the language. For a new custom language, missing or invalid entries fall back to English. A built-in language file (`en.json`, `zh-CN.json` or `ko.json`) overrides only the entries it contains; other entries keep their built-in language. Templates update with the plugin, so edit your copy.
 
 To contribute a built-in language, open a PR adding `shared/locales/<code>.json` and an entry (with its JSON import) in `server/locales.ts`'s `BUILTIN_CATALOGS`.
 

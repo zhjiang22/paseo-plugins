@@ -26,6 +26,8 @@ const parser = z.object({ sessionId: id, cwd, model, inputAt: time.nullable(), l
   metaSeen: z.boolean(), pendingRecord: z.boolean(), legacySessionId: id,
   // 2.13: a Codex rollout's own thread and the parent thread of a subagent rollout (null: not a subagent; absent: saved before 2.13).
   zcode: z.object({ row: count, signature: z.string().max(512), anchor: hash.optional() }).optional(),
+  // OpenCode 2.6 session_message cursor (see ./opencode-db).
+  opencode: z.object({ row: count }).optional(),
   day: z.string().max(32).optional(),
   // Command Code: a fork's or clone's own start (its header's timestamp).
   forkedAt: time.optional(),
@@ -33,8 +35,9 @@ const parser = z.object({ sessionId: id, cwd, model, inputAt: time.nullable(), l
   dshLog: z.object({ ok: z.boolean(), createdAt: time, seeded: z.boolean(), cut: z.boolean(), subagent: z.boolean(),
     slot: z.object({ turn: count, step: count, retry: count }).nullable() }).optional(),
   threadId: id.optional(), parentThread: id.nullable().optional() });
-const fileSchema = z.object({ path: z.string().max(8192), root: count, source, parentSession: id.nullable(), dev: count, ino: count,
-  size: count, mtime: time, offset: count, partialBytes: count, state: parser, imported: z.boolean() });
+const fileSchema = z.object({ path: z.string().max(8192), root: count, source, parentSession: id.nullable(), dev: count,
+  // Windows file ids are 64-bit and can exceed Number.MAX_SAFE_INTEGER; they are compared as fs.Stats numbers for identity.
+  ino: z.number().finite().nonnegative(), size: count, mtime: time, offset: count, partialBytes: count, state: parser, imported: z.boolean() });
 const bounds = { settledFirstAt: time.optional(), settledLastAt: time.optional() };
 const bucket = tokenCountsSchema.extend({ at: time, source, model, firstAt: time.optional(), lastAt: time, ...bounds });
 const sessionHour = bucket.extend({ sessionId: id, cwd, firstAt: time, subagentCalls: count });

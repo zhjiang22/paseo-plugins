@@ -30,6 +30,8 @@ export interface ParserState {
   forkedAt?: number;
   /** ZCode SQLite part cursor and database/WAL identity; no message content. */
   zcode?: { row: number; signature: string; anchor?: string };
+  /** OpenCode 2.6 `session_message` rowid watermark, kept beside the legacy `file.offset` watermark. */
+  opencode?: { row: number };
 }
 /**
  * What a dsh session log's reader keeps between reads. `ok`: the header is a format-4 header (any other leaves the file

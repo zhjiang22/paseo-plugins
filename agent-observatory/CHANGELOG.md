@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**OpenCode 2.6 sessions are counted**
+- OpenCode 2.6 moved new sessions into `opencode.db`'s `session_v2` and `session_message` tables while keeping older `message` rows beside them. The Token page now reads both: v2 assistant and completed compaction messages count their tokens (reasoning in output, cache split out), model, session directory (with Windows drive paths normalized) and sub-agent relation, with their own `session_message` read position saved beside the legacy one. Migrated rows that exist in both tables dedupe by message id, unchanged polls do not dirty the ledger, and a database with only the v2 tables counts without legacy tables.
+- OpenCode 2.6 sessions of Paseo's OpenCode provider, such as DeepSeek models, now appear under OpenCode and their models; earlier usage already in the database within the ledger's dedupe window is imported on the next scan, while entries older than its dedupe floor stay out. Provider attribution is unchanged.
+- File identities saved from Windows in ledgers parse again: a 64-bit inode above `Number.MAX_SAFE_INTEGER` no longer fails the schema check and quarantines `tokens.json` on restart.
+
 **Deleted schedules move behind 已删除 (Deleted), and 知道了 (Got it) clears recent scheduled-run failures** (PR #61, by @xuxiangsun)
 - 定时运行 (Scheduled runs) no longer mixes deleted schedules into its list: their cards and runs, the 7-day header, the counts and the sidebar's failure count leave them out. The 已删除 (Deleted) chip shows only deleted schedules and their runs, and opening a deleted schedule from an Agent card or a run switches to it. Deleted runs have their own caps (100 runs and 50 heartbeat runs in the recent window, 250 and 150 in all), so their history never pushes live runs out.
 - While ordinary schedules have failures from the last 24 hours that you have not acknowledged, a banner says how many, with 知道了 (Got it). It clears the banner and the sidebar's red count until a new failure arrives; heartbeat failures and deleted schedules' failures never count. The acknowledged run ids go to `schedule-acks.json` in the plugin's data directory (0600, at most 2000 ids, 30 days), never to Paseo's files. Only failed runs of live ordinary schedules are kept, so ids that are no such run never push real ones out.

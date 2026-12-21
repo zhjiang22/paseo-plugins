@@ -34,7 +34,8 @@ function reports(now) {
 export const fixtureSuggestionsState = { jobs: [], feedback: {} };
 /** Scenarios whose 智能分析 has history: the reports list and the 总览 agree. */
 // ?scenario=insights-utc: the latest suggestion set was written before any device reported its zone (按 UTC 日期).
-export const richInsightScenarios = new Set(["insights-rich", "insights-suggesting", "insights-suggest-failed", "insights-utc"]);
+// ?scenario=insights-nothing-new: the latest set found nothing new to change, so it has no action (#66).
+export const richInsightScenarios = new Set(["insights-rich", "insights-suggesting", "insights-suggest-failed", "insights-utc", "insights-nothing-new"]);
 
 /** Full report jobs behind the roll-up, so 总览 links open real reports. */
 export function fixtureReportJobs(now = Date.now()) {
@@ -90,6 +91,8 @@ function suggestionJob(now, days, extra = {}, scenario = null) {
       ],
       wins: ["大任务拆成子 Agent 并行推进的做法已经稳定，支付重构的 3 个子任务都按时完成", "补测试的习惯在变好：并发重试的回归用例已补上并被标记为已解决"],
       watch: ["Delivery Systems 连续两份报告存在阻塞", "迁移草案有两个会话在改，合并前需要核对"],
+      ...(scenario === "insights-nothing-new" ? { headline: "上次的建议都已完成，近几天没有新的改进点",
+        summary: "重跑上限和测试数据库两条建议已标为完成，之后的报告里没有再出现同类问题，这一轮没有新的建议。", actions: [] } : {}),
     },
     ...extra,
   };

@@ -797,6 +797,8 @@
     "all": "All {value1}",
     "allSuggestionsHandled": "All suggestions handled",
     "switchToAllToViewCompletedAnd": "Switch to \"All\" to view completed and ignored suggestions",
+    "nothingNewToChange": "Nothing new to change",
+    "nothingNewToChangeMessage": "The model found nothing in these reports that calls for a new change. Suggestions you marked completed or ignored are not suggested again without new evidence.",
     "couldNotSaveStatus": "Could not save status: {value1}",
     "readReports": "{value1} · Read {value2} reports · {value3}",
     "viewSuggestionsFrom": "View suggestions from {value1}",
@@ -821,7 +823,7 @@
     "handled": "Handled",
     "theOverviewSummarizesCompletedAnalysisReportsIn": "The overview summarizes completed analysis reports in the selected period. Health, issue categories, open issues, and agents needing attention use the status you marked in each report: still present, resolved, or false positive.",
     "value7DaysAnd30DaysUseLocal": "\"7 days\" and \"30 days\" use local calendar days, from local midnight 6 or 29 days ago until now. Each report counts on its completion date, with the appropriate daylight saving offset. Automatic suggestions use the device's last reported time zone, or UTC dates when none has been reported, as labeled on the suggestion.",
-    "generateSuggestionsAsksTheCurrentAnalysisModel": "\"Generate suggestions\" asks the current analysis model to read these reports, find recurring issues across agents, and suggest actionable improvements. Each suggestion cites evidence that links to its report.",
+    "generateSuggestionsAsksTheCurrentAnalysisModel": "\"Generate suggestions\" asks the current analysis model to read these reports, find recurring issues across agents, and suggest actionable improvements. Each suggestion cites evidence that links to its report. It also reads which earlier suggestions you marked completed or ignored, and does not suggest them again without new evidence.",
     "withAutomaticAnalysisEnabledSuggestionsUpdateAfter": "With automatic analysis enabled, suggestions update after 3 new reports, at least 20 hours after the last automatic suggestions.",
     "assignToAgentCreatesAnAgentUsing": "\"Assign to agent\" creates an agent using the selected profile in the selected project's workspace. You can edit the task before it starts.",
     "overviewIsTemporarilyUnavailable": "Overview is temporarily unavailable",
@@ -2410,7 +2412,9 @@
     "m011": "The previous output failed structure or reference validation. The evidence is now further compressed. Output complete JSON matching the schema, with a real reference for every action. Do not request more data.",
     "m012": "Suggestion context exceeds capacity. Narrow the report range.",
     "m013": "Suggestion report fields are incomplete or exceed limits. Try generating again.",
-    "m014": "The suggestion report has no actionable steps citing actual reports. Try generating again."
+    "m014": "The suggestion report has no actionable steps citing actual reports. Try generating again.",
+    "m015": "earlier lists actions from earlier suggestion sets that the user has closed: done means the change was made, dismissed means the user decided against it, and at is when. Do not suggest any of them again, reworded or under another scope, unless reports_data holds new evidence for it: an open finding in a report written after that time (a report's at is when it was written), or a project the earlier action did not cover. When an action does follow one of them up, say in why what is new. A resolved finding alone is no reason for an action.",
+    "m016": "When the reports call for no new change, give an empty actions array and say so in the summary rather than pad it with generic advice."
   },
   "serverInsights": {
     "m001": "Plugin reloaded. Unfinished suggestions were canceled",

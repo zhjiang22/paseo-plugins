@@ -38,7 +38,7 @@ export const suggestionReportSchema = z.object({
     trend: z.enum(["new", "recurring", "improving"]),
     evidence: z.array(z.string().max(160)).max(12),
   })).max(8),
-  /** What to change, most valuable first. */
+  /** What to change, most valuable first; none when the reports call for nothing new (#66). */
   actions: z.array(z.object({
     id: z.string().min(1).max(80), title: z.string().min(1).max(160),
     /** Why, citing the pattern and its cost. */
@@ -53,7 +53,7 @@ export const suggestionReportSchema = z.object({
     instruction: z.string().max(2000).nullable(),
     /** A self-contained prompt an Agent can execute to make the change, when the fix is work. */
     task: z.string().max(3000).nullable(),
-  })).min(1).max(8),
+  })).max(8),
   wins: z.array(z.string().max(600)).max(5),
   watch: z.array(z.string().max(600)).max(5),
 });

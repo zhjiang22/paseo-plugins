@@ -731,6 +731,8 @@
     "all": "全部 {value1}",
     "allSuggestionsHandled": "建议都处理完了",
     "switchToAllToViewCompletedAnd": "切到「全部」查看已完成和忽略的建议",
+    "nothingNewToChange": "没有新的改进建议",
+    "nothingNewToChangeMessage": "模型在这些报告里没有找到需要新改动的地方。你标为已完成或忽略的建议，没有新的依据不会再提。",
     "couldNotSaveStatus": "状态保存失败：{value1}",
     "readReports": "{value1} · 读了 {value2} 份报告 · {value3}",
     "viewSuggestionsFrom": "查看 {value1} 的建议",
@@ -752,7 +754,7 @@
     "handled": "已处理",
     "theOverviewSummarizesCompletedAnalysisReportsIn": "总览汇总所选时间内完成的分析报告：健康度、问题类型、待处理的问题和需要关注的 Agent，都按你在报告里标记的状态（仍存在 / 已解决 / 误判）统计。",
     "value7DaysAnd30DaysUseLocal": "「7 天」「30 天」是本机时区的自然日：从 6 天（或 29 天）前的本地零点到现在，每份报告记在它完成那天；夏令时切换前后按各自的偏移。自动生成的建议按设备最近一次上报的时区，还没有上报过时按 UTC 日期，并在建议上标明。",
-    "generateSuggestionsAsksTheCurrentAnalysisModel": "「生成建议」让当前分析模型读一遍这些报告，找出跨 Agent 反复出现的问题，给出可以直接动手的改进；每条建议都注明依据，点开可以跳到对应报告。",
+    "generateSuggestionsAsksTheCurrentAnalysisModel": "「生成建议」让当前分析模型读一遍这些报告，找出跨 Agent 反复出现的问题，给出可以直接动手的改进；每条建议都注明依据，点开可以跳到对应报告。它也会读你对往期建议的标记：标为已完成或忽略的，没有新的依据不会再提。",
     "withAutomaticAnalysisEnabledSuggestionsUpdateAfter": "开启自动分析后，每积累 3 份新报告（与上次自动建议间隔至少 20 小时）会自动更新建议。",
     "assignToAgentCreatesAnAgentUsing": "「交给 Agent」会在所选项目的工作区用所选 Profile 新建一个 Agent 执行任务，开始前可以修改任务内容。",
     "overviewIsTemporarilyUnavailable": "总览暂时读不到",
@@ -2197,7 +2199,9 @@
     "m011": "上次输出未通过结构或引用检查。本次证据进一步压缩，请直接输出符合 schema 且每条 action 都有真实引用的完整 JSON；不要要求更多数据。",
     "m012": "建议上下文超过容量，请缩小报告范围。",
     "m013": "建议报告字段不完整或超出限制，可以重试生成。",
-    "m014": "建议报告没有包含引用真实报告的可执行行动，可以重试生成。"
+    "m014": "建议报告没有包含引用真实报告的可执行行动，可以重试生成。",
+    "m015": "earlier 列出往期建议里用户已处理的行动：done 表示已经改了，dismissed 表示用户决定不做，at 是处理的时间。不要再提其中任何一条，换说法或换 scope 也不行，除非 reports_data 里有它的新依据：写成时间晚于该时间的报告里仍开放的发现（报告的 at 是它写成的时间），或者往期行动没有覆盖的项目。确实在跟进其中一条时，在 why 里写明新在哪里。已解决的发现本身不构成行动的理由。",
+    "m016": "报告里没有需要新改动的地方时，actions 给空数组，并在 summary 里说明，不要用一般性建议填充。"
   },
   "serverInsights": {
     "m001": "插件重新加载，未完成建议已取消",

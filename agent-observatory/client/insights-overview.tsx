@@ -235,12 +235,15 @@ function Suggestions({ theme, compact, overview, job, history, onSelect, loading
   const zoneNote = suggestionWindowNote(job.window);
   const openCount = report.actions.filter(action => status(action.id) === "open" || status(action.id) === "adopted").length;
   const shown = filter === "open" ? report.actions.filter(action => status(action.id) === "open" || status(action.id) === "adopted") : report.actions;
+  // A set with no action (#66): the model found nothing new to change, which is not "all handled".
+  const none = !report.actions.length;
   return <>
-    <Card theme={theme} title={t("coreInsightsOverview.suggestions")} icon="Lightbulb" color="amber" trailing={<Segmented theme={theme} size="sm" value={filter} onChange={setFilter} accessibilityLabel={t("coreInsightsOverview.suggestionFilter")}
+    <Card theme={theme} title={t("coreInsightsOverview.suggestions")} icon="Lightbulb" color="amber" trailing={none ? undefined : <Segmented theme={theme} size="sm" value={filter} onChange={setFilter} accessibilityLabel={t("coreInsightsOverview.suggestionFilter")}
       options={[{ value: "open", label: t("coreInsightsOverview.open2", { value1: openCount }) }, { value: "all", label: t("coreInsightsOverview.all", { value1: report.actions.length }) }]} />}>
       <ClampText theme={theme} text={report.summary} lines={compact ? 5 : 4} compact={compact} style={{ color: theme.colors.foreground, fontSize: fontSize.small, lineHeight: 20 }} />
       {shown.length ? <View style={{ gap: space.sm }}>{shown.map(action => <ActionCard key={action.id} theme={theme} compact={compact} job={job} action={action} index={report.actions.indexOf(action)} onOpenReport={onOpenReport}
         pending={feedback.isPending} onHandoff={() => setHandoff(action)} onFeedback={next => feedback.mutate({ jobId: job.id, actionId: action.id, status: next })} />)}</View>
+        : none ? <EmptyState theme={theme} icon="CircleCheckBig" tone="green" title={t("coreInsightsOverview.nothingNewToChange")} message={t("coreInsightsOverview.nothingNewToChangeMessage")} />
         : <EmptyState theme={theme} icon="PartyPopper" tone="green" title={t("coreInsightsOverview.allSuggestionsHandled")} message={t("coreInsightsOverview.switchToAllToViewCompletedAnd")} />}
       {feedback.error ? <Banner theme={theme} tone="danger" message={t("coreInsightsOverview.couldNotSaveStatus", { value1: feedback.error.message })} /> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>

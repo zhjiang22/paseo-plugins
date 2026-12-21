@@ -731,6 +731,8 @@
     "all": "전체 {value1}",
     "allSuggestionsHandled": "모든 제안을 처리했습니다",
     "switchToAllToViewCompletedAnd": "완료되었거나 무시한 제안을 보려면 \"전체\"로 전환하세요.",
+    "nothingNewToChange": "새로 바꿀 점이 없습니다",
+    "nothingNewToChangeMessage": "모델이 이 보고서들에서 새로 바꿀 점을 찾지 못했습니다. 완료 또는 무시로 표시한 제안은 새 근거가 없으면 다시 제안하지 않습니다.",
     "couldNotSaveStatus": "상태를 저장하지 못했습니다: {value1}",
     "readReports": "{value1} · 보고서 {value2}건 검토 · {value3}",
     "viewSuggestionsFrom": "{value1} 제안 보기",
@@ -752,7 +754,7 @@
     "handled": "처리됨",
     "theOverviewSummarizesCompletedAnalysisReportsIn": "개요에는 선택한 기간에 완료된 AI 분석 보고서가 요약됩니다. 보고서 상태, 문제 유형, 미해결 문제, 확인이 필요한 Agent는 각 보고서에서 표시한 상태(여전히 있음, 해결됨, 오탐)를 기준으로 집계됩니다.",
     "value7DaysAnd30DaysUseLocal": "\"7일\"과 \"30일\"은 로컬 달력 날짜를 기준으로 하며, 6일 전 또는 29일 전 로컬 자정부터 현재까지를 포함합니다. 각 보고서는 서머타임(DST) 오프셋을 반영한 완료 날짜에 집계됩니다. 자동 제안은 기기에서 마지막으로 보고한 시간대를 사용하며, 보고된 시간대가 없으면 제안에 표시된 대로 UTC 날짜를 사용합니다.",
-    "generateSuggestionsAsksTheCurrentAnalysisModel": "\"제안 생성\"을 실행하면 현재 분석 모델이 보고서를 검토해 여러 Agent에서 반복되는 문제를 찾고 실행 가능한 개선안을 제안합니다. 각 제안에는 해당 보고서로 연결되는 근거가 인용됩니다.",
+    "generateSuggestionsAsksTheCurrentAnalysisModel": "\"제안 생성\"을 실행하면 현재 분석 모델이 보고서를 검토해 여러 Agent에서 반복되는 문제를 찾고 실행 가능한 개선안을 제안합니다. 각 제안에는 해당 보고서로 연결되는 근거가 인용됩니다. 이전 제안 중 완료 또는 무시로 표시한 것도 함께 읽고, 새 근거가 없으면 다시 제안하지 않습니다.",
     "withAutomaticAnalysisEnabledSuggestionsUpdateAfter": "자동 분석을 켜면 마지막 자동 제안 이후 최소 20시간이 지나고 새 보고서가 3건 추가될 때마다 제안이 자동으로 업데이트됩니다.",
     "assignToAgentCreatesAnAgentUsing": "\"Agent에 할당\"을 선택하면 선택한 프로젝트의 Workspace에서 선택한 Profile로 새 Agent를 생성합니다. 시작하기 전에 작업 내용을 수정할 수 있습니다.",
     "overviewIsTemporarilyUnavailable": "개요를 일시적으로 불러올 수 없습니다",
@@ -2197,7 +2199,9 @@
     "m011": "이전 출력이 구조 또는 참조 검증에 실패했습니다. 이번에는 증거가 더욱 압축되었습니다. schema에 맞고 모든 action에 실제 참조가 포함된 완전한 JSON을 출력하십시오. 추가 데이터를 요청하지 마십시오.",
     "m012": "제안 컨텍스트가 용량을 초과했습니다. 보고서 범위를 좁혀 주세요.",
     "m013": "제안 보고서 필드가 불완전하거나 제한을 초과했습니다. 다시 생성해 주세요.",
-    "m014": "제안 보고서에 실제 보고서를 인용한 실행 가능한 조치가 없습니다. 다시 생성해 주세요."
+    "m014": "제안 보고서에 실제 보고서를 인용한 실행 가능한 조치가 없습니다. 다시 생성해 주세요.",
+    "m015": "earlier에는 이전 제안 세트의 action 중 사용자가 이미 처리한 것이 들어 있습니다. done은 변경을 마쳤다는 뜻이고 dismissed는 사용자가 하지 않기로 했다는 뜻이며, at은 그 시각입니다. reports_data에 새 근거가 없으면 표현이나 scope를 바꾸더라도 이 중 어느 것도 다시 제안하지 마십시오. 새 근거란 그 시각 이후에 작성된 보고서(보고서의 at은 작성 시각)에서 여전히 열려 있는 발견 항목, 또는 이전 action이 다루지 않은 프로젝트입니다. action이 그중 하나를 이어서 다룬다면 무엇이 새로운지 why에 적으십시오. 해결된 발견 항목만으로는 action의 근거가 되지 않습니다.",
+    "m016": "보고서에 새로 바꿀 점이 없으면 actions를 빈 배열로 두고 summary에 그렇게 적으십시오. 일반적인 조언으로 채우지 마십시오."
   },
   "serverInsights": {
     "m001": "플러그인이 다시 로드되어 완료되지 않은 제안이 취소되었습니다",

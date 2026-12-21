@@ -21,10 +21,10 @@ export interface TokenData {
   projectHours: Map<string, ProjectHour>; sessions: Map<string, SessionMeta>; recordHours: Map<number, RecordHour>;
   recent: Map<string, LedgerCall>; mutable: Map<string, LedgerCall>; earliestAt: number | null; latestAt: number | null;
   /**
-   * Codex subagent threads (`session_meta.source.subagent`) and dsh subagent sessions (header `origin: "subagent"`): child id →
-   * parent id. Calls keep their own
-   * thread's session id (their dedupe keys and stored buckets never change); reads attribute a child to its root
-   * session, which also covers threads counted before the parent was known.
+   * Subagent threads: Codex `session_meta.source.subagent`, dsh sessions with header `origin: "subagent"`, Antigravity
+   * child conversations, and OpenCode/MiMo sessions whose `session_v2`/`session` row names a `parent_id`: child id →
+   * parent id. Calls keep their own thread's session id (their dedupe keys and stored buckets never change); reads
+   * attribute a child to its root session, which also covers threads counted before the parent was known.
    */
   threads: Map<string, string>;
 }
@@ -43,11 +43,11 @@ export function noteThread(data: TokenData, child: string, parent: string): bool
   return true;
 }
 /**
- * The session a call belongs to for attribution: a Codex subagent thread's, or a dsh subagent session's, top-level parent (a few
+ * The session a call belongs to for attribution: a codex/dsh/antigravity/opencode/mimo subagent's top-level parent (a few
  * hops, cycle-safe).
  */
 export function rootSession(data: Pick<TokenData, "threads">, source: TokenSource, sessionId: string): string {
-  if ((source !== "codex" && source !== "dsh" && source !== "antigravity") || !data.threads.size) return sessionId;
+  if ((source !== "codex" && source !== "dsh" && source !== "antigravity" && source !== "opencode" && source !== "mimo") || !data.threads.size) return sessionId;
   let id = sessionId;
   for (let hop = 0; hop < 8; hop++) {
     const parent = data.threads.get(id);

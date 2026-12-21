@@ -312,6 +312,19 @@ test("Codex subagent threads count for the session that spawned them, through an
   assert.equal(noteThread(data, "x", "x"), false);
 });
 
+test("OpenCode subagent sessions count for the Paseo agent session that spawned them", () => {
+  const data = emptyData(), directory = new StatsDirectory(); directory.loaded = true;
+  directory.agents = [agent("oc-agent", { provider: "opencode", sessionId: "ses_own", title: "OpenCode agent" })];
+  addCall(data, call("own", now - 2000, { source: "opencode", sessionId: "ses_own", model: "deepseek-v4.1-flash", output: 100 }), null, now);
+  addCall(data, call("child", now - 1000, { source: "opencode", sessionId: "ses_sub", model: "deepseek-v4.1-flash", output: 200, subagent: true }), null, now);
+  noteThread(data, "ses_sub", "ses_own");
+  const result = tokenSnapshotSchema.parse(buildTokenSnapshot(data, { range: "7d", utcOffsetMinutes: 0 }, now, directory, coverage));
+  assert.deepEqual(result.sessions.map(session => [session.sessionId, session.agentId, session.title, session.calls, session.subagentCalls, session.output]),
+    [["ses_own", "oc-agent", "OpenCode agent", 2, 1, 300]]);
+  assert.deepEqual(result.providers!.map(row => [row.key, row.calls]), [["opencode", 2]]);
+  assert.equal(result.paseoShare, 1);
+});
+
 test("sessions run in fresh temporary directories are one 临时目录 project, unless a Paseo agent names their project", () => {
   const data = emptyData(), directory = new StatsDirectory(); directory.loaded = true;
   const temp = (name: string) => join(tmpdir(), name);

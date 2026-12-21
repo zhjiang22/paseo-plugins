@@ -5,7 +5,7 @@ import { setImmediate as yieldLoop } from "node:timers/promises";
 import { DROID_TURN_FILE, GROK_USAGE_FILE, initialParser, isCommandCodeLog, subagentParent } from "./parser";
 import { ANTIGRAVITY_TRANSCRIPT_FILE } from "./antigravity-parser";
 import { HERMES_DB_FILE, isHermesDb, readHermesStateDb } from "./hermes-db";
-import { isMimoDb, isOpendencodeDb, MIMO_DB_FILE, OPENCODE_DB_FILE, readOpendencodeDb } from "./opencode-db";
+import { isMimoDb, isOpendencodeDb, MIMO_DB_FILE, OPENCODE_DB_FILE, readOpendencodeDb, readOpendencodeThreads } from "./opencode-db";
 import { readFirstLine, tailFile } from "./reader";
 import { isDshLedger, isDshLogName } from "./dsh-log";
 import { callKey } from "./values";
@@ -391,7 +391,7 @@ export class TokenIngester {
     try {
       // OpenCode's and MiMoCode's databases are not read as bytes: their rows are queried read-only (opencode-db).
       if (isOpendencodeDb(file) || isMimoDb(file)) {
-        if (await readOpendencodeDb(file, sink, onBytes)) this.changed();
+        if (await readOpendencodeDb(file, sink, onBytes, undefined, this.options.onThread)) this.changed();
         return;
       }
       // Hermes's state database is queried read-only per closed session (hermes-db).
@@ -440,13 +440,19 @@ export class TokenIngester {
   }
   /**
    * Codex rollouts read before 2.13 were parsed without their subagent parent. Their first line (`session_meta`, at most
-   * 1 MB) is read once to learn it, so subagent threads counted earlier move to their parent session too. Returns how
-   * many states were completed (they are saved with the next checkpoint).
+   * 1 MB) is read once to learn it, so subagent threads counted earlier move to their parent session too. OpenCode and
+   * MiMo sessions already counted before their `parent_id` links were read get them the same way. Returns how many
+   * Codex states were completed (they are saved with the next checkpoint).
    */
   async probeThreads(): Promise<number> {
     let probed = 0;
     for (const file of [...this.files.values()]) {
       if (this.closed) break;
+      if (isOpendencodeDb(file) || isMimoDb(file)) {
+        try { readOpendencodeThreads(file.path, (child, parent) => this.options.onThread?.(child, parent)); }
+        catch { /* a vanished or locked database is reported by the next read */ }
+        continue;
+      }
       if (file.source !== "codex" || !file.state.metaSeen || file.state.parentThread !== undefined) continue;
       const line = await readFirstLine(file.path);
       let payload: Record<string, unknown> = {};

@@ -69,9 +69,10 @@ function normalizeV2Compaction(fields: Record<string, unknown>, createdAt: unkno
  * poll over an unchanged database must not dirty the ledger). A database replaced whole (a reinstall) has a smaller top
  * rowid than a watermark: it is read from its first row again, and the message ids deduplicate what both versions
  * counted. Opens read-only: the database is OpenCode's, never written; a failed open or a vanished file throws (the
- * root shows it). Orphan rows whose session is gone count as top-level.
+ * root shows it). Orphan rows whose session is gone count as top-level. `onThread` receives each read row's child and
+ * parent session ids so reads attribute a subagent session to the session that spawned it.
  */
-export async function readOpendencodeDb(file: LogFile, sink: CallSink, onBytes?: (bytes: number) => void, sessionIds?: readonly string[]): Promise<boolean> {
+export async function readOpendencodeDb(file: LogFile, sink: CallSink, onBytes?: (bytes: number) => void, sessionIds?: readonly string[], onThread?: (child: string, parent: string) => void): Promise<boolean> {
   if (sessionIds && !sessionIds.length) return false;
   // The database's own times keep it in the hot poll; a vanished file throws and the root shows it.
   const details = await stat(file.path);
@@ -88,6 +89,8 @@ export async function readOpendencodeDb(file: LogFile, sink: CallSink, onBytes?:
         const batch = read.all(cursor, ...filterArgs) as TableRow[];
         for (const row of batch) {
           cursor = Math.max(cursor, Number(row.rowid));
+          const child = String(row.sessionId ?? "").trim(), parent = typeof row.parent === "string" ? row.parent.trim() : "";
+          if (parent && child && parent !== child) onThread?.(child.slice(0, 256), parent.slice(0, 256));
           let message: unknown;
           try { message = JSON.parse(String(row.data)); } catch { continue; }
           if (!message || typeof message !== "object" || Array.isArray(message)) continue;
@@ -145,5 +148,25 @@ export async function readOpendencodeDb(file: LogFile, sink: CallSink, onBytes?:
       file.state.opencode = { row: cursor }; // the next poll re-reads the window below it
     }
     return file.offset !== start || (file.state.opencode?.row ?? 0) !== startV2;
+  } finally { db.close(); }
+}
+
+/**
+ * Reads every subagent link (`session_v2.parent_id` and the legacy `session.parent_id`) from an OpenCode/MiMo
+ * database. Called once at startup so sessions counted before their parent relation was read are attributed too.
+ * Opens read-only; a missing table on an older database is simply skipped.
+ */
+export function readOpendencodeThreads(path: string, onThread: (child: string, parent: string) => void): void {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const hasTable = (name: string): boolean => !!db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+    for (const table of ["session_v2", "session"]) {
+      if (!hasTable(table)) continue;
+      for (const row of db.prepare(`SELECT id, parent_id AS parent FROM ${table} WHERE parent_id IS NOT NULL`).all() as TableRow[]) {
+        const child = typeof row.id === "string" ? row.id.trim().slice(0, 256) : "";
+        const parent = typeof row.parent === "string" ? row.parent.trim().slice(0, 256) : "";
+        if (child && parent && child !== parent) onThread(child, parent);
+      }
+    }
   } finally { db.close(); }
 }

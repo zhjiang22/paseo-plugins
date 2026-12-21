@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { TokenIngester } from "../server/tokens/ingester";
+import { readOpendencodeThreads } from "../server/tokens/opencode-db";
 import { LocalTokenCallSource } from "../server/tokens/source";
 import { TokenStore } from "../server/tokens/store";
 import type { LedgerCall, LogRoot } from "../server/tokens/types";
@@ -82,6 +83,36 @@ test("OpenCode v2: completed assistant rows of session_message count, with the s
   assert.equal(history?.source, "opencode");
   assert.deepEqual(history?.calls.map(call => [call.output, call.at]), [[989, NOW - 8_000]], "an on-demand recap gets the v2 session's own calls, not its sub-agent's");
 }));
+
+test("OpenCode v2: subagent sessions report their parent while reading and in the startup probe", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tokens-opencode-v2-threads-"));
+  const path = join(root, "opencode.db"), threads = new Map<string, string>();
+  let ingester: TokenIngester | null = null;
+  try {
+    const db = new DatabaseSync(path);
+    createV2Database(db);
+    insertSessionV2(db, "ses_own", null, "/home/me/app");
+    insertSessionV2(db, "ses_sub", "ses_own", "/home/me/app");
+    insertSessionV2(db, "ses_grandchild", "ses_sub", "/home/me/app");
+    db.prepare("INSERT INTO session (id, parent_id, directory) VALUES (?, ?, ?)").run("ses_legacy_sub", "ses_own", "/home/me/app");
+    insertV2Message(db, "msg_own", "ses_own", "assistant", v2MessageData({ tokens: full }));
+    insertV2Message(db, "msg_sub", "ses_sub", "assistant", v2MessageData({ tokens: full, created: NOW - 7_000, completed: NOW - 6_000 }), 2);
+    db.close();
+    ingester = new TokenIngester({ roots: [{ source: "opencode", path: root }], now: () => NOW, onCall: () => {},
+      onThread: (child, parent) => { threads.set(child, parent); } });
+    await ingester.scan();
+    assert.equal(threads.size, 0, "scanning alone reads no session links");
+    await ingester.probeThreads();
+    const sorted = (map: Map<string, string>) => [...map].sort((a, b) => a[0].localeCompare(b[0]));
+    assert.deepEqual(sorted(threads), [["ses_grandchild", "ses_sub"], ["ses_legacy_sub", "ses_own"], ["ses_sub", "ses_own"]]);
+    threads.clear();
+    await ingester.backfillAll();
+    assert.deepEqual([...threads], [["ses_sub", "ses_own"]], "reading the rows reports the child session's parent too");
+    const probed = new Map<string, string>();
+    readOpendencodeThreads(path, (child, parent) => { probed.set(child, parent); });
+    assert.deepEqual(sorted(probed), [["ses_grandchild", "ses_sub"], ["ses_legacy_sub", "ses_own"], ["ses_sub", "ses_own"]]);
+  } finally { if (ingester) await ingester.close(); await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+});
 
 let changes = 0;
 test("OpenCode v2: a message completed in place is counted once on re-read; new rows land; unchanged polls emit nothing; a replaced database starts over", () => ingest(root => [{ source: "opencode", path: root }], async (root, ingester, calls) => {

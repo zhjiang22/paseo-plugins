@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Reports see the pages a web search returned** (issue #69, reported by @LucaLin233)
+- Newer Paseo versions (checked on 0.22.3) record what a web search returned as a list of hits, `detail.webResults`. The evidence for a report never read that list, so it kept what the agent searched for and lost what the search found. Each hit is now a line of its own, `webResult: title | URL`, after the plain output a search may also have. A page the agent opened keeps reading differently: `kind: fetch`, its `url:`, and its text under `output:` when the timeline has it.
+- At most 10 hits are kept per search, a title up to 200 characters and a URL up to 300. In 801 real searches the usual count was 9 or 10 and no URL was longer. A list or string that is cut marks the evidence as shortened, as other cuts do.
+- Titles and URLs are masked before they are cut, like all evidence. Line breaks inside a title become spaces, so a web page cannot add a line such as `status: failed` to the evidence.
+- Paseo gives a title and a URL for a hit, no date and no excerpt, so the evidence has none either. Where Paseo does not record the hits (0.18.1 keeps only the query of a Claude Code or Codex search), a report still shows only the query.
+
 **OpenCode 2 sessions are counted**
 - Since 2.0, OpenCode keeps its sessions in two new tables of the same `opencode.db`, `session_v2` and `session_message`. The Token page read only the 1.x tables, so nothing an OpenCode 2 session used was counted, and a database that OpenCode 2 created (it has no 1.x tables) showed a read error. Every finished step now counts, and so does every compaction that completed or failed: a failed one was paid for too, though OpenCode does not record its model, so it counts under the unknown model. A running compaction, or one without tokens, does not count.
 - A database upgraded from 1.x holds the same messages in both places, and each counts once, at its 1.x time. OpenCode's copy is dated by when the old row last changed, which can be months after the call. What a fork copied from the session it came from is not counted again either.

@@ -173,7 +173,7 @@
 - **建议**：让分析模型读一遍最近的报告，找出跨 Agent 反复出现的问题，给出可以直接动手的改进，每条注明收益、投入、类型和依据（点依据跳到对应报告）。「复制指令」得到可以写进 AGENTS.md / CLAUDE.md 的规则；「交给 Agent」在所选项目的工作区用所选 Profile 新建一个 Agent 执行任务（开始前可以改任务内容）；每条建议可以标记采纳、已完成或忽略。生成时模型也会读往期建议里你标为已完成或忽略的（最近的 12 条）：除非报告里有新的依据——标记之后写成的报告里仍存在的问题，或它没覆盖的项目——不会换个说法再提；没有新的可改之处时，这一轮可以没有建议。开启自动分析后，每积累 3 份新报告（与上次自动建议间隔至少 20 小时）会自动更新建议。
 - 报告里的每个发现可以「发给这个 Agent」：把问题和建议作为一条消息发回原会话，由它评估处理（发送前可以修改）。
 
-报告标出执行版本和后续新进展，证据可定位到原始时间线；最新失败/跳过不会遮住已有有效报告，列表只传轻量状态，完整报告按需加载。输入包括有界执行轨迹和项目元数据，可能含代码与业务内容；外发前会遮蔽常见凭据：PEM 私钥、JWT、Bearer 令牌；OpenAI、GitHub、xAI、Groq、AWS（含临时密钥）、Google（API key、OAuth 令牌和客户端密钥）、Slack、GitLab、npm、Hugging Face、SendGrid、Stripe、Composio 等前缀的密钥；password、secret、token、api_key 一类赋值（JSON 再转义一层的也算）；任意协议 URL 里的密码、Slack / Discord webhook，以及 URL 里的 `key` / `sig` / `signature` 参数。每段文字先遮蔽、再截断或转成 JSON；结构化的工具参数和输出里，字段名表明是凭据的（`password`、`AWS_SESSION_TOKEN`、`api_key`、`Authorization`、`credentials` 等）整值遮蔽，转成 JSON 后再遮蔽一遍才截断；模型写回的报告和建议存盘前再遮蔽一次。这不是穷尽脱敏：没有前缀或键名的裸密钥、不到 8 位或带空格的密码会原样发出；数据由所选模型的账号处理。
+报告标出执行版本和后续新进展，证据可定位到原始时间线；最新失败/跳过不会遮住已有有效报告，列表只传轻量状态，完整报告按需加载。输入包括有界执行轨迹（网页搜索含前 10 条结果的标题和 URL）和项目元数据，可能含代码与业务内容；外发前会遮蔽常见凭据：PEM 私钥、JWT、Bearer 令牌；OpenAI、GitHub、xAI、Groq、AWS（含临时密钥）、Google（API key、OAuth 令牌和客户端密钥）、Slack、GitLab、npm、Hugging Face、SendGrid、Stripe、Composio 等前缀的密钥；password、secret、token、api_key 一类赋值（JSON 再转义一层的也算）；任意协议 URL 里的密码、Slack / Discord webhook，以及 URL 里的 `key` / `sig` / `signature` 参数。每段文字先遮蔽、再截断或转成 JSON；结构化的工具参数和输出里，字段名表明是凭据的（`password`、`AWS_SESSION_TOKEN`、`api_key`、`Authorization`、`credentials` 等）整值遮蔽，转成 JSON 后再遮蔽一遍才截断；模型写回的报告和建议存盘前再遮蔽一次。这不是穷尽脱敏：没有前缀或键名的裸密钥、不到 8 位或带空格的密码会原样发出；数据由所选模型的账号处理。
 
 ## 每轮小结与 AI 建议回复（2.17）
 

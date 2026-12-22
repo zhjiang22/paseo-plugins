@@ -1,6 +1,6 @@
 # Paseo plugins
 
-Plugins for [Paseo](https://paseo.sh). Each directory is a separate plugin with its own `paseo-plugin.json`, `OVERVIEW.md`, README and license. The interfaces come in English and Simplified Chinese, and you can add your own language (see [Languages](#languages)).
+Plugins for [Paseo](https://paseo.sh). Each directory is a separate plugin with its own `paseo-plugin.json`, `OVERVIEW.md`, README and license. The interfaces come in English and Simplified Chinese, some also in Korean or Russian, and you can add your own language (see [Languages](#languages)).
 
 | Plugin | Directory | What it does |
 | --- | --- | --- |
@@ -15,12 +15,12 @@ Requirements are declared per plugin in `requirements.paseo` (currently Paseo 0.
 
 ## Languages
 
-Agent Observatory, Ferry, Project Notes, Server Browser, Vivid Activity and Terracotta Themes have English and Simplified Chinese built in and follow the system language by default; other device languages show English. Each has a **Language** setting under Settings → Plugins.
+Agent Observatory, Ferry, Project Notes, Server Browser, Vivid Activity and Terracotta Themes have English and Simplified Chinese built in and follow the system language by default. Agent Observatory also has Korean and Russian, and Vivid Activity has Korean. Other device languages show English. Each has a **Language** setting under Settings → Plugins.
 
-To add a language, for example Korean:
+To add a language, for example French:
 
 1. Open the plugin's language folder on the daemon host: `~/.paseo/plugin-data/<plugin-id>/locales/` (under `$PASEO_HOME` if you set it). The Language setting shows the exact path.
-2. Copy `templates/en.json` from that folder to `ko.json`, set `$meta.name` to the language's own name and translate the values. Keep the message ids and `{placeholder}` names; plural messages use CLDR forms (`one`, `other`, …).
+2. Copy `templates/en.json` from that folder to `fr.json`, set `$meta.name` to the language's own name and translate the values. Keep the message ids and `{placeholder}` names; plural messages use CLDR forms (`one`, `other`, …).
 3. Press **Reload** in the Language setting, then choose the language. Missing or invalid entries fall back to English, and the setting lists coverage and any problems.
 
 Each plugin's README has the details. A built-in language is welcome as a pull request: `shared/locales/<code>.json` plus one line in `server/locales.ts`.

@@ -5,7 +5,6 @@ import {
   createTranslator,
   FALLBACK_LANGUAGE,
   normalizeLanguage,
-  SOURCE_LANGUAGE,
   onTextChange,
   t,
   translator,
@@ -16,6 +15,7 @@ import {
 } from "../shared/i18n";
 import { i18nCatalogRpc, LANGUAGE_SETTINGS_ID } from "../shared/i18n-rpc";
 import { kitLazy as kitLazyEn, kitText as kitTextEn } from "../shared/locales/kit/en.json";
+import { kitLazy as kitLazyKo, kitText as kitTextKo } from "../shared/locales/kit/ko.json";
 import { kitLazy as kitLazyZh, kitText as kitTextZh } from "../shared/locales/kit/zh-CN.json";
 
 /**
@@ -86,6 +86,7 @@ function forgetCatalog(pluginId: string): void {
 }
 const KIT_BOOT: { readonly [language: string]: Catalog } = {
   "zh-CN": { kitLazy: kitLazyZh, kitText: kitTextZh },
+  ko: { kitLazy: kitLazyKo, kitText: kitTextKo },
   en: { kitLazy: kitLazyEn, kitText: kitTextEn },
 };
 
@@ -153,10 +154,10 @@ export function createClientI18n(client: PluginClientContext, options: {
   load?: "eager" | "lazy";
 }): ClientI18n {
   const device = deviceLanguage();
-  // Boot text exists in Chinese and English only: Chinese for any Chinese device, English for everyone else.
-  const bootLanguage = /^zh(-|$)/.test(device) && options.boot[SOURCE_LANGUAGE] ? SOURCE_LANGUAGE : FALLBACK_LANGUAGE;
-  const bootLayers = [options.boot[bootLanguage] ?? {}, KIT_BOOT[bootLanguage] ?? KIT_BOOT[FALLBACK_LANGUAGE]!];
-  let current: Translator = createTranslator(bootLanguage, bootLayers, { missing: "empty" });
+  // Match built-in boot text by primary language before the server sends the full catalog.
+  const bootCode = Object.keys(options.boot).find((code) => code.split("-")[0] === device.split("-")[0]) ?? FALLBACK_LANGUAGE;
+  const bootLayers = [options.boot[bootCode] ?? {}, KIT_BOOT[bootCode] ?? KIT_BOOT[FALLBACK_LANGUAGE]!];
+  let current: Translator = createTranslator(bootCode, bootLayers, { missing: "empty" });
   let full = false, wanted = options.load !== "lazy";
   const cached = catalogs.get(options.pluginId) ?? storedCatalog(options.pluginId);
   if (cached) {

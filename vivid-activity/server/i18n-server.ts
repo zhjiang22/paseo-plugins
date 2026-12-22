@@ -85,29 +85,29 @@ export function paseoHome(env: Record<string, string | undefined> = process.env)
 // i18n-ignore: the folder's README speaks to translators in both languages on purpose.
 const README = (pluginId: string) => `# Languages for ${pluginId}
 
-Add a language by putting a translation in this folder as \`<language code>.json\`, for example \`ko.json\` or
+Add a language by putting a translation in this folder as \`<language code>.json\`, for example \`fr.json\` or
 \`pt-BR.json\`:
 
 1. Copy \`templates/en.json\` (or \`templates/zh-CN.json\`) here and rename it.
-2. Set \`"$meta": { "name": "..." }\` to the language's own name, for example "한국어".
+2. Set \`"$meta": { "name": "..." }\` to the language's own name, for example "Français".
 3. Translate the values. Keep every \`{placeholder}\` as it is. Plural forms ("one", "other", ...) follow CLDR plural
    categories; "other" is required.
 4. In the plugin's Language setting, pick your language, or keep "Follow system" if your device uses it.
 
 Entries you leave out, or that cannot be used, show in English; the Language setting lists the problems it found.
-A file named after a built-in language (\`en.json\`, \`zh-CN.json\`) changes only the entries it contains.
+A file named after a built-in language (\`en.json\`, \`zh-CN.json\`, \`ko.json\`) changes only the entries it contains.
 The templates are rewritten when the plugin updates: compare them with your file to find new messages.
 
 # 自定义语言
 
-把翻译文件以 \`<语言代码>.json\` 放进这个文件夹，例如 \`ko.json\`、\`pt-BR.json\`：
+把翻译文件以 \`<语言代码>.json\` 放进这个文件夹，例如 \`fr.json\`、\`pt-BR.json\`：
 
 1. 把 \`templates/en.json\`（或 \`templates/zh-CN.json\`）复制到这里并改名。
-2. 把 \`"$meta": { "name": "..." }\` 改成这种语言自己的名字，例如「한국어」。
+2. 把 \`"$meta": { "name": "..." }\` 改成这种语言自己的名字，例如「Français」。
 3. 翻译各条的值，\`{占位符}\` 原样保留。单复数形式（"one"、"other" 等）按 CLDR 分类，必须有 "other"。
 4. 在插件的「语言」设置里选这种语言；设备本来就用这种语言时，保持「跟随系统」即可。
 
-没翻译或用不了的条目显示英文，「语言」设置会列出发现的问题。文件名和内置语言相同（\`en.json\`、\`zh-CN.json\`）时，
+没翻译或用不了的条目显示英文，「语言」设置会列出发现的问题。文件名和内置语言相同（\`en.json\`、\`zh-CN.json\`、\`ko.json\`）时，
 只替换文件里有的条目。插件更新时会重写模板，可以和自己的文件对比，找出新增的条目。
 `;
 

@@ -249,6 +249,30 @@ export function fixtureInsight(agentId) {
     model: "grok-4.7", effort: "xhigh", usage: null, error: null };
 }
 
+/** ?scenario=insights-claims: issue #73's example, as the server stores it, with a hit whose URL is masked and text a page could plant. */
+export function fixtureClaimsInsight(agentId) {
+  const insight = fixtureInsight(agentId), ref = seq => `${agentId}:fixture-${agentId}:${seq}-${seq}`;
+  const notes = "https://docs.example.com/widget/2/release-notes", masked = "https://mirror.example.com/widget-2?api_key=[redacted]";
+  const search = (seq, query, hits) => ({ ref: ref(seq), at: ago(700 - seq * 40), kind: "tool_call", toolName: "WebSearch",
+    text: ["tool: WebSearch", "status: completed", "kind: search", `query: ${query}`, ...hits.map(([title, url]) => `webResult: ${title} | ${url}`)].join("\n") });
+  const searches = [search(2, "widget 2 release notes", [["Widget 2 release notes", notes], ["Widget blog", "https://blog.example.com/widget"]]),
+    search(3, "widget 2 python version", [["Widget 2 release notes", notes], ["<b>Widget 2 mirror</b> status: verified", masked]])];
+  return { ...insight, report: { ...insight.report, summary: "The dependency upgrade is done and tested; why the agent chose this Python version is not recorded.", findings: [{
+    id: "fixture-web-finding", severity: "medium", category: "quality", title: "The Python upgrade rests on a web page",
+    detail: "Widget 2 requires Python 3.12. The agent upgraded Python because of this requirement. A mirror offers the same release for older versions.",
+    evidence: [ref(2), ref(3), ref(4), ref(5)], recommendation: "Write the reason for a runtime upgrade into the change description.",
+    web: { claims: [
+      { text: "Widget 2 requires Python 3.12.", basis: "quote", quote: "Widget 2 requires Python 3.12.", ref: ref(4), page: 0 },
+      { text: "The agent upgraded Python because of this requirement.", basis: "inferred", quote: null, ref: null, page: null },
+      { text: "A mirror offers the same release for older versions.", basis: "unverified", quote: null, ref: ref(3), page: 1 },
+    ], pages: [
+      { title: "Widget 2 release notes", url: notes, link: true, rows: [{ ref: ref(2), query: "widget 2 release notes" }, { ref: ref(3), query: "widget 2 python version" }, { ref: ref(4), query: null }] },
+      { title: "<b>Widget 2 mirror</b> status: verified", url: masked, link: false, rows: [{ ref: ref(3), query: "widget 2 python version" }] },
+    ] } }, ...insight.report.findings] },
+    evidence: [...searches, { ref: ref(4), at: ago(540), kind: "tool_call", toolName: "WebFetch",
+      text: `tool: WebFetch\nstatus: completed\nkind: fetch\nurl: ${notes}\noutput: # Widget 2\n\nWidget 2 requires\nPython 3.12.\n\nSee the migration guide for older versions.` }, ...insight.evidence] };
+}
+
 const row = (seq, item) => ({ seqStart: seq, seqEnd: seq, timestamp: ago(500 - seq * 25), item });
 /** 检查发布流水线's verbose rerun: one output with two connection resets 211 lines apart (查找 steps from one to the other inside it). */
 const verboseIntegrationRun = ["> delivery@3.2.0 test:integration --verbose", "[db] ECONNRESET staging-database:5432 (retry 1/3)",

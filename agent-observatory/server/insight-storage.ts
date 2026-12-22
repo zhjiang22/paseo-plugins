@@ -32,6 +32,9 @@ export function summarizeInsight(job: InsightJob): InsightJobSummary {
 export function fitInsightReport(job: InsightJob): InsightJob {
   if (bytes({ version: 1, job }) <= MAX_REPORT_BYTES) return job;
   const bounded = structuredClone(job);
+  // Claims only present the evidence (#73): they give way before any of it does.
+  for (const finding of bounded.report?.findings ?? []) delete finding.web;
+  if (bytes({ version: 1, job: bounded }) <= MAX_REPORT_BYTES) return bounded;
   bounded.agentTitle = bounded.agentTitle.slice(0, 240); bounded.projectName = bounded.projectName.slice(0, 240);
   bounded.stage = bounded.stage.slice(0, 1500); bounded.error = bounded.error?.slice(0, 2000) ?? null;
   for (let limit = 1200; bytes({ version: 1, job: bounded }) > MAX_REPORT_BYTES && limit >= 100; limit = Math.floor(limit / 2)) {

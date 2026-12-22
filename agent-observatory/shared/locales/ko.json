@@ -933,7 +933,21 @@
     "manualAnalysisRequiresAtLeast2Conversation": "수동 분석을 실행하려면 대화 턴이 최소 2회, 도구 호출이 최소 2회 필요합니다.",
     "reportHistory": "{state} · {time}",
     "newActivityTurns": "이 보고서 이후 새 턴이 {count}회 실행되었습니다. 결론은 당시 확인된 근거에만 적용됩니다.",
-    "newActivity": "이 보고서 이후 새로운 실행이 있었습니다. 결론은 당시 확인된 근거에만 적용됩니다."
+    "newActivity": "이 보고서 이후 새로운 실행이 있었습니다. 결론은 당시 확인된 근거에만 적용됩니다.",
+    "webClaims": "웹 기반 주장",
+    "passageFound": "구절 확인됨",
+    "passageFoundNote": "기록된 페이지 텍스트에 이 구절이 있습니다",
+    "inferred": "추론",
+    "inferredNote": "분석 모델이 자체 결론으로 표시했습니다",
+    "unverified": "확인할 수 없음",
+    "unverifiedNote": "기록된 페이지에서 이를 보여 주는 구절을 찾지 못했습니다",
+    "passageCaveat": "구절이 기록된 페이지에 있는지만 확인하며, 주장을 증명하는지는 판단하지 않습니다",
+    "webPages": "페이지",
+    "webPageNumber": "페이지 {value1}",
+    "searchedFor": "검색: {value1}",
+    "pageFetch": "페이지 가져오기",
+    "openWebPage": "페이지 열기 {value1}",
+    "couldNotOpenWebPage": "페이지를 열지 못했습니다"
   },
   "coreLiveRate": {
     "minuteSummary": "{time} (1분간) · {rate} · 호출 {calls}회",
@@ -2114,7 +2128,8 @@
     "m021": "분석에서 유효한 JSON을 생성하지 못했습니다",
     "m022": "보고서 필드가 불완전하거나 제한을 초과했습니다. 분석을 다시 시도해 주세요.",
     "m023": "유효하지 않은 참조 {invalidReferences}건과 유효한 궤적 참조가 없는 결론 {unsupported}건을 제외했습니다. 남은 결론 역시 직접 판단이 필요합니다.",
-    "m024": "분석에서 근거 기반 결론을 제시하지 못했습니다. 빈 보고서나 추가 데이터만 요청하는 응답은 거부되었습니다."
+    "m024": "분석에서 근거 기반 결론을 제시하지 못했습니다. 빈 보고서나 추가 데이터만 요청하는 응답은 거부되었습니다.",
+    "m025": "웹 근거: 검색은 찾은 페이지를 webResult: 제목 | URL 줄로 나열하고, 페이지 가져오기(kind: fetch 또는 webfetch 도구)는 기록된 페이지 텍스트를 output에 담습니다. 이러한 기록에 근거하는 finding마다 claims:[{text,basis,ref,url,quote}]를 추가하세요. detail에서 페이지 내용에 관한 진술과 거기서 도출한 결론마다 하나씩 작성하고, 다른 finding의 claims는 []로 두세요. quote가 ref가 가리키는 페이지 가져오기의 output에서 그대로 복사한 8~600자의 끊기지 않은 한 구절일 때만 basis=quote를 사용하세요. 검색 결과는 제목과 URL뿐이므로 페이지 내용에 관한 진술을 뒷받침할 수 없습니다. Agent가 어떤 일을 한 이유처럼 어떤 기록에도 없는 자신의 결론은 basis=inferred, 기록만으로 확인할 수 없는 주장은 basis=unverified를 사용하세요. url: ref가 검색이면 해당 webResult 줄의 URL을 그대로 복사하세요. ref, url, quote가 없으면 \"\"를 넣으세요. evidence에는 여전히 모든 ref를 나열하세요."
   },
   "serverInsightOverview": {
     "m001": "개요 시간 범위가 유효하지 않습니다",

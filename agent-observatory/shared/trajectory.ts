@@ -18,5 +18,15 @@ export const sessionTrajectorySchema = z.object({
     errors: z.number(), observedTurnIds: z.number() }),
   completionEvidence: z.object({ kind: z.enum(["attention_finished", "none"]), at: z.string().nullable() }),
 });
-export type TrajectoryRow = z.infer<typeof trajectoryRowSchema>;
-export type SessionTrajectory = z.infer<typeof sessionTrajectorySchema>;
+/**
+ * A page of a web row as the row's evidence text shows it: masked, on one line, then cut. `page` numbers pages by the exact URL
+ * Paseo recorded, which nothing here holds; the number means nothing outside the run that gave it. `link`: an http(s) URL shown whole.
+ */
+export interface WebPage { page: number; title: string; url: string; link: boolean }
+/**
+ * What a search (`query`) or a page fetch (`query` null) holds of the web (#73): its pages and, for a fetch, the parts of the
+ * page's recorded text that the evidence keeps. It stays in the server's memory, beside the row: never in a prompt, a report or a log.
+ */
+export interface WebRow { query: string | null; pages: WebPage[]; text: string[] }
+export type TrajectoryRow = z.infer<typeof trajectoryRowSchema> & { web?: WebRow };
+export type SessionTrajectory = Omit<z.infer<typeof sessionTrajectorySchema>, "rows"> & { rows: TrajectoryRow[] };

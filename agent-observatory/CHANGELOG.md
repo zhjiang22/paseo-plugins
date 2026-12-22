@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**Web-based claims in a report show what was found for them** (issue #73, reported by @LucaLin233)
+- When a finding cites a web search or a page fetch, the report now lists each of its web-based claims with the evidence for it: the page, and the passage when Paseo recorded the page's text. A claim is labelled 找到原文 (Passage found), 推断 (Inferred) or 无法核实 (Unable to verify). Findings that cite no web row, and reports written before, look as they did.
+- The plugin checks every passage itself. It is shown only if it is in the recorded text of the page that the cited fetch opened: not elsewhere in that row, not in another row, not across a cut. Runs of white space count as one space, everything else must match, and a match cannot end inside a word or a number, so "Python 3.1" is not a quote from "Python 3.12". The label says the passage was found, not that it proves the claim. A search hit is a title and a URL, so it backs no claim about the page.
+- A page stands once in a finding, with every cited search and fetch that has it, each with its query and its link into the timeline. Pages are the same only when Paseo recorded the exact same URL. That comparison uses numbers given while the timeline is read; the URL before masking goes into no report, reply, prompt or log. Only an http(s) URL shown whole can be opened.
+- The evidence rows a model gets are the same as before (80,000 generated rows and 1,200 generated sessions compared with the last commit). Only when they include web pages does the prompt also ask for claims: 482 to 1,021 more characters, depending on the language, plus 396 for the JSON Schema. A reply without claims, or with malformed ones, is as valid as before and costs no retry.
+- An automatic or manual follow-up knows the pages and passages the last report showed, not the page text. A claim about an earlier page that quotes another passage reads 无法核实 (Unable to verify) there; a full recap checks it again.
+- An older plugin version reads these reports without the claims. Once it has saved them, the claims are gone; everything else stays.
+- Where Paseo does not record a page's text, no passage can be shown. That is so for Claude Code's WebFetch on 0.18.1 and 0.22.3. ACP agents, oh-my-pi and OpenCode's webfetch have it. The plugin never opens a page itself.
+
 **Reports see the pages a web search returned** (issue #69, reported by @LucaLin233)
 - Newer Paseo versions (checked on 0.22.3) record what a web search returned as a list of hits, `detail.webResults`. The evidence for a report never read that list, so it kept what the agent searched for and lost what the search found. Each hit is now a line of its own, `webResult: title | URL`, after the plain output a search may also have. A page the agent opened keeps reading differently: `kind: fetch`, its `url:`, and its text under `output:` when the timeline has it.
 - At most 10 hits are kept per search, a title up to 200 characters and a URL up to 300. In 801 real searches the usual count was 9 or 10 and no URL was longer. A list or string that is cut marks the evidence as shortened, as other cuts do.

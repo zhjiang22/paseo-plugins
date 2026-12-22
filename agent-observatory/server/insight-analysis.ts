@@ -2,9 +2,11 @@ import { currentLanguage } from "../shared/i18n";
 import { languageName } from "./locales";
 import { t } from "../shared/text";
 import { createHash } from "node:crypto";
-import { insightReportSchema, type InsightReport, type InsightJob } from "../shared/insights";
-import type { SessionTrajectory, TrajectoryRow } from "../shared/trajectory";
+import { insightClaimsReportSchema, insightReportSchema, type InsightReport, type InsightJob } from "../shared/insights";
+import type { SessionTrajectory, TrajectoryRow, WebRow } from "../shared/trajectory";
 import { excerptText } from "../shared/evidence";
+import { object } from "../shared/timeline";
+import { findingWeb, readClaims } from "./web-evidence";
 
 // Credential shapes that are masked before a trajectory leaves the host. Every pattern stays linear on hostile input: a JWT
 // only starts where the previous character cannot belong to it, and no two quantifiers compete for the same run. A value that
@@ -113,6 +115,10 @@ export function buildAnalysisRequest(trajectory: SessionTrajectory, question?: s
     if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, safeMetadata(entry, secret || isCredentialField(key))]));
     return value;
   };
+  // Web-based claims (#73) are asked for only beside web evidence. The request does not count against the budget, so the rows are
+  // the ones the prompt has without it.
+  const web = new Map(selected.flatMap(row => row.web ? [[row.ref, row.web] as const] : []));
+  const claims = web.size ? t("serverInsightAnalysis.m025") : "", budget = limit + (claims ? claims.length + 2 : 0);
   const instructions = [
     t("serverInsightAnalysis.m008", { language: currentLanguage(), languageName: languageName() }),
     t("serverInsightAnalysis.m009"),
@@ -121,6 +127,7 @@ export function buildAnalysisRequest(trajectory: SessionTrajectory, question?: s
     t("serverInsightAnalysis.m012"),
     t("serverInsightAnalysis.m013"),
     t("serverInsightAnalysis.m014"),
+    claims,
     options.compact ? t("serverInsightAnalysis.m015") : "",
     options.previousReview ? t("serverInsightAnalysis.m016") : "",
     question ? t("serverInsightAnalysis.m017", { value1: redactSecrets(question).slice(0, 2000) }) : "",
@@ -143,11 +150,11 @@ export function buildAnalysisRequest(trajectory: SessionTrajectory, question?: s
       analysisWindow: { providedRows: evidence.length, sourceRows: trajectory.rows.length, sampled, sourceCountsAreWindowTotals: true },
       rows: evidence.map(row => ({ ref: row.ref, at: row.at, turnId: row.turnId, type: row.kind, tool: row.toolName, status: row.toolStatus, text: row.text })) };
     prompt = `${instructions}\n\n<trajectory_data>${JSON.stringify(data)}</trajectory_data>`;
-    if (prompt.length <= limit) break;
+    if (prompt.length <= budget) break;
     perRow = Math.floor(perRow * 0.6);
   }
-  if (prompt.length > limit) throw new Error(t("serverInsightAnalysis.m018"));
-  return { prompt, references: new Set(evidence.map(row => row.ref)), evidence, sampled };
+  if (prompt.length > budget) throw new Error(t("serverInsightAnalysis.m018"));
+  return { prompt, schema: web.size ? insightClaimsReportSchema : insightReportSchema, references: new Set(evidence.map(row => row.ref)), web, evidence, sampled };
 }
 export function buildAnalysisPrompt(trajectory: SessionTrajectory, question?: string): string {
   return buildAnalysisRequest(trajectory, question).prompt;
@@ -205,17 +212,22 @@ export function parseInsightOutput(output: string, accept?: (value: unknown) => 
   try { return { data: typeof body === "string" ? extractInsightJson(body, accept) : body, usage: reportedUsage }; }
   catch (error) { throw new InsightReportError(error instanceof Error ? error.message : t("serverInsightAnalysis.m021"), reportedUsage); }
 }
-export function parseInsightText(output: string, references: Set<string>): { report: InsightReport; usage: InsightJob["usage"] } {
+/** `web`: the request's web rows. With any, a finding's claims are read too, apart from the schema: they never fail a reply. */
+export function parseInsightText(output: string, references: Set<string>, web: ReadonlyMap<string, WebRow> = new Map()): { report: InsightReport; usage: InsightJob["usage"] } {
   const { data, usage: reportedUsage } = parseInsightOutput(output, value => insightReportSchema.safeParse(value).success);
-  const parsed = insightReportSchema.safeParse(redactStrings(data));
+  const reply = redactStrings(data), parsed = insightReportSchema.safeParse(reply);
   if (!parsed.success) throw new InsightReportError(`${t("serverInsightAnalysis.m022")} ${schemaIssues(parsed.error)}`, reportedUsage);
-  const report = parsed.data;
+  const report: InsightReport = parsed.data, replied = object(reply).findings as unknown[];
   let unsupported = 0, invalidReferences = 0;
-  report.findings = report.findings.flatMap(finding => {
+  report.findings = report.findings.flatMap((finding, index) => {
     invalidReferences += finding.evidence.filter(ref => !references.has(ref)).length;
-    const evidence = [...new Set(finding.evidence.filter(ref => references.has(ref)))];
+    const claims = web.size ? readClaims(object(replied[index]).claims, references) : [];
+    const listed = finding.evidence.filter(ref => references.has(ref));
+    // A reviewer that wrote its refs only into the claims has cited them all the same.
+    const evidence = [...new Set(listed.length ? listed : claims.flatMap(claim => claim.ref ?? []))];
     if (!evidence.length) { unsupported++; return []; }
-    return [{ ...finding, evidence }];
+    const shown = findingWeb(evidence, claims, web);
+    return [{ ...finding, evidence, ...(shown ? { web: shown } : {}) }];
   });
   if (unsupported || invalidReferences) {
     report.confidence = "low";

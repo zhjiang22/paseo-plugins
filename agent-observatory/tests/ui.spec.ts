@@ -502,6 +502,56 @@ test("AI insight hub can configure automatic analysis and inspect evidence-backe
   expect(errors).toEqual([]);
 });
 
+test("a finding shows what was found for each web-based claim, and each page once with every search that has it (#73)", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await open(page, testInfo, "insights-claims");
+  await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+  await reportsView(page);
+  await page.getByRole("button", { name: "新建分析", exact: true }).first().click();
+  await page.getByRole("button", { name: "选择分析 重构支付服务", exact: true }).click();
+  const panel = page.getByTestId("insights-panel"), claims = panel.getByTestId("web-claim"), pages = panel.getByTestId("web-page");
+  await panel.getByRole("button", { name: "分析当前 Agent", exact: true }).click();
+  await expect(panel.getByText("基于网页的说法", { exact: true })).toBeVisible();
+  await expect(claims).toHaveCount(3);
+  // The passage stands under its claim; the label says it was found, not that the claim is true.
+  await expect(claims.nth(0).getByText("Widget 2 requires Python 3.12.", { exact: true })).toHaveCount(2);
+  await expect(claims.nth(0).getByText("找到原文", { exact: true })).toBeVisible();
+  await expect(claims.nth(0).getByText("网页 1 · Widget 2 release notes", { exact: true })).toBeVisible();
+  await expect(panel.getByText("这里只核对原文是否在记录的网页里，不判断它能否证明这个说法", { exact: true })).toBeVisible();
+  await expect(claims.nth(1).getByText("推断", { exact: true })).toBeVisible();
+  await expect(claims.nth(1).getByRole("button")).toHaveCount(0);
+  await expect(claims.nth(2).getByText("无法核实", { exact: true })).toBeVisible();
+  await expect(claims.getByText("找到原文", { exact: true })).toHaveCount(1);
+  // The shared page is there once, with both searches and the fetch.
+  const notes = "https://docs.example.com/widget/2/release-notes";
+  await expect(pages).toHaveCount(2);
+  await expect(panel.getByText(notes)).toHaveCount(1);
+  await expect(pages.nth(0).getByRole("button", { name: "定位原始证据", exact: true })).toHaveCount(3);
+  for (const row of ["搜索：widget 2 release notes", "搜索：widget 2 python version", "网页抓取"]) await expect(pages.nth(0).getByRole("button", { name: `展开证据片段 ${row}`, exact: true })).toBeVisible();
+  // Text from a page stays text, and a masked URL is no link.
+  await expect(pages.nth(1).getByText("<b>Widget 2 mirror</b> status: verified", { exact: true })).toBeVisible();
+  await expect(pages.nth(1).getByText("https://mirror.example.com/widget-2?api_key=[redacted]", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("link")).toHaveCount(1);
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "insights-claims");
+  await panel.getByRole("link", { name: "打开网页 Widget 2 release notes", exact: true }).click();
+  expect(await page.evaluate(() => (globalThis as { __previewExternal?: string }).__previewExternal)).toBe(notes);
+  // The recorded excerpt is one tap away; the row that is no web row keeps its own card, once.
+  await pages.nth(0).getByRole("button", { name: "展开证据片段 网页抓取", exact: true }).click();
+  await expect(pages.nth(0).getByText(/See the migration guide for older versions/)).toBeVisible();
+  await expect(panel.getByText("payment-root:fixture-payment-root:5-5", { exact: true })).toHaveCount(1);
+  // A finding without claims reads as before.
+  await panel.getByRole("button", { name: "展开分析发现 复用已通过的测试结果", exact: true }).click();
+  await expect(claims).toHaveCount(3);
+  await expect(panel.getByText("payment-root:fixture-payment-root:5-5", { exact: true })).toHaveCount(2);
+  await noHorizontalOverflow(page);
+  // Each row leads to its own place in the timeline.
+  await pages.nth(0).getByRole("button", { name: "定位原始证据", exact: true }).nth(1).click();
+  await expect(page.getByTestId("agent-detail").getByRole("tab", { name: "时间线", exact: true })).toHaveAttribute("aria-selected", "true");
+  expect(errors).toEqual([]);
+});
+
 test("AI analysis exposes cancellation and insufficient-trajectory states without forced overrides", async ({ page }, testInfo) => {
   await open(page, testInfo, "insights-progress");
   await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();

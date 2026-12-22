@@ -58,6 +58,34 @@ test("suggestions retry once, retain exact evidence and persist action feedback"
     const overview = await f.manager.overview(paseo, 7, 0); assert.equal(overview.mode, "full"); if (overview.mode === "full") assert.equal(overview.suggestions?.id, job.id);
   } finally { await f.close(); }
 });
+test("a done action reaches the next run, which may find nothing new, and a finding's feedback keeps its report's time (#66)", async () => {
+  const prompts: string[] = [];
+  const nothingNew: SuggestionReport = { ...suggestion, headline: "没有新的改进", summary: "上次的建议已完成，之后没有新的依据。", actions: [] };
+  // The second set starts a minute later, so it is the latest one without a tie between two random ids.
+  let clock = epoch;
+  const f = await fixture({ now: () => clock, run: async ({ prompt }) => { if (!prompt.includes("<reports_data>")) return JSON.stringify(report); prompts.push(prompt);
+    return JSON.stringify(prompts.length === 1 ? suggestion : nothingNew); } });
+  const payload = (prompt: string) => JSON.parse(prompt.split("<reports_data>")[1].split("</reports_data>")[0]);
+  try {
+    const first = await f.manager.suggest(paseo, 7); await waitSuggestion(f.manager, first.id);
+    assert.equal("earlier" in payload(prompts[0]), false); assert.equal((await f.manager.suggestions(first.id)).job?.evidence?.["R1#f1"].jobId, "old1");
+    await f.manager.actionFeedback(first.id, "action1", "done");
+    // Resolving the finding the action cited moves updatedAt, not the time the report was written.
+    const written = (await f.manager.report("old1")).job!.updatedAt;
+    const resolved = await f.manager.feedback("old1", "f1", "resolved");
+    assert.equal(resolved.updatedAt, at); assert.equal(resolved.completedAt, written); assert.notEqual(written, at);
+    clock = epoch + 60_000;
+    const second = await f.manager.suggest(paseo, 7); const done = await waitSuggestion(f.manager, second.id);
+    assert.deepEqual(done.report?.actions, []); assert.deepEqual(done.evidence, {}); assert.equal(done.report?.headline, "没有新的改进");
+    const read = payload(prompts[1]), old1 = read.reports.find((row: { jobId: string }) => row.jobId === "old1");
+    // The resolved report now sorts after the open one, so the done action's ref follows it to its new number.
+    assert.equal(old1.ref, "R2"); assert.equal(old1.at, written); assert.equal(old1.findings[0].status, "resolved");
+    assert.deepEqual(read.earlier, [{ title: "补齐验证入口", why: "减少重复检查", scope: "workflow", projects: [], status: "done", at, evidence: ["R2#f1"] }]);
+    assert.match(prompts[1], /earlier 列出往期建议/);
+    const overview = await f.manager.overview(paseo, 7, 0); assert.equal(overview.mode, "full");
+    if (overview.mode === "full") { assert.equal(overview.suggestions?.id, second.id); assert.equal(overview.suggestions?.actions, 0); assert.equal(overview.suggestions?.openActions, 0); }
+  } finally { await f.close(); }
+});
 test("manual report and suggestion jobs precede automatic work in one serial queue", async () => {
   const gate = deferred<string>(); const order: string[] = []; let active = 0, maximum = 0;
   const f = await fixture({ run: async ({ prompt }) => {
@@ -138,6 +166,8 @@ test("configured Paseo report runs without Grok and records resolved runner plus
     const queued = await f.manager.start(fake.api, "target"); const done = await waitReport(f.manager, queued.id);
     assert.equal(done.model, "m"); assert.equal(done.runner?.label, "Reader"); assert.equal(done.runner?.modeId, "auto");
     assert.equal(done.runner?.sessionAgentId, "analysis-1"); assert.equal(done.usage?.costUsd, 0.4); assert.equal(fake.archives(), 1);
+    // The time it was written stays apart from updatedAt, which a finding's feedback moves (#66).
+    assert.equal(done.completedAt, at); assert.equal(done.updatedAt, at);
     // Made in the parent's workspace with the sub-agent label (0.13 escapes a `parent` create's first message).
     assert.equal(fake.creations[0].workspaceId, "workspace"); assert.equal(fake.creations[0].labels["paseo.parent-agent-id"], "target");
     assert.equal(fake.creations[0].parent, undefined); assert.equal(fake.creations[0].config.provider, "codex-fake/m");

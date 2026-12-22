@@ -1,18 +1,20 @@
 import { languageName } from "./locales";
 import { currentLanguage, onTextChange } from "../shared/i18n";
 import { t } from "../shared/text";
-import { FINDING_CATEGORIES, suggestionReportSchema, type FindingCategory, type FindingSeverity, type OverviewDays, type SuggestionEvidence, type SuggestionJob, type SuggestionReport } from "../shared/insight-overview";
+import { FINDING_CATEGORIES, suggestionReportSchema, type ActionFeedback, type FindingCategory, type FindingSeverity, type OverviewDays, type SuggestionAction, type SuggestionEvidence, type SuggestionJob, type SuggestionReport } from "../shared/insight-overview";
 import type { FindingFeedback, InsightJob } from "../shared/insights";
 import { excerptText } from "../shared/evidence";
 import { z, type ZodType } from "zod";
 import { InsightReportError, parseInsightOutput, redactSecrets, redactStrings, schemaIssues } from "./insight-analysis";
 import { deviceZone } from "./analytics";
-import { localDayStart } from "./insight-overview";
+import { localDayStart, reportTime } from "./insight-overview";
 import { statsLocalDay, type StatsZone } from "./stats-types";
 
 export const MAX_SUGGESTION_REPORTS = 60;
 export const MAX_SUGGESTION_PROMPT_CHARACTERS = 120000;
-const DATA_CHARACTERS = 112000;
+/** Closed actions of earlier sets the prompt shows (#66), newest first, within EARLIER_CHARACTERS of the data. */
+export const MAX_EARLIER_ACTIONS = 12;
+const DATA_CHARACTERS = 112000, EARLIER_CHARACTERS = 12000;
 const DAY = 86400000;
 const stamp = (value: string) => Number.isFinite(Date.parse(value)) ? Date.parse(value) : 0;
 const safeText = (value: string, maximum: number) => excerptText(redactSecrets(value), maximum).text;
@@ -25,12 +27,21 @@ export interface SuggestionContextReport {
   findings: { ref: string; id: string; severity: FindingSeverity; category: FindingCategory; status: FindingFeedback["status"]; title: string; detail: string; recommendation: string }[];
   strengths: string[]; nextActions: string[];
 }
+/**
+ * An action of an earlier suggestion set that the user marked done or dismissed (#66): what it asked, where, when the
+ * user closed it, and the refs of this prompt's reports and findings it cited (those outside the sample are left out).
+ */
+export interface SuggestionContextEarlier {
+  title: string; why: string; scope: SuggestionAction["scope"]; projects: string[];
+  status: Extract<ActionFeedback["status"], "done" | "dismissed">; at: string; evidence: string[];
+}
 export interface SuggestionContext {
   window: SuggestionJob["window"];
   basis: string[];
   /** Newest source report, independent of the priority ordering used in the prompt. */
   parentJob: InsightJob | null;
   reports: SuggestionContextReport[];
+  earlier: SuggestionContextEarlier[];
   references: Record<string, SuggestionEvidence>;
   aggregates: {
     sourceReports: number; sourceAgents: number;
@@ -55,20 +66,38 @@ export function windowClock(zone: StatsZone | null, now: number): Pick<Suggestio
 }
 
 /**
+ * The actions of earlier completed sets that the user marked done or dismissed by `now`, most recently closed first; one
+ * per scope and title. Text is cut to its share of the prompt; `sources` are what each cited, to map onto this prompt's refs.
+ */
+function closedActions(history: readonly SuggestionJob[], now: number) {
+  const closed = history.flatMap(job => job.status === "completed" && job.report ? job.report.actions.flatMap(action => {
+    const feedback = job.feedback?.[action.id], at = Date.parse(feedback?.updatedAt ?? "");
+    if (!feedback || (feedback.status !== "done" && feedback.status !== "dismissed") || !Number.isFinite(at) || at > now) return [];
+    return [{ action, status: feedback.status, at, sources: action.evidence.flatMap(ref => Object.prototype.hasOwnProperty.call(job.evidence ?? {}, ref) ? [job.evidence![ref]] : []) }];
+  }) : []).sort((a, b) => b.at - a.at || a.action.title.localeCompare(b.action.title));
+  const seen = new Set<string>();
+  return closed.filter(item => { const key = `${item.action.scope}\n${item.action.title.trim()}`; if (seen.has(key)) return false; seen.add(key); return true; })
+    .slice(0, MAX_EARLIER_ACTIONS).map(({ action, status, at, sources }) => ({ title: safeText(action.title, 160), why: safeText(action.why, 300), scope: action.scope,
+      projects: action.projects.slice(0, 6).map(name => safeText(name, 160)), status, at: new Date(at).toISOString(), sources }));
+}
+
+/**
  * The window is `days` local days of the device's clock, inclusive of today through now (grok-F3): from local midnight
  * `days − 1` days back, each day by its own offset, so a US evening is still today and the start moves with daylight
  * saving. Without any device clock it is UTC calendar days, and the window says so (`timeZone` null, no offset).
+ * A report is in it by when it was written (reportTime), not by when its feedback last changed (#66). `history`: the
+ * suggestion jobs so far, whose closed actions the prompt lists as `earlier`.
  */
-export function collectSuggestionContext(jobs: readonly InsightJob[], days: OverviewDays, now: number, clock?: SuggestionClock | null): SuggestionContext {
+export function collectSuggestionContext(jobs: readonly InsightJob[], days: OverviewDays, now: number, clock?: SuggestionClock | null, history: readonly SuggestionJob[] = []): SuggestionContext {
   const zone = suggestionZone(clock, now);
   const from = zone ? localDayStart(statsLocalDay(now, zone) - (days - 1), zone) : Math.floor(now / DAY) * DAY - (days - 1) * DAY;
   const latest = new Map<string, InsightJob>();
   for (const job of jobs) {
-    const at = Date.parse(job.updatedAt);
+    const at = Date.parse(reportTime(job));
     if (job.status !== "completed" || !job.report || !Number.isFinite(at) || at < from || at > now || job.id.length > 128 || job.agentId.length > 256) continue;
-    if (!latest.has(job.id) || stamp(latest.get(job.id)!.updatedAt) < at) latest.set(job.id, job);
+    if (!latest.has(job.id) || stamp(reportTime(latest.get(job.id)!)) < at) latest.set(job.id, job);
   }
-  const newest = [...latest.values()].sort((a, b) => stamp(b.updatedAt) - stamp(a.updatedAt) || a.id.localeCompare(b.id));
+  const newest = [...latest.values()].sort((a, b) => stamp(reportTime(b)) - stamp(reportTime(a)) || a.id.localeCompare(b.id));
   const categories = FINDING_CATEGORIES.map(category => ({ category, high: 0, medium: 0, low: 0, open: 0, resolved: 0, falsePositive: 0 }));
   const projects = new Map<string, { name: string; reports: number; openFindings: number; highOpen: number; resolved: number }>();
   for (const job of newest) {
@@ -87,7 +116,12 @@ export function collectSuggestionContext(jobs: readonly InsightJob[], days: Over
   const aggregates: SuggestionContext["aggregates"] = { sourceReports: newest.length, sourceAgents: new Set(newest.map(job => job.agentId)).size, categories,
     projects: [...projects.values()].sort((a, b) => b.openFindings - a.openFindings || b.highOpen - a.highOpen || b.reports - a.reports || a.name.localeCompare(b.name)).slice(0, 12) };
   const priority = (job: InsightJob) => Number(job.report!.findings.some(finding => finding.severity !== "low" && statusOf(job, finding.id) === "open"));
-  const candidates = [...newest].sort((a, b) => priority(b) - priority(a) || stamp(b.updatedAt) - stamp(a.updatedAt) || a.id.localeCompare(b.id)).slice(0, MAX_SUGGESTION_REPORTS);
+  const candidates = [...newest].sort((a, b) => priority(b) - priority(a) || stamp(reportTime(b)) - stamp(reportTime(a)) || a.id.localeCompare(b.id)).slice(0, MAX_SUGGESTION_REPORTS);
+  // The closed actions take their room first, sized with the longest ref each source can get ("R60#…").
+  const closed = closedActions(history, now);
+  const closedSize = () => serialize(closed.map(({ sources, ...item }) => ({ ...item, evidence: sources.map(source => source.findingId === null ? "R60" : `R60#${source.findingId}`) }))).length;
+  while (closed.length && closedSize() > EARLIER_CHARACTERS) closed.pop();
+  const budget = DATA_CHARACTERS - (closed.length ? closedSize() + 12 : 0);
   const reports: SuggestionContextReport[] = [];
   let trimmed = false;
   for (const job of candidates) {
@@ -95,7 +129,7 @@ export function collectSuggestionContext(jobs: readonly InsightJob[], days: Over
     trimmed ||= report.strengths.length > 6 || report.nextActions.length > 6;
     let scale = 1;
     const text = (value: string, maximum: number) => { const result = safeText(value, Math.max(20, Math.floor(maximum * scale))); trimmed ||= result !== redactSecrets(value); return result; };
-    const makeRow = (): SuggestionContextReport => ({ ref, jobId: job.id, agentId: job.agentId, agentTitle: text(job.agentTitle, 240), projectName: text(job.projectName, 240), model: text(job.runner?.model ?? job.model, 240), at: new Date(stamp(job.updatedAt)).toISOString(),
+    const makeRow = (): SuggestionContextReport => ({ ref, jobId: job.id, agentId: job.agentId, agentTitle: text(job.agentTitle, 240), projectName: text(job.projectName, 240), model: text(job.runner?.model ?? job.model, 240), at: new Date(stamp(reportTime(job))).toISOString(),
       health: report.health, summary: text(report.summary, 1200),
       findings: report.findings.map(finding => ({ ref: `${ref}#${finding.id}`, id: finding.id, severity: finding.severity, category: finding.category, status: statusOf(job, finding.id),
         title: text(finding.title, 180), detail: text(finding.detail, 700), recommendation: text(finding.recommendation, 500) })),
@@ -103,9 +137,14 @@ export function collectSuggestionContext(jobs: readonly InsightJob[], days: Over
     let row = makeRow();
     // Escape-heavy report text must not consume the entire window and exclude a second valid report.
     while (serialize(row).length > 36000 && scale > 0.02) { scale *= 0.5; row = makeRow(); }
-    if (serialize({ aggregates, reports: [...reports, row] }).length > DATA_CHARACTERS) break;
+    if (serialize({ aggregates, reports: [...reports, row] }).length > budget) break;
     reports.push(row);
   }
+  const refOf = (source: SuggestionEvidence) => {
+    const report = reports.find(row => row.jobId === source.jobId);
+    return !report ? [] : source.findingId === null ? [report.ref] : report.findings.some(finding => finding.id === source.findingId) ? [`${report.ref}#${source.findingId}`] : [];
+  };
+  const earlier = closed.map(({ sources, ...item }) => ({ ...item, evidence: [...new Set(sources.flatMap(refOf))] }));
   const references: Record<string, SuggestionEvidence> = {};
   for (const report of reports) {
     const base = { jobId: report.jobId, agentId: report.agentId, agentTitle: report.agentTitle, projectName: report.projectName };
@@ -115,7 +154,7 @@ export function collectSuggestionContext(jobs: readonly InsightJob[], days: Over
   const eligible = reports.length >= 2;
   return { window: { days, from: new Date(from).toISOString(), to: new Date(now).toISOString(), reports: reports.length,
     findings: reports.reduce((sum, report) => sum + report.findings.length, 0), agents: new Set(reports.map(report => report.agentId)).size, ...windowClock(zone, now) },
-    basis: reports.map(report => report.jobId), parentJob: newest[0] ?? null, reports, references, aggregates,
+    basis: reports.map(report => report.jobId), parentJob: newest[0] ?? null, reports, earlier, references, aggregates,
     truncated: trimmed || reports.length < newest.length, eligible,
     reason: eligible ? t("serverInsightSuggestions.m001", { value1: reports.length, value2: new Set(reports.map(report => report.agentId)).size }) : t("serverInsightSuggestions.m002", { days: days, value2: reports.length }) };
 }
@@ -124,9 +163,11 @@ export let SUGGESTION_SYSTEM_PROMPT = t("serverInsightSuggestions.m003", { langu
 export function buildSuggestionPrompt(context: SuggestionContext, options: { compact?: boolean } = {}): string {
   const instructions = [SUGGESTION_SYSTEM_PROMPT,
     t("serverInsightSuggestions.m004"),
+    t("serverInsightSuggestions.m016"),
     t("serverInsightSuggestions.m005", { language: currentLanguage(), languageName: languageName() }),
     t("serverInsightSuggestions.m006"),
     t("serverInsightSuggestions.m007"),
+    context.earlier.length ? t("serverInsightSuggestions.m015") : "",
     t("serverInsightSuggestions.m008"),
     t("serverInsightSuggestions.m009"),
     t("serverInsightSuggestions.m010"),
@@ -136,7 +177,9 @@ export function buildSuggestionPrompt(context: SuggestionContext, options: { com
   const reports = options.compact ? context.reports.map(report => ({ ...report, summary: compactText(report.summary, 500),
     findings: report.findings.map(finding => ({ ...finding, detail: compactText(finding.detail, 260), recommendation: compactText(finding.recommendation, 220) })),
     strengths: report.strengths.map(value => compactText(value, 180)), nextActions: report.nextActions.map(value => compactText(value, 180)) })) : context.reports;
-  const prompt = `${instructions}\n\n<reports_data>${serialize({ window: context.window, aggregates: context.aggregates, truncated: context.truncated || !!options.compact, reports })}</reports_data>`;
+  const earlier = options.compact ? context.earlier.map(item => ({ ...item, why: compactText(item.why, 160) })) : context.earlier;
+  const prompt = `${instructions}\n\n<reports_data>${serialize({ window: context.window, aggregates: context.aggregates, truncated: context.truncated || !!options.compact,
+    ...(earlier.length ? { earlier } : {}), reports })}</reports_data>`;
   if (prompt.length > MAX_SUGGESTION_PROMPT_CHARACTERS) throw new Error(t("serverInsightSuggestions.m012"));
   return prompt;
 }
@@ -219,7 +262,7 @@ export function parseSuggestionText(output: string, references: References): { r
   const parsed = suggestionReportSchema.safeParse(redactStrings(normalize(data)));
   if (!parsed.success) throw new InsightReportError(`${t("serverInsightSuggestions.m013")} ${schemaIssues(parsed.error)}`, usage);
   const known = (refs: string[]) => knownRefs(refs, references);
-  const report = parsed.data;
+  const report = parsed.data, written = report.actions.length;
   const actionIds = new Set<string>(), themeIds = new Set<string>();
   report.themes = report.themes.flatMap(theme => {
     const evidence = known(theme.evidence);
@@ -231,7 +274,8 @@ export function parseSuggestionText(output: string, references: References): { r
     if (!evidence.length || actionIds.has(action.id) || !(action.steps.some(step => step.trim()) || action.instruction?.trim() || action.task?.trim())) return [];
     actionIds.add(action.id); return [{ ...action, evidence }];
   });
-  if (!report.actions.length) throw new InsightReportError(t("serverInsightSuggestions.m014"), usage);
+  // No action is an answer (#66): nothing new to change. Actions that all lacked a real ref or any content are not.
+  if (written && !report.actions.length) throw new InsightReportError(t("serverInsightSuggestions.m014"), usage);
   const refs = new Set([...report.themes.flatMap(theme => theme.evidence), ...report.actions.flatMap(action => action.evidence)]);
   return { report, evidence: Object.fromEntries([...refs].map(ref => [ref, { ...references[ref] }])), usage };
 }

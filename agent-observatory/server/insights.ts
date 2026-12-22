@@ -18,7 +18,7 @@ import { turnRead } from "./lifecycle-hub";
 import { hookTimeline, isTurnStart, turnTimeline } from "./turn-timeline";
 import { getInsightOverview, getInsightSuggestions, startInsightSuggestions, cancelInsightSuggestions, setActionFeedback,
   suggestionReportSchema, type OverviewDays, type SuggestionJob, type ActionFeedback } from "../shared/insight-overview";
-import { buildInsightOverview, getSuggestionTiming, summarizeSuggestion } from "./insight-overview";
+import { buildInsightOverview, getSuggestionTiming, reportTime, summarizeSuggestion } from "./insight-overview";
 import { collectSuggestionContext, buildSuggestionPrompt, parseSuggestionText, suggestionZone, windowClock, SUGGESTION_SYSTEM_PROMPT, type SuggestionClock } from "./insight-suggestions";
 import { SuggestionStorage, retainSuggestionJobs } from "./insight-suggestions-storage";
 
@@ -186,7 +186,8 @@ export class InsightManager {
   async feedback(jobId: string, findingId: string, status: FindingFeedback["status"]) {
     await this.ready; const job = this.jobs.find(item => item.id === jobId);
     if (!job?.report?.findings.some(finding => finding.id === findingId)) throw new Error(t("serverInsights.m009"));
-    this.update(jobId, { findingFeedback: { ...job.findingFeedback, [findingId]: { status, updatedAt: this.iso() } } }); await this.persist();
+    // Feedback moves updatedAt; a report from before completedAt keeps the time it was written (#66).
+    this.update(jobId, { completedAt: reportTime(job), findingFeedback: { ...job.findingFeedback, [findingId]: { status, updatedAt: this.iso() } } }); await this.persist();
     return structuredClone(this.decorate(this.jobs.find(item => item.id === jobId)!));
   }
   async configure(input: boolean | { autoEnabled?: boolean; runner?: InsightRunner }) {
@@ -320,7 +321,7 @@ export class InsightManager {
         if (!trajectory.coverage.complete || request.sampled) { parsed.report.limitations = [...parsed.report.limitations.slice(0, 7), t("serverInsights.m036", { value1: request.evidence.length })]; if (parsed.report.confidence === "high") parsed.report.confidence = "medium"; }
         const cited = new Set(parsed.report.findings.flatMap(finding => finding.evidence));
         const evidence = request.evidence.filter(row => cited.has(row.ref)).slice(0, 80).map(row => ({ ref: row.ref, at: row.at, kind: row.kind.slice(0, 100), toolName: row.toolName?.slice(0, 200) ?? null, text: excerptText(row.text, 2000).text }));
-        this.update(job.id, { status: "completed", stage: t("serverInsights.m037"), report: parsed.report, evidence, usage: parsed.usage, error: null });
+        this.update(job.id, { status: "completed", stage: t("serverInsights.m037"), report: parsed.report, evidence, usage: parsed.usage, error: null, completedAt: this.iso() });
         delete this.cooldowns[job.agentId]; this.cooldowns[job.agentId] = { fingerprint, analyzedAt: this.iso(), reportId: job.id, source };
         if (getSuggestionTiming({ jobs: this.jobs, suggestionJobs: this.suggestionJobs, autoEnabled: this.settings.autoEnabled, now: this.now() }).ready)
           await this.suggest(entry.paseo, 7, undefined, "auto").catch(() => {});
@@ -372,7 +373,8 @@ export class InsightManager {
     const abort = new AbortController(); this.current = { id: job.id, abort };
     try {
       this.updateSuggestion(job.id, { status: "collecting", stage: t("serverInsights.m046") });
-      const context = collectSuggestionContext(this.jobs, job.window.days, this.now(), entry.clock);
+      // Earlier sets' actions the user marked done or dismissed go into the prompt, so it does not suggest them again (#66).
+      const context = collectSuggestionContext(this.jobs, job.window.days, this.now(), entry.clock, this.suggestionJobs);
       this.updateSuggestion(job.id, { window: context.window, basis: context.basis });
       if (!context.eligible) { this.updateSuggestion(job.id, { status: "skipped", stage: context.reason }); return; }
       if (this.cleanup) await abortable(this.cleanup, abort.signal);

@@ -12,9 +12,21 @@ const severityOrder = { high: 0, medium: 1, low: 2 };
 const healthOrder = { blocked: 0, watch: 1, healthy: 2 };
 const compareText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const timestamp = (value: string) => { const result = Date.parse(value); return Number.isFinite(result) ? result : 0; };
+/**
+ * When a report was written (#66). Writing a finding's feedback moves the job's `updatedAt`, which put an old report back
+ * into the windows and counted it as new, so those read this instead: `completedAt`; for a report written before it
+ * existed, `updatedAt` while no feedback has moved it, else the capture of its source (or its creation, never after
+ * `updatedAt`), which precedes the report only by the analysis's run time.
+ */
+export function reportTime(job: Pick<InsightJob, "completedAt" | "createdAt" | "updatedAt" | "source" | "findingFeedback">): string {
+  if (job.completedAt) return job.completedAt;
+  if (!Object.keys(job.findingFeedback ?? {}).length) return job.updatedAt;
+  const started = job.source?.capturedAt ?? job.createdAt, at = Date.parse(started);
+  return Number.isFinite(at) && !(at > Date.parse(job.updatedAt)) ? started : job.updatedAt;
+}
 const latestCreated = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) => timestamp(b.createdAt) - timestamp(a.createdAt) || compareText(a.id, b.id);
-const latestUpdated = (a: InsightJob, b: InsightJob) => timestamp(b.updatedAt) - timestamp(a.updatedAt) || latestCreated(a, b);
-const latestReport = (a: InsightJob, b: InsightJob) => timestamp(b.createdAt) - timestamp(a.createdAt) || latestUpdated(a, b);
+const latestWritten = (a: InsightJob, b: InsightJob) => timestamp(reportTime(b)) - timestamp(reportTime(a)) || latestCreated(a, b);
+const latestReport = (a: InsightJob, b: InsightJob) => timestamp(b.createdAt) - timestamp(a.createdAt) || latestWritten(a, b);
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
 /** Display text only: never shorten an Agent, report, finding or suggestion identifier. */
@@ -77,18 +89,19 @@ export interface SuggestionTiming {
 export function getSuggestionTiming({ jobs, suggestionJobs, autoEnabled, now }: SuggestionTimingOptions): SuggestionTiming {
   const ordered = [...suggestionJobs].filter(job => timestamp(job.createdAt) <= now).sort(latestCreated);
   const latest = ordered[0], completed = ordered.find(job => job.status === "completed" && job.report), automatic = ordered.find(job => job.trigger === "auto");
-  const reports = jobs.filter(job => job.status === "completed" && job.report && Number.isFinite(Date.parse(job.updatedAt)) && timestamp(job.updatedAt) <= now);
+  // A report counts from when it was written: feedback written on an older report does not make it new (#66).
+  const reports = jobs.filter(job => job.status === "completed" && job.report && Number.isFinite(Date.parse(reportTime(job))) && timestamp(reportTime(job)) <= now);
   const since = (job: SuggestionJob | undefined) => {
     const basis = new Set(job?.basis ?? []), after = job ? timestamp(job.createdAt) : -Infinity;
     // Jobs can complete in the same clock tick as the suggestion starts. Its recorded basis distinguishes the
     // already-read reports from later completions without dropping all equal-timestamp reports.
-    return reports.filter(report => timestamp(report.updatedAt) >= after && !basis.has(report.id)).sort(latestUpdated);
+    return reports.filter(report => timestamp(reportTime(report)) >= after && !basis.has(report.id)).sort(latestWritten);
   };
   const fresh = since(latest), reportsSinceSuggestions = since(completed).length;
   if (!autoEnabled || fresh.length < 3 || ordered.some(job => ACTIVE.has(job.status))) return { reportsSinceSuggestions, reportsSinceLatestJob: fresh.length, nextSuggestionAt: null, ready: false };
   // The earliest three fresh reports establish eligibility. Never use `now` in the returned deadline: polling must
   // keep the same revision after this deadline passes, until the queue or source reports actually change.
-  const thirdAt = timestamp(fresh[fresh.length - 3].updatedAt);
+  const thirdAt = timestamp(reportTime(fresh[fresh.length - 3]));
   const due = Math.max(thirdAt, automatic ? timestamp(automatic.createdAt) + AUTO_SUGGESTION_COOLDOWN_MS : -Infinity);
   return { reportsSinceSuggestions, reportsSinceLatestJob: fresh.length, nextSuggestionAt: new Date(due).toISOString(), ready: due <= now };
 }
@@ -123,9 +136,10 @@ function fitOverview(data: InsightOverview): void {
 export function buildInsightOverview(options: BuildInsightOverviewOptions): InsightOverviewResponse {
   const { jobs, suggestionJobs, autoEnabled, runnerLabel, now, days, utcOffsetMinutes } = options;
   const range = getInsightWindow(options);
-  const inWindow = (job: InsightJob) => { const at = Date.parse(job.updatedAt); return at >= range.startAt && at < range.endAt && at <= now; };
-  // Feedback changes updatedAt, so report creation order chooses each Agent's current analysis. The requested
-  // window and daily history still use updatedAt; ties use updatedAt then id for deterministic snapshots.
+  // A report is in the window, on its day and in "last" times by when it was written, not by when its feedback last
+  // changed (#66); a failed run, without feedback, by when it ended. Report creation order chooses each Agent's current
+  // analysis; ties use the time it was written, then creation and id, for deterministic snapshots.
+  const inWindow = (job: InsightJob) => { const at = Date.parse(reportTime(job)); return at >= range.startAt && at < range.endAt && at <= now; };
   const reports = jobs.filter(job => job.status === "completed" && job.report && inWindow(job)).sort(latestReport);
   const daily = range.dayKeys.map(day => ({ day, healthy: 0, watch: 0, blocked: 0 }));
   const dailyByDay = new Map(daily.map(day => [day.day, day]));
@@ -143,16 +157,17 @@ export function buildInsightOverview(options: BuildInsightOverviewOptions): Insi
     totals[job.trigger]++; health[report.health]++;
     // The local day it finished on, with the offset in force then (a report from before a daylight-saving change too).
     // A zone that falls back across midnight can put the window's first hour on the day before: it counts in the totals only.
-    const day = dailyByDay.get(statsDayText(statsLocalDay(timestamp(job.updatedAt), range.zone)));
+    const written = reportTime(job);
+    const day = dailyByDay.get(statsDayText(statsLocalDay(timestamp(written), range.zone)));
     if (day) day[report.health]++;
     let project = projectByName.get(job.projectName);
-    if (!project) { project = { name: clip(job.projectName, 240), reports: 0, openFindings: 0, highOpen: 0, blocked: 0, lastAt: boundedDate(job.updatedAt) }; projectByName.set(job.projectName, project); }
-    if (timestamp(job.updatedAt) > timestamp(project.lastAt)) project.lastAt = boundedDate(job.updatedAt);
+    if (!project) { project = { name: clip(job.projectName, 240), reports: 0, openFindings: 0, highOpen: 0, blocked: 0, lastAt: boundedDate(written) }; projectByName.set(job.projectName, project); }
+    if (timestamp(written) > timestamp(project.lastAt)) project.lastAt = boundedDate(written);
     project.reports++; if (report.health === "blocked") project.blocked++;
     let agent = agentById.get(job.agentId);
     if (!agent) {
       agent = { agentId: job.agentId, title: clip(job.agentTitle, 240), projectName: clip(job.projectName, 240), reports: 0,
-        health: report.health, openFindings: 0, highOpen: 0, lastJobId: job.id, lastAt: boundedDate(job.updatedAt) };
+        health: report.health, openFindings: 0, highOpen: 0, lastJobId: job.id, lastAt: boundedDate(written) };
       agentById.set(job.agentId, agent); latestByAgent.set(job.agentId, job);
     }
     agent.reports++;
@@ -176,7 +191,7 @@ export function buildInsightOverview(options: BuildInsightOverviewOptions): Insi
       if (job.id.length > 128 || job.agentId.length > 256 || finding.id.length > 80) continue;
       findings.push({ jobId: job.id, findingId: finding.id, agentId: job.agentId, agentTitle: clip(job.agentTitle, 240),
         projectName: clip(job.projectName, 240), title: clip(finding.title, 180), category: finding.category,
-        severity: finding.severity, status: "open", at: boundedDate(job.updatedAt) });
+        severity: finding.severity, status: "open", at: boundedDate(reportTime(job)) });
     }
   }
   totals.agents = agentById.size; totals.projects = projectByName.size;

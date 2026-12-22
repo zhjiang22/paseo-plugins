@@ -2056,6 +2056,24 @@ test("智能分析总览 writes suggestions on demand and shows progress, failur
   await noHorizontalOverflow(page);
 });
 
+test("智能分析总览 shows a suggestion set with nothing new to change as such, without the open/all filter (#66)", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await open(page, testInfo, "insights-nothing-new");
+  await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+  await expect(page.getByText("上次的建议都已完成，近几天没有新的改进点", { exact: true })).toBeVisible();
+  await expect(page.getByText("没有新的改进建议", { exact: true })).toBeVisible();
+  await expect(page.getByText("模型在这些报告里没有找到需要新改动的地方。你标为已完成或忽略的建议，没有新的依据不会再提。", { exact: true })).toBeVisible();
+  // Not "all handled": there was nothing to handle, so neither that state nor the filter shows.
+  await expect(page.getByText("建议都处理完了", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tablist", { name: "建议筛选", exact: true })).toHaveCount(0);
+  // The rest of the set still shows.
+  await expect(page.getByText("反复出现的问题", { exact: true })).toBeVisible();
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "insights-nothing-new");
+  expect(errors).toEqual([]);
+});
+
 test("分析设置 picks a profile or another model, and the Agent's 分析 tab can run once with a different model", async ({ page }, testInfo) => {
   await open(page, testInfo);
   await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();

@@ -83,7 +83,8 @@ export const insightSourceSchema = z.object({
 export const findingFeedbackSchema = z.object({ status: z.enum(["open", "resolved", "false_positive"]), updatedAt: z.string() });
 export const insightJobSchema = z.object({
   id: z.string(), agentId: z.string(), agentTitle: z.string(), projectName: z.string(),
-  createdAt: z.string(), updatedAt: z.string(),
+  /** `updatedAt` also moves when a finding's feedback is written; `completedAt` is when the report was written (#66). */
+  createdAt: z.string(), updatedAt: z.string(), completedAt: z.string().optional(),
   status: z.enum(["queued", "collecting", "analyzing", "completed", "failed", "canceled", "skipped"]),
   trigger: z.enum(["manual", "auto"]), stage: z.string(),
   eligibility: z.object({ eligible: z.boolean(), turnCount: z.number(), toolCount: z.number(), reason: z.string() }).nullable(),

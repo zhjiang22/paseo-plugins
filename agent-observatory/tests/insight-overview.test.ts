@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { getInsightOverview, suggestionJobSchema, suggestionSummarySchema, type SuggestionJob, type SuggestionReport } from "../shared/insight-overview";
 import { insightJobSchema, type InsightJob, type InsightReport } from "../shared/insights";
-import { AUTO_SUGGESTION_COOLDOWN_MS, MAX_OVERVIEW_BYTES, buildInsightOverview, getInsightWindow, getSuggestionTiming, summarizeSuggestion, type BuildInsightOverviewOptions } from "../server/insight-overview";
+import { AUTO_SUGGESTION_COOLDOWN_MS, MAX_OVERVIEW_BYTES, buildInsightOverview, getInsightWindow, getSuggestionTiming, reportTime, summarizeSuggestion, type BuildInsightOverviewOptions } from "../server/insight-overview";
 
 const now = Date.parse("2026-09-23T12:00:00Z"), at = new Date(now).toISOString();
 const finding = (id: string, severity: "high" | "medium" | "low" = "high", category: InsightReport["findings"][number]["category"] = "failure"): InsightReport["findings"][number] => ({
@@ -84,7 +84,7 @@ test("revision ignores polling time and array order but follows feedback, settin
   assert.equal(full(base({ jobs: [...jobs, { ...outside, status: "failed", report: null }] })).revision, first.revision);
 });
 
-test("feedback on an older report preserves the latest analysis and follows updatedAt for daily counts", () => {
+test("feedback on an older report preserves the latest analysis and counts it on the day it was written (#66)", () => {
   const older = job("older", { agentId: "a", createdAt: "2026-09-19T08:00:00Z", updatedAt: at });
   older.report!.health = "blocked";
   older.report!.findings = [finding("historical-open"), finding("historical-resolved")];
@@ -95,12 +95,48 @@ test("feedback on an older report preserves the latest analysis and follows upda
   assert.equal(result.agents[0].lastJobId, "newer"); assert.equal(result.agents[0].health, "watch");
   assert.deepEqual(result.findings.map(value => value.findingId), ["current"]);
   assert.equal(result.totals.openFindings, 1); assert.equal(result.totals.highOpen, 0); assert.equal(result.totals.resolvedFindings, 1);
-  assert.equal(result.daily[6].blocked, 1); assert.equal(result.daily[5].watch, 1); assert.equal(result.projects[0].lastAt, at);
+  // Its feedback (today) moved updatedAt; the report still counts on 09-19, when it was written (a legacy job: its creation).
+  assert.equal(result.daily[2].blocked, 1); assert.equal(result.daily[6].blocked, 0); assert.equal(result.daily[5].watch, 1); assert.equal(result.projects[0].lastAt, "2026-09-22T09:00:00.000Z");
+  const recorded = full(base({ jobs: [{ ...older, completedAt: "2026-09-20T08:05:00Z" }, newer] }));
+  assert.equal(recorded.daily[3].blocked, 1); assert.equal(recorded.daily[2].blocked, 0);
   assert.equal(full({ ...options, jobs: [newer, older] }).revision, result.revision);
   const tied = { ...newer, id: "a-tie" };
   const tieResult = full(base({ jobs: [newer, tied] }));
   assert.equal(tieResult.agents[0].lastJobId, "a-tie");
   assert.equal(full(base({ jobs: [tied, newer] })).revision, tieResult.revision);
+});
+
+test("a report's time is when it was written: completedAt, else updatedAt until feedback moved it, else its capture or creation (#66)", () => {
+  const legacy = job("legacy", { createdAt: "2026-09-10T08:00:00Z", updatedAt: "2026-09-10T08:03:00Z" });
+  assert.equal(reportTime(legacy), "2026-09-10T08:03:00Z");
+  assert.equal(reportTime({ ...legacy, completedAt: "2026-09-10T08:02:00Z", updatedAt: at, findingFeedback: { f1: { status: "resolved", updatedAt: at } } }), "2026-09-10T08:02:00Z");
+  const moved = { ...legacy, updatedAt: at, findingFeedback: { f1: { status: "resolved" as const, updatedAt: at } } };
+  assert.equal(reportTime(moved), "2026-09-10T08:00:00Z");
+  const source = { epoch: "e", endSeq: 4, capturedAt: "2026-09-10T08:01:00Z", userTurns: 3, lastTurnId: null, observedTurnCounter: 3 };
+  assert.equal(reportTime({ ...moved, source }), "2026-09-10T08:01:00Z");
+  // Never after updatedAt, and never an unreadable time when updatedAt is one.
+  assert.equal(reportTime({ ...moved, createdAt: "2026-09-24T00:00:00Z" }), at);
+  assert.equal(reportTime({ ...moved, createdAt: "unknown" }), at);
+  assert.ok(insightJobSchema.safeParse({ ...legacy, completedAt: at }).success);
+});
+
+test("a finding's feedback neither brings an older report back into the window nor makes it new for automatic suggestions (#66)", () => {
+  const resolvedNow = { f1: { status: "resolved" as const, updatedAt: at } };
+  // Written ten days ago; the user resolved a finding today, which moved updatedAt to now.
+  const recorded = job("recorded", { createdAt: "2026-09-13T08:00:00Z", completedAt: "2026-09-13T08:04:00Z", updatedAt: at, findingFeedback: resolvedNow });
+  const legacy = job("legacy", { createdAt: "2026-09-13T09:00:00Z", updatedAt: at, findingFeedback: resolvedNow });
+  const overview = full(base({ jobs: [recorded, legacy] }));
+  assert.equal(overview.totals.reports, 0); assert.equal(overview.totals.resolvedFindings, 0); assert.deepEqual(overview.daily.map(value => value.watch), [0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(full(base({ jobs: [recorded, legacy], days: 30 })).totals.reports, 2);
+  // Three reports read by the last set, written before it, get feedback after it: none of them is new.
+  const previous = suggestion("previous", { createdAt: "2026-09-22T12:00:00Z", basis: [] });
+  const reports = [1, 2, 3].map(index => job(`old${index}`, { createdAt: "2026-09-21T08:00:00Z", completedAt: `2026-09-21T08:0${index}:00Z`, updatedAt: at, findingFeedback: resolvedNow }));
+  const timing = getSuggestionTiming({ jobs: reports, suggestionJobs: [previous], autoEnabled: true, now });
+  assert.equal(timing.reportsSinceSuggestions, 0); assert.equal(timing.ready, false); assert.equal(timing.nextSuggestionAt, null);
+  // Reports written after the set still are, due when the third of them was written, not when their feedback was.
+  const fresh = [1, 2, 3].map(index => job(`new${index}`, { completedAt: `2026-09-23T0${index}:00:00Z`, updatedAt: at, findingFeedback: resolvedNow }));
+  const ready = getSuggestionTiming({ jobs: [...reports, ...fresh], suggestionJobs: [previous], autoEnabled: true, now });
+  assert.equal(ready.reportsSinceSuggestions, 3); assert.equal(ready.ready, true); assert.equal(ready.nextSuggestionAt, "2026-09-23T03:00:00.000Z");
 });
 
 test("completed suggestions and active jobs are separate and feedback changes open action counts", () => {

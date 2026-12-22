@@ -201,9 +201,10 @@ export function parseGrokUsage(content: string, file: LogFile, sink: CallSink): 
  * A message still streaming has no
  * completed time and is not a call yet; an all-zero one (aborted) never is. A message is keyed by its id — the same
  * one a legacy file and its migrated database row carry, so both backends count it once. A session with a parent
- * (`session.parent_id`) is a sub-agent's.
+ * (`session.parent_id`) is a sub-agent's. `row`: what OpenCode's database says beside the message; a message without a
+ * working directory of its own (every 2.x one) then takes its session's, never an earlier row's.
  */
-export function parseOpendencodeMessage(message: ObjectValue, file: LogFile, sink: CallSink, subagent: boolean): void {
+export function parseOpendencodeMessage(message: ObjectValue, file: LogFile, sink: CallSink, subagent: boolean, row?: OpencodeRow): void {
   const time = object(message.time), at = stamp(time.completed), start = stamp(time.created);
   if (at === null) return;
   const tokens = object(message.tokens), cache = object(tokens.cache);
@@ -215,13 +216,15 @@ export function parseOpendencodeMessage(message: ObjectValue, file: LogFile, sin
   const state = file.state;
   state.sessionId = text(message.sessionID, 256) || state.sessionId;
   remember(state.sessions, state.sessionId);
-  const cwd = text(object(message.path).cwd, 4096);
-  if (cwd) state.cwd = cwd;
-  const call: LedgerCall = { key: callKey([file.source, id]), source: file.source, sessionId: state.sessionId, cwd: state.cwd,
+  const own = text(object(message.path).cwd, 4096);
+  if (own && !row) state.cwd = own;
+  const call: LedgerCall = { key: callKey([file.source, id]), source: file.source, sessionId: state.sessionId, cwd: row ? own || text(row.directory, 4096) : state.cwd,
     model: text(message.modelID, 240) || null, at, start: validStart(start, at), input, cacheWrite, cacheRead, output,
     reasoning, subagent };
-  emit(file, { call, forked: false }, start, sink);
+  emit(file, { call, forked: false, ...(row?.parent ? { parent: row.parent.slice(0, 256) } : {}), ...(row?.fresh ? { fresh: true } : {}) }, start, sink);
 }
+/** Beside a message in OpenCode's database: its session's directory and parent, and whether the ledger can never have counted it. */
+export interface OpencodeRow { directory: string; parent: string | null; fresh?: boolean }
 
 /** A legacy storage message file, one JSON document read whole: parsed, re-read by the reader when its size or mtime changes.
  *  The legacy tree carries no parent relation, so its messages count as top-level sessions of their own. */

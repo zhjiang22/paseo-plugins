@@ -55,7 +55,12 @@ export class TokenStore {
         addCall(this.data, call, previous, this.now());
         if (this.data.sessions.size > 5100) pruneData(this.data, this.now());
       }, onSettle: call => settleCall(this.data, call, this.now()), onChange: () => this.changed(),
-      onThread: (child, parent) => { if (noteThread(this.data, child, parent)) this.changed(); } });
+      onThread: (child, parent, source) => {
+        // OpenCode's links are only kept for sessions the ledger holds (`pruneData` drops the others'), so a database of tens of
+        // thousands of subagent sessions never pushes the other sources' links out of the map.
+        if (source === "opencode" && !this.data.sessions.has(sessionKey(source, child))) return;
+        if (noteThread(this.data, child, parent)) this.changed();
+      } });
     this.initialized = this.persistence.restore(this.ingester).then(async saved => {
       this.data = saved.data; this.change += saved.change;
       pruneData(this.data, this.now()); this.lastPrune = dayOf(this.now());

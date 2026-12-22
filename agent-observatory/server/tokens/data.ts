@@ -21,8 +21,8 @@ export interface TokenData {
   projectHours: Map<string, ProjectHour>; sessions: Map<string, SessionMeta>; recordHours: Map<number, RecordHour>;
   recent: Map<string, LedgerCall>; mutable: Map<string, LedgerCall>; earliestAt: number | null; latestAt: number | null;
   /**
-   * Codex subagent threads (`session_meta.source.subagent`) and dsh subagent sessions (header `origin: "subagent"`): child id →
-   * parent id. Calls keep their own
+   * Codex subagent threads (`session_meta.source.subagent`), dsh subagent sessions (header `origin: "subagent"`) and OpenCode ones
+   * (`parent_id`; only while the ledger holds the child session): child id → parent id. Calls keep their own
    * thread's session id (their dedupe keys and stored buckets never change); reads attribute a child to its root
    * session, which also covers threads counted before the parent was known.
    */
@@ -43,11 +43,11 @@ export function noteThread(data: TokenData, child: string, parent: string): bool
   return true;
 }
 /**
- * The session a call belongs to for attribution: a Codex subagent thread's, or a dsh subagent session's, top-level parent (a few
- * hops, cycle-safe).
+ * The session a call belongs to for attribution: a Codex subagent thread's, or a dsh or OpenCode subagent session's, top-level
+ * parent (a few hops, cycle-safe).
  */
 export function rootSession(data: Pick<TokenData, "threads">, source: TokenSource, sessionId: string): string {
-  if ((source !== "codex" && source !== "dsh" && source !== "antigravity") || !data.threads.size) return sessionId;
+  if ((source !== "codex" && source !== "dsh" && source !== "antigravity" && source !== "opencode") || !data.threads.size) return sessionId;
   let id = sessionId;
   for (let hop = 0; hop < 8; hop++) {
     const parent = data.threads.get(id);
@@ -213,7 +213,9 @@ export function pruneData(data: TokenData, now: number): void {
   }
   for (const [key, row] of data.days) if (row.at < oldest) data.days.delete(key);
   const retained = [...data.sessions.entries()].sort((a, b) => b[1].lastAt - a[1].lastAt).filter(([, row]) => row.lastAt >= cutoff).slice(0, 5000);
-  data.sessions = new Map(retained);
+  const dropped = data.sessions; data.sessions = new Map(retained);
+  // A link serves the rows of its session: with those gone, OpenCode's make room for the other sources' (MAX_THREADS).
+  for (const [key, row] of dropped) if (row.source === "opencode" && !data.sessions.has(key)) data.threads.delete(row.sessionId);
   for (const [key, row] of data.sessionHours) if (row.at < cutoff || !data.sessions.has(sessionKey(row.source, row.sessionId))) data.sessionHours.delete(key);
   for (const [key, row] of data.projectHours) if (row.at < cutoff) data.projectHours.delete(key);
   for (const at of data.recordHours.keys()) if (at < cutoff) data.recordHours.delete(at);

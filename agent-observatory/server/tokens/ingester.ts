@@ -5,7 +5,7 @@ import { setImmediate as yieldLoop } from "node:timers/promises";
 import { DROID_TURN_FILE, GROK_USAGE_FILE, initialParser, isCommandCodeLog, subagentParent } from "./parser";
 import { ANTIGRAVITY_TRANSCRIPT_FILE } from "./antigravity-parser";
 import { HERMES_DB_FILE, isHermesDb, readHermesStateDb } from "./hermes-db";
-import { isMimoDb, isOpendencodeDb, MIMO_DB_FILE, OPENCODE_DB_FILE, readOpendencodeDb } from "./opencode-db";
+import { isDatabaseBusy, isMimoDb, isOpendencodeDb, MIMO_DB_FILE, OPENCODE_DB_FILE, readOpendencodeDb } from "./opencode-db";
 import { readFirstLine, tailFile } from "./reader";
 import { isDshLedger, isDshLogName } from "./dsh-log";
 import { callKey } from "./values";
@@ -21,8 +21,11 @@ export interface IngesterOptions {
   /** A distinct next response closes the previous call; EOF stays open for later blocks. */
   onSettle?: (call: LedgerCall) => void;
   onChange?: () => void;
-  /** A Codex subagent thread and the thread that spawned it (repeated on every read of its rollout; cheap to ignore). */
-  onThread?: (child: string, parent: string) => void;
+  /**
+   * A Codex subagent thread and the thread that spawned it (repeated on every read of its rollout; cheap to ignore). OpenCode's
+   * database holds every session there ever was, so its subagent sessions are named only with a call the ledger counted.
+   */
+  onThread?: (child: string, parent: string, source: LogRoot["source"]) => void;
 }
 
 /**
@@ -30,6 +33,8 @@ export interface IngesterOptions {
  * re-writes old lines with their original timestamps), so it is dropped instead of being counted twice.
  */
 const SEEN_DAYS = 60;
+/** OpenCode's database locked by another process is read at the next poll; only a lock that lasts longer than this shows as the root's error. */
+const BUSY_GRACE_MS = 60_000;
 /** Session ids whose lost logs are remembered (`noteLoss`); past it the oldest go, and what they covered can no longer be vouched for. */
 const MAX_LOSSES = 20_000;
 
@@ -107,6 +112,8 @@ export class TokenIngester {
   private lossFloor: number;
   /** Roots this ingester has listed: one not listed later was lost (`rootLosses`); an optional root never there was not. */
   private readonly listedRoots = new Set<number>();
+  /** OpenCode databases found locked, and since when (`BUSY_GRACE_MS`). */
+  private readonly busySince = new Map<string, number>();
   private readonly now: () => number;
   private pending: Promise<void> = Promise.resolve();
   private closed = false;
@@ -383,7 +390,10 @@ export class TokenIngester {
   }
   private async read(file: LogFile, phase: "original" | "fork" | "all", progress = false): Promise<void> {
     const oldState = file.state, fresh = !file.imported && this.freshFiles.has(file.path);
-    const sink: CallSink = (call, previous, from, settled) => this.consume(call, previous, phase, settled, fresh, from);
+    const sink: CallSink = (candidate, previous, from, settled) => {
+      this.consume(candidate, previous, phase, settled, fresh || !!candidate.fresh, from);
+      if (candidate.parent && this.seen.has(candidate.call.key)) this.options.onThread?.(candidate.call.sessionId, candidate.parent, from.source);
+    };
     const onBytes = (bytes: number) => {
       this.diagnostics.bytesRead += bytes;
       if (progress) this.backfill.bytesDone = Math.min(this.backfill.bytes, this.backfill.bytesDone + bytes);
@@ -392,6 +402,7 @@ export class TokenIngester {
       // OpenCode's and MiMoCode's databases are not read as bytes: their rows are queried read-only (opencode-db).
       if (isOpendencodeDb(file) || isMimoDb(file)) {
         if (await readOpendencodeDb(file, sink, onBytes)) this.changed();
+        this.busySince.delete(file.path);
         return;
       }
       // Hermes's state database is queried read-only per closed session (hermes-db).
@@ -402,8 +413,14 @@ export class TokenIngester {
       // Read again from the start (replaced, cut short, rewritten): what was read of it before is gone, noted before the index takes
       // in the new file, so a marker read while this read goes never vouches for it (codex-obs-resume-recheck6-F1).
       if (await tailFile(file, sink, onBytes, lost => this.noteLoss(file, lost))) this.changed();
-    } catch (error) { const root = this.roots[file.root]; if (root) root.error = safeError(error); this.changed(); }
-    finally {
+    } catch (error) {
+      if (isOpendencodeDb(file) && isDatabaseBusy(error)) {
+        const since = this.busySince.get(file.path) ?? this.now();
+        this.busySince.set(file.path, since);
+        if (this.now() - since <= BUSY_GRACE_MS) return; // what was read before the lock stands; the next poll goes on from there
+      }
+      const root = this.roots[file.root]; if (root) root.error = safeError(error); this.changed();
+    } finally {
       if (file.state !== oldState && oldState.open?.accepted) this.options.onSettle?.(oldState.open.call);
       this.noteThread(file);
     }
@@ -436,7 +453,7 @@ export class TokenIngester {
   private noteThread(file: LogFile): void {
     const { threadId, parentThread } = file.state;
     // A Codex subagent thread, dsh subagent session, or Antigravity child conversation: the session that spawned it.
-    if ((file.source === "codex" || file.source === "dsh" || file.source === "antigravity") && threadId && parentThread) this.options.onThread?.(threadId, parentThread);
+    if ((file.source === "codex" || file.source === "dsh" || file.source === "antigravity") && threadId && parentThread) this.options.onThread?.(threadId, parentThread, file.source);
   }
   /**
    * Codex rollouts read before 2.13 were parsed without their subagent parent. Their first line (`session_meta`, at most

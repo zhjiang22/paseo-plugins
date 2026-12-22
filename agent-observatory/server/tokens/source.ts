@@ -8,7 +8,7 @@ import type { TokenCall, TokenCallSource } from "../token-source";
 import type { TokenIngester } from "./ingester";
 import { initialParser } from "./parser";
 import { validStart } from "./values";
-import { isMimoDb, isOpendencodeDb, readOpendencodeDb } from "./opencode-db";
+import { isDatabaseBusy, isMimoDb, isOpendencodeDb, readOpendencodeDb } from "./opencode-db";
 import { isHermesDb, readHermesStateDb } from "./hermes-db";
 import { tailFile } from "./reader";
 import { zcodeSessionIds } from "./zcode-reader";
@@ -305,7 +305,8 @@ export class LocalTokenCallSource implements TokenCallSource {
       return current;
     } catch (error) {
       const root = this.ingester.roots[file.root];
-      if (root) root.error = safeError(error);
+      // OpenCode's database locked for a moment is no error of the root (./ingester `BUSY_GRACE_MS`).
+      if (root && !(isOpendencodeDb(file) && isDatabaseBusy(error))) root.error = safeError(error);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") { this.drop(key); return null; }
       // This entry belongs only to this session set, including when a transient read failure uses the last snapshot.
       return previous ?? null;

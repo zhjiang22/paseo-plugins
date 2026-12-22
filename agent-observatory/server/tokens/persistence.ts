@@ -6,6 +6,7 @@ import { z } from "zod";
 import { MAX_TOKEN_ROOTS, TOKEN_SOURCES, tokenCountsSchema } from "../../shared/tokens";
 import { bucketKey, emptyData, MAX_THREADS, noteThread, projectHourKey, RECORD_DEPTH, sessionHourKey, sessionKey, type TokenData } from "./data";
 import type { TokenIngester } from "./ingester";
+import { MAX_OPEN_ROWS } from "./opencode-db";
 import { dayOf, safeError } from "./types";
 import { ensurePrivateDirectory } from "../paseo-home";
 
@@ -26,6 +27,8 @@ const parser = z.object({ sessionId: id, cwd, model, inputAt: time.nullable(), l
   metaSeen: z.boolean(), pendingRecord: z.boolean(), legacySessionId: id,
   // 2.13: a Codex rollout's own thread and the parent thread of a subagent rollout (null: not a subagent; absent: saved before 2.13).
   zcode: z.object({ row: count, signature: z.string().max(512), anchor: hash.optional() }).optional(),
+  // OpenCode 2: the read position in `session_message` (absent: that table was never read).
+  opencode: z.object({ row: count, anchor: z.tuple([count, hash]).nullable(), open: z.array(count).max(MAX_OPEN_ROWS), done: z.boolean() }).optional(),
   day: z.string().max(32).optional(),
   // Command Code: a fork's or clone's own start (its header's timestamp).
   forkedAt: time.optional(),

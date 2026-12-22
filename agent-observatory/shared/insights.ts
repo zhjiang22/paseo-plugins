@@ -49,23 +49,55 @@ export const insightSettingsSchema = z.object({
   cooldownHours: z.number().min(1).max(168),
   runner: insightRunnerSchema.default({ kind: "auto" }),
 });
+const findingSchema = z.object({
+  id: z.string().max(80),
+  severity: z.enum(["high", "medium", "low"]),
+  category: z.enum(["failure", "loop", "efficiency", "coordination", "quality"]),
+  title: z.string().max(180),
+  detail: z.string().max(4000),
+  evidence: z.array(z.string().max(300)).max(12),
+  recommendation: z.string().max(2500),
+});
+/** What a reviewer's reply must hold. This alone decides whether a reply is valid; the claims below never do. */
 export const insightReportSchema = z.object({
   summary: z.string().min(1).max(4000),
   health: z.enum(["healthy", "watch", "blocked"]),
   confidence: z.enum(["high", "medium", "low"]),
-  findings: z.array(z.object({
-    id: z.string().max(80),
-    severity: z.enum(["high", "medium", "low"]),
-    category: z.enum(["failure", "loop", "efficiency", "coordination", "quality"]),
-    title: z.string().max(180),
-    detail: z.string().max(4000),
-    evidence: z.array(z.string().max(300)).max(12),
-    recommendation: z.string().max(2500),
-  })).max(12),
+  findings: z.array(findingSchema).max(12),
   strengths: z.array(z.string().max(1500)).max(8),
   nextActions: z.array(z.string().max(1500)).max(8),
   limitations: z.array(z.string().max(1500)).max(8),
 });
+export const WEB_CLAIMS = { count: 8, text: 600, quote: 600 };
+const claimBasis = z.enum(["quote", "inferred", "unverified"]);
+/**
+ * The reply asked for when the evidence has web rows (#73): a finding also lists its web-based claims. Plain strings, "" for
+ * none, because a provider that enforces a schema takes every field as required. serverInsightAnalysis.m025 says the same in words.
+ */
+export const insightClaimsReportSchema = insightReportSchema.extend({ findings: z.array(findingSchema.extend({
+  claims: z.array(z.object({ text: z.string().max(WEB_CLAIMS.text), basis: claimBasis, ref: z.string().max(300), url: z.string().max(300), quote: z.string().max(WEB_CLAIMS.quote) })).max(WEB_CLAIMS.count),
+})).max(12) });
+/** A finding's web-based claims as the server checked them, and the pages they name, each page once (#73, server/web-evidence.ts). */
+export const findingWebSchema = z.object({
+  claims: z.array(z.object({
+    text: z.string().max(WEB_CLAIMS.text),
+    /** `quote`: the passage is in the recorded text of the page that `ref` fetched. That is all it says; it does not prove the claim. */
+    basis: claimBasis,
+    quote: z.string().max(WEB_CLAIMS.quote).nullable(),
+    ref: z.string().max(300).nullable(),
+    /** Index in `pages`. */
+    page: z.number().int().nonnegative().nullable(),
+  })).max(WEB_CLAIMS.count),
+  pages: z.array(z.object({
+    title: z.string().max(200), url: z.string().max(400),
+    /** Only an http(s) URL that is shown whole, neither masked nor cut, can be opened. */
+    link: z.boolean(),
+    /** The finding's rows that have this page: a search with its query, or a fetch (null). */
+    rows: z.array(z.object({ ref: z.string().max(300), query: z.string().max(300).nullable() })).max(20),
+  })).max(WEB_CLAIMS.count),
+});
+/** A stored report. Claims that do not read here (another version's) are left out; the report is not. */
+const storedReportSchema = insightReportSchema.extend({ findings: z.array(findingSchema.extend({ web: findingWebSchema.optional().catch(undefined) })).max(12) });
 /** Collected source excerpts matched to exact report references, not model-created quotations. */
 export const insightEvidenceSchema = z.object({
   ref: z.string().min(1).max(300),
@@ -89,7 +121,7 @@ export const insightJobSchema = z.object({
   trigger: z.enum(["manual", "auto"]), stage: z.string(),
   eligibility: z.object({ eligible: z.boolean(), turnCount: z.number(), toolCount: z.number(), reason: z.string() }).nullable(),
   coverage: z.object({ rows: z.number(), truncated: z.boolean(), oldestAt: z.string().nullable(), newestAt: z.string().nullable(), characters: z.number() }).nullable(),
-  report: insightReportSchema.nullable(),
+  report: storedReportSchema.nullable(),
   evidence: z.array(insightEvidenceSchema).max(80).optional(),
   /** Model id ("grok-4.7", "claude-opus-5-5[1m]" …) and thinking option; reports before 2.7 are always Grok 4.6/4.7 · xhigh. */
   model: z.string().min(1).max(240), effort: z.string().max(120).nullable(),
@@ -182,7 +214,8 @@ export type InsightProviderOption = z.infer<typeof insightProviderOptionSchema>;
 export type InsightModelOption = z.infer<typeof insightModelOptionSchema>;
 export type InsightRunners = z.infer<typeof listInsightRunners.output>;
 export type InsightJob = z.infer<typeof insightJobSchema>;
-export type InsightReport = z.infer<typeof insightReportSchema>;
+export type InsightReport = z.infer<typeof storedReportSchema>;
+export type FindingWeb = z.infer<typeof findingWebSchema>;
 export type InsightEvidence = z.infer<typeof insightEvidenceSchema>;
 export type InsightState = z.infer<typeof getInsightState.output>;
 export type InsightSource = z.infer<typeof insightSourceSchema>;

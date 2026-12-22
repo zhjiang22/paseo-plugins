@@ -9,7 +9,7 @@ Run `npm run preview:build` to build `preview/dist`. Run `node scripts/build-pre
 Query parameters:
 
 - `theme=light` (default is dark)
-- `scenario=empty`, `error`, `retained-error`, `loading`, `stale`, `truncated`, or `read-error` (a completion acknowledgement fails without changing native attention state); detail edge cases: `navigation-error`, `long-history`, `unknown-origin`, `insights-progress`, `insights-failed`
+- `scenario=empty`, `error`, `retained-error`, `loading`, `stale`, `truncated`, or `read-error` (a completion acknowledgement fails without changing native attention state); detail edge cases: `navigation-error`, `long-history`, `unknown-origin`, `insights-progress`, `insights-failed`, `insights-claims` (a finding with web-based claims, their passages and pages)
 - `archives=1` opens the independent archived-session page; normal overview always excludes archived records, including in all-time mode. Header/footer archive navigation switches between these same views.
 - `quotaPercent=remaining` starts with the display setting 额度百分比 on 剩余 (the Quota card and the 看板 chip say what is left); `palette=` one of the colour choices (`pastel`, `earth`, `colorblind`, `mono`, `theme`)
 - `hosts=several` gives the app five more hosts (`preview/hosts-fixture.js`: two online with sessions, one whose reads fail, one offline, one connecting) through stand-ins for Paseo's `useHosts()` and `getPaseoClient()`, so the board offers 所有主机; `hosts=many` gives it eleven online hosts. Without it the app knows this host only.

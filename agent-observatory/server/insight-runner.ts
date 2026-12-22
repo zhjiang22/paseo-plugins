@@ -251,7 +251,7 @@ const plainJsonProviders = new WeakMap<PaseoApi, Set<string>>();
  * Every helper's request: the prompt, then the JSON Schema its reply must match, in words. Paseo's Claude Code, Pi and
  * `extends: "acp"` clients take an output schema and drop it (#39), plugin ACP providers refuse it (#27), Codex and OpenCode
  * enforce it, and no snapshot says which a provider does: only the words reach every model. They add about 2.2k characters
- * to a suggestion request (3.5% of fifteen reports), 1.4k to a report's and 0.5k to a recap's.
+ * to a suggestion request (3.5% of fifteen reports), 1.4k to a report's (1.8k when it asks for web-based claims) and 0.5k to a recap's.
  */
 export function plainJsonPrompt(prompt: string, schema: z.ZodType): string {
   return `${prompt}\n\n${t("serverInsightRunner.m039", { schema: JSON.stringify(z.toJSONSchema(schema)) })}`;

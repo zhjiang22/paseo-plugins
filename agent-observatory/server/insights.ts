@@ -2,13 +2,14 @@ import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
 import type { PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { cancelInsight, getInsightState, getInsightReport, grokModelLabel, grokRunnerLabel, listInsightJobs, listInsightRunners, listInsightModels, insightReportSchema, setFindingFeedback, startInsight, updateInsightSettings,
+import { cancelInsight, getInsightState, getInsightReport, grokModelLabel, grokRunnerLabel, listInsightJobs, listInsightRunners, listInsightModels, setFindingFeedback, startInsight, updateInsightSettings,
   type FindingFeedback, type InsightJob, type InsightListState, type InsightSettings, type InsightRunner } from "../shared/insights";
 import type { SessionTrajectory, TrajectoryRow } from "../shared/trajectory";
 import { assessTrajectory, buildAnalysisRequest, InsightReportError, isUsefulInsightReport, parseGrokReport, redactSecrets, trajectoryFingerprint } from "./insight-analysis";
 import { excerptText } from "../shared/evidence";
 import { ANALYSIS_SYSTEM_PROMPT, findGrokBinary, GrokTurnLimitError, runGrokAnalysis } from "./grok-runner";
 import { abortable, fetchTrajectory } from "./trajectory";
+import { earlierWebRows } from "./web-evidence";
 import { telemetryDirectory } from "./telemetry";
 import { fitInsightReport, InsightStorage, retainInsightJobs, summarizeInsight, type InsightActivity, type InsightCooldown } from "./insight-storage";
 
@@ -285,8 +286,9 @@ export class InsightManager {
         const currentPrior = this.jobs.find(item => item.id === prior?.id) ?? prior;
         const unresolved = sameEpoch && currentPrior?.report ? currentPrior.report.findings.filter(finding => !["resolved", "false_positive"].includes(currentPrior.findingFeedback?.[finding.id]?.status ?? "open")) : [];
         const neededRefs = new Set(unresolved.flatMap(finding => finding.evidence));
+        const earlierWeb = earlierWebRows(prior?.report?.findings ?? [], trajectory.rows);
         const historicalEvidence: TrajectoryRow[] = (prior?.evidence ?? []).filter(row => neededRefs.has(row.ref)).slice(0, 40).map(row => ({
-          ref: row.ref, epoch: prior?.source?.epoch ?? "legacy", seqStart: 0, seqEnd: 0, at: row.at, turnId: null, kind: row.kind, text: row.text, toolName: row.toolName, toolStatus: null }));
+          ref: row.ref, epoch: prior?.source?.epoch ?? "legacy", seqStart: 0, seqEnd: 0, at: row.at, turnId: null, kind: row.kind, text: row.text, toolName: row.toolName, toolStatus: null, web: earlierWeb.get(row.ref) }));
         const source = { epoch: trajectory.coverage.epoch, endSeq: trajectory.coverage.endSeq ?? Math.max(0, sameEpoch ? after!.seq : 0, ...trajectory.rows.map(row => row.seqEnd)), capturedAt: trajectory.capturedAt,
           userTurns: eligibility.turnCount, lastTurnId: [...trajectory.rows].reverse().find(row => row.turnId)?.turnId ?? null,
           observedTurnCounter: baseline.turns, observedGeneration: baseline.generation };
@@ -298,8 +300,8 @@ export class InsightManager {
         if (plan.info.kind !== "grok") {
           const result = await runPaseoStructured<ReturnType<typeof parseGrokReport>>({ paseo: entry.paseo, plan,
             parent: { id: job.agentId, cwd: trajectory.agent.cwd ?? "", workspaceId: trajectory.agent.workspaceId, archived: !!trajectory.agent.archivedAt, title: trajectory.agent.title },
-            jobId: job.id, prompt: request.prompt, systemPrompt: ANALYSIS_SYSTEM_PROMPT, schema: insightReportSchema,
-            parse: text => parseGrokReport(text, request.references), signal: abort.signal, now: this.now,
+            jobId: job.id, prompt: request.prompt, systemPrompt: ANALYSIS_SYSTEM_PROMPT, schema: request.schema,
+            parse: text => parseGrokReport(text, request.references, request.web), signal: abort.signal, now: this.now,
             onSession: runner => { markInsightAgent(runner.sessionAgentId!); this.update(job.id, { runner }); },
             onRetry: () => this.update(job.id, { stage: t("serverInsights.m031") }) });
           parsed = { ...result.value, usage: result.usage };
@@ -307,10 +309,10 @@ export class InsightManager {
           if (abort.signal.aborted || this.closed) break;
           if (!this.binary) await this.refreshBinary();
           if (!this.binary) throw new Error(t("serverInsights.m032"));
-          const execution = this.run({ binary: this.binary, prompt: request.prompt, signal: abort.signal, model: plan.model, effort: plan.effort ?? undefined });
+          const execution = this.run({ binary: this.binary, prompt: request.prompt, schema: request.schema, signal: abort.signal, model: plan.model, effort: plan.effort ?? undefined });
           this.executions.add(execution); void execution.then(() => this.executions.delete(execution), () => this.executions.delete(execution));
           // A Grok turn limit (GrokTurnLimitError) is an InsightReportError too: it gets the same one compact retry (opus-F72).
-          try { const output = await abortable(execution, abort.signal); if (abort.signal.aborted || this.closed) break; parsed = parseGrokReport(output, request.references); break; }
+          try { const output = await abortable(execution, abort.signal); if (abort.signal.aborted || this.closed) break; parsed = parseGrokReport(output, request.references, request.web); break; }
           catch (error) { if (abort.signal.aborted || this.closed || !(error instanceof InsightReportError) || attempt > 0) throw error; priorUsage = error.usage; retried = true;
             this.update(job.id, { stage: error instanceof GrokTurnLimitError ? t("serverInsights.m033") : t("serverInsights.m034") });
             request = buildAnalysisRequest(trajectory, entry.question, { ...context, compact: true }); }

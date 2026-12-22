@@ -1,9 +1,10 @@
 import { t } from "../shared/text";
 import type { PaseoApi } from "./paseo-types";
-import type { SessionTrajectory, TrajectoryRow } from "../shared/trajectory";
+import type { SessionTrajectory, TrajectoryRow, WebPage, WebRow } from "../shared/trajectory";
 import { normalizeTimelinePage, object, projectTimelineRows, string, type TimelineCursor, type TimelineRow } from "../shared/timeline";
-import { excerptText } from "../shared/evidence";
+import { excerptParts, excerptText } from "../shared/evidence";
 import { isCredentialField, redactSecrets } from "./insight-analysis";
+import { isWebLink } from "./web-evidence";
 
 export interface TrajectoryOptions { limit?: number; maxCharacters?: number; signal?: AbortSignal; after?: TimelineCursor }
 /** Stop logical work immediately even when a host RPC cannot cancel its wire read. */
@@ -22,13 +23,22 @@ function dateOrNull(value: unknown): string | null {
 }
 /** How much of a web search's hits an excerpt keeps: a usual search returns 9 or 10, with titles and URLs well under these lengths. */
 const WEB_RESULTS = { count: 10, title: 200, url: 300 };
+const FETCH_URL = 400;
+/** Text from the web on one line, masked whole before it is cut, so that it cannot start an evidence line of its own. */
+function webLine(value: unknown, limit: number): { text: string; cut: boolean } {
+  const line = redactSecrets(string(value)).replace(/[\s\p{Cc}]+/gu, " ").trim(), cut = line.length > limit;
+  return { text: cut ? `${line.slice(0, limit - 1)}…` : line, cut };
+}
 /**
  * Summarize tool intent/result, not entire embedded source files and SDK payloads. Everything is masked before it is cut: each
  * string whole (redactSecrets), every string under a credential field name whole whatever it looks like (`AWS_SESSION_TOKEN`,
  * `password`), and the JSON of a structured value once more. A cut could part a value from its key, prefix or header, and JSON
  * escaping hides a value from the patterns.
+ *
+ * With `pageOf`, which numbers a URL as Paseo recorded it, a search with hits and a page fetch also say what they hold of the web
+ * (#73). The text is the same either way, and the URL itself goes nowhere else.
  */
-export function summarizeTrajectoryRow(row: TimelineRow): { text: string; truncated: boolean } {
+export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) => number): { text: string; truncated: boolean; web?: WebRow } {
   const item = row.item;
   if (typeof item.text === "string") return excerptText(redactSecrets(item.text), item.type === "reasoning" ? 1500 : 6000);
   if (typeof item.message === "string") return excerptText(redactSecrets(item.message), 6000);
@@ -47,17 +57,25 @@ export function summarizeTrajectoryRow(row: TimelineRow): { text: string; trunca
     const excerpt = excerptText(raw, limit); truncated ||= excerpt.truncated;
     lines.push(`${label}: ${excerpt.text}`);
   };
+  let web: WebRow | undefined;
   if (item.type === "tool_call") {
     const detail = object(item.detail);
+    // `shown`: the URL as the row's text has it. Only one that is still the recorded URL can be opened.
+    const webPage = (url: string, title: string, shown: string): WebPage[] => pageOf && url.trim() ? [{ page: pageOf(url), title, url: shown, link: shown === url && isWebLink(url) }] : [];
     add("tool", item.name, 180); add("status", item.status, 30); add("kind", detail.type, 40);
     add("command", detail.command, 1400); add("cwd", detail.cwd, 300); add("file", detail.filePath, 400);
-    add("query", detail.query, 600); add("url", detail.url, 400); add("task", detail.description, 600);
+    add("query", detail.query, 600); add("url", detail.url, FETCH_URL); add("task", detail.description, 600);
     add("exitCode", detail.exitCode, 40);
     add("error", item.error, 1200);
     const input = detail.input ?? item.input ?? item.arguments;
     if (input !== undefined && !detail.command) add("input", input, 1200);
     const found = detail.output ?? detail.result ?? detail.log ?? detail.content ?? detail.text, output = typeof found === "string" ? redactSecrets(found) : found;
-    add("output", output, item.status === "failed" || item.error ? 2800 : 2000);
+    const room = item.status === "failed" || item.error ? 2800 : 2000;
+    add("output", output, room);
+    // OpenCode's webfetch reaches the timeline without a detail type of its own.
+    const opened = string(detail.type === "fetch" ? detail.url : /^web_?fetch$/i.test(string(item.name)) ? object(input).url : "");
+    const fetched = webPage(opened, "", webLine(opened, FETCH_URL).text);
+    if (fetched.length) web = { query: null, pages: fetched, text: typeof output === "string" ? excerptParts(redactSecrets(output), room) : [] };
     if (typeof output === "string" && output.length > 2000) {
       const signals: string[] = [];
       for (const match of output.matchAll(/^.*(?:error|failed|exception|traceback|assertion|permission denied|timed?\s*out|exit code|失败|错误|拒绝).*$/gmi)) { // i18n-ignore: Match original Chinese provider/user text; this is parser data.
@@ -65,25 +83,26 @@ export function summarizeTrajectoryRow(row: TimelineRow): { text: string; trunca
       }
       add("errorSignals", signals.join("\n"), 1100);
     }
-    // The pages a web search returned, one line each, so that a title from the web cannot start an evidence line of its own.
-    const oneLine = (value: unknown, limit: number) => {
-      const line = redactSecrets(string(value)).replace(/[\s\p{Cc}]+/gu, " ").trim(), cut = line.length > limit; truncated ||= cut;
-      return cut ? `${line.slice(0, limit - 1)}…` : line;
-    };
+    // The pages a web search returned, one line each.
+    const oneLine = (value: unknown, limit: number) => { const { text, cut } = webLine(value, limit); truncated ||= cut; return text; };
     // A page counts once, where it first appears, by the exact URL Paseo recorded: masked or cut, two pages can look alike.
     const seen = new Set<unknown>();
     const hits = (Array.isArray(detail.webResults) ? detail.webResults : []).map(object).filter(hit => string(hit.title) || string(hit.url))
       .filter(({ url }) => !string(url).trim() || !seen.has(url) && seen.add(url));
     truncated ||= hits.length > WEB_RESULTS.count;
     // Paseo repeats the URL as the title of a page that has none.
-    for (const hit of hits.slice(0, WEB_RESULTS.count)) add("webResult",
-      [hit.title === hit.url ? "" : oneLine(hit.title, WEB_RESULTS.title), oneLine(hit.url, WEB_RESULTS.url)].filter(Boolean).join(" | "));
+    const pages = hits.slice(0, WEB_RESULTS.count).flatMap(hit => {
+      const title = hit.title === hit.url ? "" : oneLine(hit.title, WEB_RESULTS.title), url = oneLine(hit.url, WEB_RESULTS.url);
+      add("webResult", [title, url].filter(Boolean).join(" | "));
+      return webPage(string(hit.url), title, url);
+    });
+    if (pages.length) web = { query: webLine(detail.query, 300).text, pages, text: [] };
     add("diff", detail.unifiedDiff, 800);
     if (detail.oldString !== undefined || detail.newString !== undefined) add("edit", { old: detail.oldString, next: detail.newString }, 800);
     if (!lines.length) add("data", item, 3000);
   } else add(item.type, item.type === "todo" ? item.items : item.data ?? item, 5000);
   const summary = excerptText(lines.join("\n"), 6000);
-  return { text: summary.text, truncated: truncated || summary.truncated };
+  return { text: summary.text, truncated: truncated || summary.truncated, ...(web ? { web } : {}) };
 }
 function mergePageRows(existing: TimelineRow[], incoming: TimelineRow[]): TimelineRow[] {
   const byKey = new Map(existing.map(row => [row.key, row]));
@@ -113,6 +132,8 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
   let coveredEndSeq: number | undefined;
   const reasons: string[] = [];
   const visited = new Set<string>();
+  // Pages are told apart by the exact URL Paseo recorded, masked or cut in the text or not. The URLs end with this read.
+  const urls = new Map<string, number>(), pageOf = (url: string) => urls.get(url) ?? (urls.set(url, urls.size + 1), urls.size);
   for (;;) {
     let payload: unknown;
     try {
@@ -134,11 +155,11 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
     }
     epoch = page.epoch;
     const compactRows = projectTimelineRows(page.rows).map(row => {
-      const summary = summarizeTrajectoryRow(row); truncated ||= summary.truncated;
+      const summary = summarizeTrajectoryRow(row, pageOf); truncated ||= summary.truncated;
       const item = row.item;
       // Keep only bounded evidence while walking older pages, not megabytes of
       // nested source-code strings inside each original tool payload.
-      return { ...row, item: { type: item.type, text: summary.text,
+      return { ...row, item: { type: item.type, text: summary.text, ...(summary.web ? { web: summary.web } : {}),
         ...(item.name !== undefined ? { name: item.name } : {}),
         ...(item.callId !== undefined ? { callId: item.callId } : {}),
         ...(item.status !== undefined ? { status: item.status } : {}),
@@ -166,7 +187,7 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
   // A huge recent shell script must not crowd earlier user instructions out.
   const evidence: TrajectoryRow[] = [];
   let characters = 0;
-  const summaries = rows.map(summarizeTrajectoryRow);
+  const summaries = rows.map(row => summarizeTrajectoryRow(row));
   const weights = rows.map(row => row.item.type === "user_message" || row.item.type === "error" || row.item.status === "failed" ? 3 : row.item.type === "reasoning" ? 0.6 : 1.5);
   const weightTotal = weights.reduce((sum, weight) => sum + weight, 0) || 1;
   const quotas = summaries.map((summary, index) => Math.min(summary.text.length, Math.floor(maxCharacters * weights[index] / weightTotal)));
@@ -181,7 +202,8 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
     evidence.push({ ref: `${agentId}:${row.epoch}:${row.seqStart}-${row.seqEnd}`, epoch: row.epoch,
       seqStart: row.seqStart, seqEnd: row.seqEnd, at: dateOrNull(row.timestamp), turnId: row.turnId ?? null,
       kind: row.item.type, text, toolName: row.item.type === "tool_call" ? textOrNull(row.item.name) : null,
-      toolStatus: row.item.type === "tool_call" ? textOrNull(row.item.status) : null });
+      toolStatus: row.item.type === "tool_call" ? textOrNull(row.item.status) : null,
+      ...(row.item.web ? { web: row.item.web as WebRow } : {}) });
   }
   if (gap) reasons.push(t("serverTrajectory.m012"));
   if (hasOlder && !reasons.length) reasons.push(t("serverTrajectory.m013"));

@@ -7,9 +7,9 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { FlatList, Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { cancelInsight, getInsightReport, listInsightJobs, setFindingFeedback, startInsight, type EvidenceTarget, type FindingFeedback, type InsightEvidence, type InsightJob, type InsightJobSummary, type InsightListState, type InsightReport, type InsightRunner } from "../shared/insights";
+import { cancelInsight, getInsightReport, listInsightJobs, setFindingFeedback, startInsight, type EvidenceTarget, type FindingFeedback, type FindingWeb, type InsightEvidence, type InsightJob, type InsightJobSummary, type InsightListState, type InsightReport, type InsightRunner } from "../shared/insights";
 import { formatTokens, normalizeAgent, type AgentRecord } from "../shared/model";
-import { ActionMenu, Badge, Banner, Button, Chip, EmptyState, IconButton, MetaLine, Row, SearchField, Segmented, Sheet, Skeleton, SplitView, StatusDot, Toolbar, fontSize, hairline, radius, relativeTime, space, toneColor, type MenuAction, type Tone } from "./kit";
+import { ActionMenu, Badge, Banner, Button, Chip, EmptyState, IconButton, MetaLine, Row, SearchField, Segmented, Sheet, Skeleton, SplitView, StatusDot, Toolbar, fontSize, hairline, hue, radius, relativeTime, space, toneColor, type MenuAction, type Tone } from "./kit";
 import { PaneLabel, StateDot, monoFont } from "./ui";
 import { PhasePill, Spinner, hueColor } from "./status";
 import { isForeground } from "./use-foreground";
@@ -18,6 +18,7 @@ import { SendToAgentSheet, findingSource, isFindingMessage } from "./insight-act
 import { DeferredList, useDeferredQueue, type DeferredQueue } from "./deferred";
 import type { DeferredView } from "../shared/deferred-rpc";
 import { InsightsOverview } from "./insights-overview";
+import { openExternalUrl } from "./open-url";
 
 const queryPrefix = ["agent-observatory", "insights"] as const;
 const busyStatuses: readonly InsightJob["status"][] = ["queued", "collecting", "analyzing"];
@@ -108,24 +109,25 @@ function JobProgress({ theme, job, cancelPending, onCancel }: { theme: PluginThe
 }
 
 const evidenceKinds: Record<string, string> = { get tool_call() { return t("coreInsights.toolCall"); }, get assistant_message() { return t("coreInsights.agentReply"); }, get user_message() { return t("coreInsights.userInstruction"); }, get reasoning() { return t("coreInsights.reasoningSummary"); }, get error() { return t("coreInsights.executionError"); }, get notification() { return t("coreInsights.executionNotice"); }, get todo() { return t("coreInsights.taskPlan"); }, get compaction() { return t("coreInsights.contextCompaction"); }, get plugin() { return t("coreInsights.pluginRecord"); } };
-function EvidenceSnippet({ theme, reference, source, onOpen }: { theme: PluginTheme; reference: string; source?: InsightEvidence; onOpen?: () => void }) {
+/** One recorded row. `title` names a row listed under its page (#73): its excerpt, which repeats the page's URL, then waits for a tap. */
+function EvidenceSnippet({ theme, reference, source, title, onOpen }: { theme: PluginTheme; reference: string; source?: InsightEvidence; title?: string; onOpen?: () => void }) {
   const { colors } = theme;
   const [expanded, setExpanded] = useState(false);
-  const label = source ? source.toolName || evidenceKinds[source.kind] || source.kind || t("coreInsights.executionTrace") : t("coreInsights.originalExcerptNotRetained");
+  const label = title ? title : source ? source.toolName || evidenceKinds[source.kind] || source.kind || t("coreInsights.executionTrace") : t("coreInsights.originalExcerptNotRetained");
   const date = source?.at ? new Date(source.at) : null;
   const recordedAt = date && Number.isFinite(date.getTime()) ? date.toLocaleString(currentLanguage(), { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : t("coreInsights.timeNotRecorded");
-  const expandable = !!source && (source.text.length > 280 || source.text.split("\n").length > 4);
+  const expandable = !!source && (!!title || source.text.length > 280 || source.text.split("\n").length > 4), hidden = !!title && !expanded;
   return <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
     <Pressable disabled={!expandable} accessibilityRole={expandable ? "button" : undefined} accessibilityLabel={expandable ? t("coreInsights.evidenceExcerpt", { value1: expanded ? t("coreInsights.collapse") : t("coreInsights.expand"), value2: label }) : undefined} accessibilityState={expandable ? { expanded } : undefined} onPress={() => setExpanded(!expanded)}
       style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 36, paddingHorizontal: 10, paddingVertical: space.xs + 2 }}>
-      <Icon name={source?.toolName ? "Terminal" : source ? "FileText" : "FileQuestion"} size={14} color={colors.foregroundMuted} />
-      <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500", fontFamily: source?.toolName ? monoFont : undefined }}>{label}</Text>
+      <Icon name={title ? "Globe" : source?.toolName ? "Terminal" : source ? "FileText" : "FileQuestion"} size={14} color={colors.foregroundMuted} />
+      <Text numberOfLines={title ? undefined : 1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500", fontFamily: source?.toolName && !title ? monoFont : undefined }}>{label}</Text>
       {source ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{recordedAt}</Text> : null}
       {expandable ? <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={12} color={colors.foregroundMuted} /> : null}
     </Pressable>
-    {source ? <Text selectable numberOfLines={expanded || !expandable ? undefined : 5} style={{ paddingHorizontal: 10, paddingBottom: space.sm, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 18, ...(source.toolName ? { fontFamily: monoFont } : {}) }}>{source.text || t("coreInsights.noDisplayableTextInThisTraceEntry")}</Text>
+    {hidden ? null : source ? <Text selectable numberOfLines={expanded || !expandable ? undefined : 5} style={{ paddingHorizontal: 10, paddingBottom: space.sm, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 18, ...(source.toolName ? { fontFamily: monoFont } : {}) }}>{source.text || t("coreInsights.noDisplayableTextInThisTraceEntry")}</Text>
       : <Text style={{ paddingHorizontal: 10, paddingBottom: space.sm, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("coreInsights.theReportDidNotRetainThisExcerpt")}</Text>}
-    {expandable ? <Pressable accessibilityRole="button" accessibilityLabel={t("coreInsights.fullEvidence", { value1: expanded ? t("coreInsights.collapse") : t("coreInsights.expand"), value2: label })} onPress={() => setExpanded(!expanded)} style={{ minHeight: 32, paddingHorizontal: 10, justifyContent: "center" }}>
+    {expandable && !hidden ? <Pressable accessibilityRole="button" accessibilityLabel={t("coreInsights.fullEvidence", { value1: expanded ? t("coreInsights.collapse") : t("coreInsights.expand"), value2: label })} onPress={() => setExpanded(!expanded)} style={{ minHeight: 32, paddingHorizontal: 10, justifyContent: "center" }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{expanded ? t("coreInsights.collapseExcerpt") : t("coreInsights.expandFullExcerpt")}</Text>
     </Pressable> : null}
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingLeft: 10, paddingRight: 2, borderTopWidth: hairline, borderTopColor: colors.border }}>
@@ -135,11 +137,62 @@ function EvidenceSnippet({ theme, reference, source, onOpen }: { theme: PluginTh
   </View>;
 }
 
+const claimLooks: Record<FindingWeb["claims"][number]["basis"], { tone: Tone; icon: string; label: string; note: string }> = {
+  quote: { tone: "info", icon: "Quote", get label() { return t("coreInsights.passageFound"); }, get note() { return t("coreInsights.passageFoundNote"); } },
+  inferred: { tone: "neutral", icon: "Lightbulb", get label() { return t("coreInsights.inferred"); }, get note() { return t("coreInsights.inferredNote"); } },
+  unverified: { tone: "warning", icon: "CircleHelp", get label() { return t("coreInsights.unverified"); }, get note() { return t("coreInsights.unverifiedNote"); } },
+};
+/**
+ * A finding's web-based claims, each with what was found for it, then the pages they name, each once with every search and fetch
+ * that has it (#73). The server found the passages in the recorded text; no label says that one proves its claim. Titles, URLs and
+ * passages are text from web pages: they are shown as plain text, and only a URL the server marked as whole opens, on tap.
+ */
+function WebClaims({ theme, web, sources, onOpenEvidence }: { theme: PluginTheme; web: FindingWeb; sources: ReadonlyMap<string, InsightEvidence>; onOpenEvidence?: (ref: string) => void }) {
+  const { colors } = theme, toast = useToast(), muted = { color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 } as const;
+  return <>
+    <View style={{ gap: space.sm }}>
+      <PaneLabel theme={theme}>{t("coreInsights.webClaims")}</PaneLabel>
+      {web.claims.map((claim, index) => {
+        const { tone, icon, label, note } = claimLooks[claim.basis], { ref } = claim;
+        return <View key={index} testID="web-claim" style={{ gap: space.sm, padding: 10, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+          <Text selectable style={{ color: colors.foreground, fontSize: fontSize.body, lineHeight: 20 }}>{claim.text}</Text>
+          {claim.quote ? <View style={{ borderLeftWidth: 3, borderLeftColor: colors.border, paddingLeft: 10 }}><Text selectable style={{ color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>{claim.quote}</Text></View> : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm, rowGap: space.xs }}>
+            <Badge theme={theme} label={label} tone={tone} icon={icon} />
+            <Text style={{ ...muted, flexShrink: 1 }}>{note}</Text>
+          </View>
+          {claim.page !== null || ref && onOpenEvidence ? <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
+            <View style={{ flex: 1, minWidth: 0 }}><MetaLine theme={theme} parts={claim.page === null ? [] : [t("coreInsights.webPageNumber", { value1: claim.page + 1 }), web.pages[claim.page]?.title]} /></View>
+            {ref && onOpenEvidence ? <Button theme={theme} label={t("coreInsights.locate")} icon="LocateFixed" size="sm" variant="ghost" accessibilityLabel={t("coreInsights.locateOriginalEvidence")} onPress={() => onOpenEvidence(ref)} /> : null}
+          </View> : null}
+        </View>;
+      })}
+      {web.claims.some(claim => claim.quote) ? <Text style={muted}>{t("coreInsights.passageCaveat")}</Text> : null}
+    </View>
+    {web.pages.length ? <View style={{ gap: space.md }}>
+      <PaneLabel theme={theme}>{t("coreInsights.webPages")}</PaneLabel>
+      {web.pages.map((page, index) => <View key={index} testID="web-page" style={{ gap: space.sm }}>
+        <View style={{ flexDirection: "row", gap: space.sm }}>
+          <Text style={{ minWidth: 14, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 20, fontVariant: ["tabular-nums"] }}>{index + 1}.</Text>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            {page.title ? <Text selectable style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500", lineHeight: 20 }}>{page.title}</Text> : null}
+            {page.link ? <Text accessibilityRole="link" accessibilityLabel={t("coreInsights.openWebPage", { value1: page.title || page.url })} onPress={() => { void openExternalUrl(page.url).catch(() => toast.error(t("coreInsights.couldNotOpenWebPage"))); }} style={{ color: hue(theme, "blue", "text"), fontSize: fontSize.meta, lineHeight: 18, textDecorationLine: "underline" }}>{page.url}</Text>
+              : <Text selectable style={muted}>{page.url}</Text>}
+          </View>
+        </View>
+        {page.rows.map(({ ref, query }) => <EvidenceSnippet key={ref} theme={theme} reference={ref} source={sources.get(ref)} title={query === null ? t("coreInsights.pageFetch") : t("coreInsights.searchedFor", { value1: query || "—" })} onOpen={onOpenEvidence ? () => onOpenEvidence(ref) : undefined} />)}
+      </View>)}
+    </View> : null}
+  </>;
+}
+
 function Finding({ theme, finding, index, evidence, feedback, onFeedback, pending, onOpenEvidence, onSend, queue }: { theme: PluginTheme; finding: InsightReport["findings"][number]; index: number; evidence: readonly InsightEvidence[];
   feedback?: FindingFeedback; onFeedback: (status: FindingFeedback["status"]) => void; pending: boolean; onOpenEvidence?: (ref: string) => void; onSend?: () => void; queue?: DeferredQueue }) {
   const { colors } = theme;
   const [open, setOpen] = useState(index === 0 || finding.severity === "high");
   const sources = useMemo(() => new Map(evidence.map(source => [source.ref, source])), [evidence]);
+  // A row listed under a page is not listed again.
+  const web = finding.web, listed = new Set(web?.pages.flatMap(page => page.rows.map(row => row.ref))), references = finding.evidence.filter(reference => !listed.has(reference));
   // This finding sent to the Agent through the ledger: on its way (排队中, 待确认) or just out, beside its 发给这个 Agent.
   const sent = (view: DeferredView) => view.source === findingSource(finding);
   return <View style={{ borderTopWidth: hairline, borderTopColor: colors.border }}>
@@ -154,7 +207,8 @@ function Finding({ theme, finding, index, evidence, feedback, onFeedback, pendin
     </Pressable>
     {open ? <View style={{ gap: space.md, paddingBottom: space.lg, paddingLeft: 18 }}>
       <Text selectable style={{ color: colors.foreground, fontSize: fontSize.body, lineHeight: 22 }}>{finding.detail}</Text>
-      {finding.evidence.length ? <View style={{ gap: space.sm }}>{finding.evidence.map((reference, sourceIndex) => <EvidenceSnippet key={`${sourceIndex}:${reference}`} theme={theme} reference={reference} source={sources.get(reference)} onOpen={onOpenEvidence ? () => onOpenEvidence(reference) : undefined} />)}</View> : null}
+      {web ? <WebClaims theme={theme} web={web} sources={sources} onOpenEvidence={onOpenEvidence} /> : null}
+      {references.length ? <View style={{ gap: space.sm }}>{references.map((reference, sourceIndex) => <EvidenceSnippet key={`${sourceIndex}:${reference}`} theme={theme} reference={reference} source={sources.get(reference)} onOpen={onOpenEvidence ? () => onOpenEvidence(reference) : undefined} />)}</View> : null}
       <View style={{ gap: space.xs }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("coreInsights.recommendation")}</Text>
         <Text selectable style={{ color: colors.foreground, fontSize: fontSize.body, lineHeight: 22 }}>{finding.recommendation}</Text>

@@ -933,7 +933,21 @@
     "manualAnalysisRequiresAtLeast2Conversation": "手动分析至少需要 2 轮对话和 2 次工具调用",
     "reportHistory": "{state} · {time}",
     "newActivityTurns": "报告之后又有 {count} 轮新执行，结论只针对当时的证据",
-    "newActivity": "报告之后又有新执行，结论只针对当时的证据"
+    "newActivity": "报告之后又有新执行，结论只针对当时的证据",
+    "webClaims": "基于网页的说法",
+    "passageFound": "找到原文",
+    "passageFoundNote": "记录下来的网页文本里有这段话",
+    "inferred": "推断",
+    "inferredNote": "分析模型标注为自己的结论",
+    "unverified": "无法核实",
+    "unverifiedNote": "没有在记录下来的网页里找到能说明它的原文",
+    "passageCaveat": "这里只核对原文是否在记录的网页里，不判断它能否证明这个说法",
+    "webPages": "网页",
+    "webPageNumber": "网页 {value1}",
+    "searchedFor": "搜索：{value1}",
+    "pageFetch": "网页抓取",
+    "openWebPage": "打开网页 {value1}",
+    "couldNotOpenWebPage": "网页没有打开"
   },
   "coreLiveRate": {
     "minuteSummary": "{time} 这一分钟 · {rate} · {calls} 次调用",
@@ -2114,7 +2128,8 @@
     "m021": "分析未生成有效 JSON",
     "m022": "分析报告字段不完整或超出限制。可以重试分析。",
     "m023": "{invalidReferences} 个无效引用、{unsupported} 条缺少有效轨迹引用的结论已过滤，剩余结论仍需人工判断。",
-    "m024": "分析没有给出基于证据的实际分析；空报告或仅要求读取更多数据的回复未被接受。"
+    "m024": "分析没有给出基于证据的实际分析；空报告或仅要求读取更多数据的回复未被接受。",
+    "m025": "网页证据：搜索用 webResult: 标题 | URL 逐行列出找到的网页；网页抓取（kind: fetch，或名为 webfetch 的工具）的 output 是记录下来的网页文本。凡是依据这类记录的 finding，都加上 claims:[{text,basis,ref,url,quote}]：detail 中每个关于网页内容的说法、每个由此得出的结论各一条；其他 finding 的 claims 为 []。只有当 quote 是从 ref 所指网页抓取的 output 中逐字复制的一段连续原文（8 到 600 个字符）时，才用 basis=quote。搜索结果只有标题和 URL，不能支持任何关于网页内容的说法。你自己得出、没有任何记录写明的结论（例如 Agent 为什么这样做）用 basis=inferred；现有记录无法确定的用 basis=unverified。url：ref 是搜索时，填你所指的那一行 webResult 的 URL，原样复制。没有 ref、url 或 quote 时填 \"\"。evidence 仍要列出每个 ref。"
   },
   "serverInsightOverview": {
     "m001": "总览时间范围无效",

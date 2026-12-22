@@ -1020,7 +1020,21 @@
       "one": "There has been {count} new turn since this report. Its conclusions apply only to the evidence available then",
       "other": "There have been {count} new turns since this report. Its conclusions apply only to the evidence available then"
     },
-    "newActivity": "There has been new execution since this report. Its conclusions apply only to the evidence available then"
+    "newActivity": "There has been new execution since this report. Its conclusions apply only to the evidence available then",
+    "webClaims": "Web-based claims",
+    "passageFound": "Passage found",
+    "passageFoundNote": "This passage is in the recorded text of the page",
+    "inferred": "Inferred",
+    "inferredNote": "The analysis model marked this as its own conclusion",
+    "unverified": "Unable to verify",
+    "unverifiedNote": "No passage from a recorded page was found that shows this",
+    "passageCaveat": "Only the passage is checked against the recorded page, not whether it proves the claim",
+    "webPages": "Pages",
+    "webPageNumber": "Page {value1}",
+    "searchedFor": "Search: {value1}",
+    "pageFetch": "Page fetch",
+    "openWebPage": "Open page {value1}",
+    "couldNotOpenWebPage": "Could not open the page"
   },
   "coreLiveRate": {
     "minuteSummary": "{time} this minute · {rate} · {calls} calls",
@@ -2327,7 +2341,8 @@
     "m021": "The analysis did not produce valid JSON",
     "m022": "Report fields are incomplete or exceed limits. Try the analysis again.",
     "m023": "Filtered out {invalidReferences} invalid references and {unsupported} conclusions without valid trajectory references. The remaining conclusions still need human judgment.",
-    "m024": "The analysis did not provide evidence-based conclusions. Empty reports and replies that only request more data were rejected."
+    "m024": "The analysis did not provide evidence-based conclusions. Empty reports and replies that only request more data were rejected.",
+    "m025": "Web evidence: a search lists the pages it found as webResult: title | URL lines; a page fetch (kind: fetch, or a webfetch tool) has the page's recorded text under output. In each finding that relies on such rows, add claims:[{text,basis,ref,url,quote}], one for each statement in detail about what a page says and one for each conclusion drawn from it; in other findings claims is []. basis=quote only if quote is one unbroken passage of 8 to 600 characters copied exactly from the output of the page fetch in ref. A search hit is only a title and a URL and never supports a statement about the page's content. basis=inferred for a conclusion of your own that no row states, such as why the agent did something; basis=unverified if the rows do not settle the claim. url: when ref is a search, the URL of the webResult line you mean, copied exactly. Use \"\" for a ref, url or quote you do not have. evidence still lists every ref."
   },
   "serverInsightOverview": {
     "m001": "Invalid overview time range",

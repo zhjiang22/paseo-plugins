@@ -5,6 +5,10 @@ export function excerptText(text: string, limit: number): { text: string; trunca
   if (text.length <= cap) return { text, truncated: false };
   if (cap < 80) return { text: text.slice(0, Math.ceil(cap * 0.6)) + text.slice(-Math.floor(cap * 0.4)), truncated: true };
   const marker = t("sharedEvidence.m001", { value1: text.length });
-  const head = Math.ceil((cap - marker.length) * 0.55);
-  return { text: text.slice(0, head) + marker + text.slice(-(cap - marker.length - head)), truncated: true };
+  return { text: ends(text, cap - marker.length).join(marker), truncated: true };
+}
+const ends = (text: string, room: number): [string, string] => { const head = Math.ceil(room * 0.55); return [text.slice(0, head), text.slice(-(room - head))]; };
+/** What excerptText keeps of `text` at a limit of 80 or more, without the marker it puts in between: a quote can only come from one of these parts. */
+export function excerptParts(text: string, limit: number): string[] {
+  return text.length <= limit ? [text] : ends(text, limit - t("sharedEvidence.m001", { value1: text.length }).length);
 }

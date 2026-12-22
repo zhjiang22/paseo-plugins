@@ -314,7 +314,7 @@ test("plain output stays as it was, before the hits, and a page fetch reads diff
     { text: `tool: WebFetch\nstatus: completed\nkind: fetch\nurl: ${release.url}\noutput: Version 2 is out.`, truncated: false });
   // At every limit at once, a long output is still kept as far as it is without hits.
   const long = summarizeTool({ ...webSearch, content: "log line\n".repeat(1000) });
-  const both = summarizeTool({ ...webSearch, content: "log line\n".repeat(1000), webResults: Array.from({ length: 50 }, () => ({ title: "t".repeat(900), url: `https://example.com/${"u".repeat(900)}` })) });
+  const both = summarizeTool({ ...webSearch, content: "log line\n".repeat(1000), webResults: Array.from({ length: 50 }, (_, index) => ({ title: "t".repeat(900), url: `https://example.com/${index}/${"u".repeat(900)}` })) });
   assert.ok(both.text.startsWith(`${long.text}\nwebResult: `)); assert.ok(both.text.length <= 6000); assert.equal(both.truncated, true);
 });
 test("hits, titles and URLs have limits, and only a cut sets the truncated flag", () => {
@@ -353,4 +353,46 @@ test("malformed web results never throw, and a search without hits reads as befo
     assert.deepEqual(summarizeTool({ ...webSearch, webResults }), { text: SEARCHED, truncated: false }, JSON.stringify(webResults));
   assert.deepEqual(summarizeTool({ ...webSearch, webResults: [null, { title: "Only a title" }, { url: "https://example.com/only-a-url" }, { title: 7, url: "https://example.com/number" }, { title: ["x"], url: {} }] }),
     { text: `${SEARCHED}\nwebResult: Only a title\nwebResult: https://example.com/only-a-url\nwebResult: https://example.com/number`, truncated: false });
+});
+// Issue #71: a Claude Code search that ran several inner searches lists a page once for each of them.
+const webHits = (webResults: unknown[]) => { const { text, truncated } = summarizeTool({ ...webSearch, webResults }); return { lines: text.split("\n").slice(4), truncated }; };
+const releaseLine = `webResult: ${release.title} | ${release.url}`, notes = { title: "Widget notes", url: "https://example.com/widget/notes" }, notesLine = `webResult: ${notes.title} | ${notes.url}`;
+const widgetPages = (count: number) => Array.from({ length: count }, (_, index) => ({ title: `Page ${index + 1}`, url: `https://example.com/${index + 1}` }));
+test("a page that one search returned several times takes one of its places, and dropping the repeats is no cut", () => {
+  assert.deepEqual(webHits([...Array(10).fill(release), notes]), { lines: [releaseLine, notesLine], truncated: false });
+  // It stays where it first appears, with the title it had there.
+  assert.deepEqual(webHits([release, notes, { title: "Another title", url: release.url }, notes]), { lines: [releaseLine, notesLine], truncated: false });
+  const ten = webHits(widgetPages(10));
+  assert.deepEqual(webHits([...widgetPages(10), ...widgetPages(10)]), ten);
+  // An eleventh page is still a cut, and so is a long title that is kept once.
+  assert.deepEqual(webHits([...widgetPages(3), ...widgetPages(11)]), { lines: ten.lines, truncated: true });
+  const long = { title: "t".repeat(201), url: release.url };
+  assert.deepEqual(webHits([long, long]), { lines: [`webResult: ${"t".repeat(199)}… | ${release.url}`], truncated: true });
+});
+test("only the exact URL makes a repeat, not one that looks alike once it is masked, cleaned or cut", () => {
+  const base = "https://example.com/widget", long = `${base}/${"p".repeat(300)}`;
+  const urls = [base, `${base}/`, `${base}?page=1`, `${base}#notes`, "https://EXAMPLE.com/widget", ` ${base}`, `${base}\n`,
+    `${base}?api_key=synthetic-0123456789`, `${base}?api_key=synthetic-9876543210`];
+  const { lines, truncated } = webHits([...urls, ...urls].map(url => ({ title: "Page", url })));
+  assert.equal(lines.length, urls.length); assert.equal(truncated, false);
+  assert.equal(lines.filter(line => line === `webResult: Page | ${base}`).length, 3);
+  assert.equal(lines.filter(line => line === `webResult: Page | ${base}?api_key=[redacted]`).length, 2);
+  const cut = `webResult: Page | ${long.slice(0, 299)}…`;
+  assert.deepEqual(webHits([`${long}/a`, `${long}/b`, `${long}/a`].map(url => ({ title: "Page", url }))), { lines: [cut, cut], truncated: true });
+});
+test("hits without a URL are never taken for repeats of each other", () => {
+  assert.deepEqual(webHits([release, { title: "One" }, { title: "Two", url: "" }, { title: "Two", url: null }, { title: "Three", url: " " }, { title: "Four", url: " " }, release]),
+    { lines: [releaseLine, "webResult: One", "webResult: Two", "webResult: Two", "webResult: Three", "webResult: Four"], truncated: false });
+});
+test("two searches that returned the same page both keep it, each under its own query and ref", async () => {
+  const blog = { title: "Widget blog", url: "https://example.com/blog" };
+  const search = (seq: number, query: string, own: object) => ({ seqStart: seq, seqEnd: seq, timestamp: "2026-09-16T12:00:00Z", item: { type: "tool_call", name: "WebSearch", callId: `c${seq}`, status: "completed",
+    detail: { ...webSearch, query, webResults: [...Array(10).fill(release), own] } } });
+  const f = trajectoryFixture([{ epoch: "e", entries: [row(1, "user_message", "find the notes"), search(2, "widget releases", notes), search(3, "widget blog", blog)], hasOlder: false }]);
+  const trajectory = await fetchTrajectory(f.paseo, "a");
+  const head = "tool: WebSearch\nstatus: completed\nkind: search\nquery:";
+  const expected = [["a:e:2-2", `${head} widget releases\n${releaseLine}\n${notesLine}`], ["a:e:3-3", `${head} widget blog\n${releaseLine}\nwebResult: ${blog.title} | ${blog.url}`]];
+  assert.deepEqual(trajectory.rows.slice(1).map(item => [item.ref, item.text]), expected);
+  assert.equal(trajectory.coverage.complete, true);
+  assert.deepEqual(buildAnalysisRequest(trajectory).evidence.slice(1).map(item => [item.ref, item.text]), expected);
 });

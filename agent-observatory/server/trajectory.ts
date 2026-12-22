@@ -70,7 +70,10 @@ export function summarizeTrajectoryRow(row: TimelineRow): { text: string; trunca
       const line = redactSecrets(string(value)).replace(/[\s\p{Cc}]+/gu, " ").trim(), cut = line.length > limit; truncated ||= cut;
       return cut ? `${line.slice(0, limit - 1)}…` : line;
     };
-    const hits = (Array.isArray(detail.webResults) ? detail.webResults : []).map(object).filter(hit => string(hit.title) || string(hit.url));
+    // A page counts once, where it first appears, by the exact URL Paseo recorded: masked or cut, two pages can look alike.
+    const seen = new Set<unknown>();
+    const hits = (Array.isArray(detail.webResults) ? detail.webResults : []).map(object).filter(hit => string(hit.title) || string(hit.url))
+      .filter(({ url }) => !string(url).trim() || !seen.has(url) && seen.add(url));
     truncated ||= hits.length > WEB_RESULTS.count;
     // Paseo repeats the URL as the title of a page that has none.
     for (const hit of hits.slice(0, WEB_RESULTS.count)) add("webResult",

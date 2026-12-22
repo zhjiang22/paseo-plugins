@@ -20,6 +20,8 @@ const textOrNull = (value: unknown): string | null => string(value) || null;
 function dateOrNull(value: unknown): string | null {
   const text = string(value); return text && Number.isFinite(Date.parse(text)) ? text : null;
 }
+/** How much of a web search's hits an excerpt keeps: a usual search returns 9 or 10, with titles and URLs well under these lengths. */
+const WEB_RESULTS = { count: 10, title: 200, url: 300 };
 /**
  * Summarize tool intent/result, not entire embedded source files and SDK payloads. Everything is masked before it is cut: each
  * string whole (redactSecrets), every string under a credential field name whole whatever it looks like (`AWS_SESSION_TOKEN`,
@@ -63,6 +65,16 @@ export function summarizeTrajectoryRow(row: TimelineRow): { text: string; trunca
       }
       add("errorSignals", signals.join("\n"), 1100);
     }
+    // The pages a web search returned, one line each, so that a title from the web cannot start an evidence line of its own.
+    const oneLine = (value: unknown, limit: number) => {
+      const line = redactSecrets(string(value)).replace(/[\s\p{Cc}]+/gu, " ").trim(), cut = line.length > limit; truncated ||= cut;
+      return cut ? `${line.slice(0, limit - 1)}…` : line;
+    };
+    const hits = (Array.isArray(detail.webResults) ? detail.webResults : []).map(object).filter(hit => string(hit.title) || string(hit.url));
+    truncated ||= hits.length > WEB_RESULTS.count;
+    // Paseo repeats the URL as the title of a page that has none.
+    for (const hit of hits.slice(0, WEB_RESULTS.count)) add("webResult",
+      [hit.title === hit.url ? "" : oneLine(hit.title, WEB_RESULTS.title), oneLine(hit.url, WEB_RESULTS.url)].filter(Boolean).join(" | "));
     add("diff", detail.unifiedDiff, 800);
     if (detail.oldString !== undefined || detail.newString !== undefined) add("edit", { old: detail.oldString, next: detail.newString }, 800);
     if (!lines.length) add("data", item, 3000);

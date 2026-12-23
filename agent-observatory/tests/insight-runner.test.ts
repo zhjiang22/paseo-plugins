@@ -3,7 +3,9 @@ import test from "node:test";
 import type { PaseoApi, PaseoAgent, PaseoAgentHandle, PaseoAgentRunResult, PaseoAgentCreateOptions } from "@getpaseo/client";
 import type { AgentMode } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
-import { listInsightModels, listInsightRunners } from "../shared/insights";
+import { insightClaimsReportSchema, insightReportSchema, listInsightModels, listInsightRunners } from "../shared/insights";
+import { suggestionReportSchema } from "../shared/insight-overview";
+import { recapOutputSchema } from "../server/recap-prompt";
 import { InsightReportError, extractInsightJson } from "../server/insight-analysis";
 import { BUILTIN_INSIGHT_RUNNER, INSIGHT_PERMISSION_MESSAGE, InsightRunnerRegistry, NO_RUNNER_ERROR, cleanupInsightAgents, filterInsightFeatures, insightAnalysisMode, isInsightAgent, plainJsonPrompt, refusesOutputSchema, runPaseoStructured, type InsightRunnerPlan, type PaseoStructuredRunOptions } from "../server/insight-runner";
 
@@ -161,6 +163,7 @@ test("full catalog models inherit missing thinking options from their compact co
 });
 
 const outputSchema = z.object({ summary: z.string().min(1) });
+const draft7Schema = z.toJSONSchema(outputSchema, { target: "draft-07" });
 const plan: InsightRunnerPlan = { info: { kind: "profile", label: "Reviewer", provider: "custom", model: "m", thinkingOptionId: "high", modeId: "auto", sessionAgentId: null }, model: "m", effort: "high", access: "read", featureValues: { fast_mode: true, yolo: true },
   providerOptions: { sandbox_mode: "read-only", approval_policy: "never" } };
 function snapshot(extra: Record<string, unknown> = {}): PaseoAgent { return { id: "helper", labels: { "observatory.role": "insight" }, pendingPermissions: [], ...extra } as unknown as PaseoAgent; }
@@ -182,7 +185,7 @@ test("Paseo runner creates one parent-scoped helper with labels, schema and safe
   assert.equal(f.created.length, 1); const created = f.created[0];
   assert.equal(created.parent, "parent"); assert.equal(created.cwd, "/repo"); assert.equal(created.title?.length, 60); assert.equal(created.config.provider, "custom/m");
   assert.equal(created.config.modeId, "auto"); assert.deepEqual(created.config.options, { sandbox_mode: "read-only", approval_policy: "never" }); assert.equal(created.config.thinkingOptionId, "high"); assert.deepEqual(created.config.featureValues, { fast_mode: true });
-  assert.deepEqual(created.labels, { "observatory.role": "insight", "observatory.job": "job-1", "subagent-notifications": "off" }); assert.equal("autoArchive" in created, false); assert.equal("worktree" in created, false); assert.deepEqual(created.outputSchema, z.toJSONSchema(outputSchema));
+  assert.deepEqual(created.labels, { "observatory.role": "insight", "observatory.job": "job-1", "subagent-notifications": "off" }); assert.equal("autoArchive" in created, false); assert.equal("worktree" in created, false); assert.deepEqual(created.outputSchema, draft7Schema);
   assert.equal(output.value.summary, "有效观察"); assert.equal(output.runner.sessionAgentId, "helper"); assert.deepEqual(output.usage, { inputTokens: 11, outputTokens: 7, costUsd: 0.02 }); assert.deepEqual(sessions, ["helper"]); assert.equal(f.archived(), 1);
 });
 
@@ -258,14 +261,47 @@ test("only Paseo's refusal of prompt.output_schema counts as a provider without 
   assert.equal(refusesOutputSchema(new Error("Provider does not support prompt.image")), false); assert.equal(refusesOutputSchema("provider failed"), false);
   assert.equal(refusesOutputSchema(null), false); assert.equal(refusesOutputSchema(undefined), false);
   const prompt = plainJsonPrompt("证据", outputSchema);
-  assert.ok(prompt.startsWith("证据\n\n")); assert.ok(prompt.endsWith(JSON.stringify(z.toJSONSchema(outputSchema)))); assert.match(prompt, /只回复一个 JSON 对象/);
+  assert.ok(prompt.startsWith("证据\n\n")); assert.ok(prompt.endsWith(JSON.stringify(draft7Schema))); assert.match(prompt, /只回复一个 JSON 对象/);
+});
+
+test("OpenCode v2 gets the same Draft 7 schema in the prompt and structured output", async () => {
+  const f = runFixture();
+  await runPaseoStructured({ ...f.options, plan: { ...plan, info: { ...plan.info, provider: "opencode" } } });
+  const request = createdIn(f, 0);
+  assert.equal(request.outputSchema?.$schema, "http://json-schema.org/draft-07/schema#");
+  assert.ok(request.prompt?.endsWith(JSON.stringify(request.outputSchema)));
+});
+
+/** JSON Schema Draft 7's keywords, without `$id`: Ajv throws on a second schema with an id it has compiled before. */
+const DRAFT7_KEYWORDS = new Set(["$schema", "$ref", "$comment", "title", "description", "default", "readOnly", "examples", "type", "enum", "const",
+  "multipleOf", "maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum", "maxLength", "minLength", "pattern", "format", "contentMediaType", "contentEncoding",
+  "items", "additionalItems", "maxItems", "minItems", "uniqueItems", "contains", "maxProperties", "minProperties", "required", "properties", "patternProperties",
+  "additionalProperties", "dependencies", "propertyNames", "definitions", "if", "then", "else", "allOf", "anyOf", "oneOf", "not"]);
+/** Keywords whose keys are names the schema's author chose, and keywords that hold plain values. */
+const NAMED = new Set(["properties", "patternProperties", "definitions", "dependencies"]), VALUES = new Set(["enum", "const", "default", "examples"]);
+function notDraft7(node: unknown): string[] {
+  if (!node || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap(notDraft7);
+  return Object.entries(node).flatMap(([key, value]) => [...(DRAFT7_KEYWORDS.has(key) ? [] : [key]), ...(VALUES.has(key) ? [] : notDraft7(NAMED.has(key) ? Object.values(value as object) : value))]);
+}
+
+test("every schema a helper gets is plain Draft 7, the only draft Paseo's OpenCode v2 client can compile (#77)", async () => {
+  // That client compiles the schema with Ajv's default export, which throws on another draft's address and skips keywords it does not know.
+  const tuple = z.toJSONSchema(z.object({ prefixItems: z.array(z.tuple([z.string()])) }));
+  assert.deepEqual(notDraft7(tuple), ["prefixItems"], "the check looks inside lists and does not take a field's name for a keyword");
+  const schemas = { report: insightReportSchema, "report with web claims": insightClaimsReportSchema, suggestions: suggestionReportSchema, recap: recapOutputSchema };
+  for (const [name, schema] of Object.entries(schemas)) {
+    const f = runFixture(); await runPaseoStructured({ ...f.options, schema });
+    const sent = createdIn(f, 0).outputSchema;
+    assert.equal(sent?.$schema, "http://json-schema.org/draft-07/schema#", name); assert.equal(sent?.type, "object", name); assert.deepEqual(notDraft7(sent), [], name);
+  }
 });
 
 test("every request carries the JSON Schema in words, as Claude Code, Pi and extends: acp clients take the output schema and drop it (#39)", async () => {
   // No snapshot says which providers enforce it, so the schema still goes along for those that do (Codex, OpenCode).
   for (const provider of ["claude", "codex", "custom"]) {
     const f = runFixture(); await runPaseoStructured({ ...f.options, plan: { ...plan, info: { ...plan.info, provider } } });
-    assert.equal(createdIn(f, 0).prompt, plainJsonPrompt("证据", outputSchema), provider); assert.deepEqual(createdIn(f, 0).outputSchema, z.toJSONSchema(outputSchema), provider);
+    assert.equal(createdIn(f, 0).prompt, plainJsonPrompt("证据", outputSchema), provider); assert.deepEqual(createdIn(f, 0).outputSchema, draft7Schema, provider);
     assert.equal(f.retry.length, 0);
   }
 });
@@ -276,14 +312,14 @@ test("a provider that refuses the output schema is asked for plain JSON on the s
   const output = await runPaseoStructured({ ...f.options, onRetry: () => { retries++; }, onSession: info => { sessions.push(info.sessionAgentId!); } });
   assert.equal(output.value.summary, "纯文本 JSON"); assert.equal(output.runner.sessionAgentId, "helper"); assert.deepEqual(sessions, ["helper"]);
   // The first request carried the schema; the same helper then got the same request again (the schema in words), not a validation retry.
-  assert.equal(f.workspaceCreated.length, 1); assert.deepEqual(createdIn(f, 0).outputSchema, z.toJSONSchema(outputSchema)); assert.equal(createdIn(f, 0).prompt, plainJsonPrompt("证据", outputSchema));
+  assert.equal(f.workspaceCreated.length, 1); assert.deepEqual(createdIn(f, 0).outputSchema, draft7Schema); assert.equal(createdIn(f, 0).prompt, plainJsonPrompt("证据", outputSchema));
   assert.deepEqual(f.retry, [plainJsonPrompt("证据", outputSchema)]); assert.equal(retries, 0); assert.equal(f.archived(), 1);
   // The next helper for this provider on this connection starts with the plain request and no schema.
   assert.equal((await runPaseoStructured({ ...f.options, jobId: "job-2" })).value.summary, "有效观察");
   assert.equal("outputSchema" in createdIn(f, 1), false); assert.equal(createdIn(f, 1).prompt, plainJsonPrompt("证据", outputSchema)); assert.equal(f.retry.length, 1);
   // Other providers, and the same provider on another connection, still get the schema.
-  await runPaseoStructured({ ...f.options, plan: { ...plan, info: { ...plan.info, provider: "codex" } } }); assert.deepEqual(createdIn(f, 2).outputSchema, z.toJSONSchema(outputSchema));
-  const other = runFixture(); await runPaseoStructured(other.options); assert.deepEqual(createdIn(other, 0).outputSchema, z.toJSONSchema(outputSchema)); assert.equal(createdIn(other, 0).prompt, plainJsonPrompt("证据", outputSchema));
+  await runPaseoStructured({ ...f.options, plan: { ...plan, info: { ...plan.info, provider: "codex" } } }); assert.deepEqual(createdIn(f, 2).outputSchema, draft7Schema);
+  const other = runFixture(); await runPaseoStructured(other.options); assert.deepEqual(createdIn(other, 0).outputSchema, draft7Schema); assert.equal(createdIn(other, 0).prompt, plainJsonPrompt("证据", outputSchema));
 });
 
 test("on Paseo 0.11, whose create request itself refuses the schema, a new helper is asked for plain JSON (#27)", async () => {

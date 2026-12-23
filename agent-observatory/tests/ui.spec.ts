@@ -1436,6 +1436,30 @@ test("default result header always exposes one native conversation action withou
   expect((await marks(page)).length).toBe(0);
 });
 
+test("a deleted worktree's old unread session waits for nobody, and is still there under 全部时间 (issue #75)", async ({ page }, testInfo) => {
+  await open(page, testInfo, "closed-worktree");
+  await expect(page.getByRole("button", { name: "未读 2", exact: true })).toBeVisible();
+  const old = page.getByRole("button", { name: "查看 清理旧支付接口，已完成", exact: true });
+  await expect(old).toHaveCount(0);
+  await selectRange(page, "全部时间");
+  await expect(old).toBeVisible();
+  await expect(old.getByText("未读", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "未读 2", exact: true })).toBeVisible();
+});
+
+test("a session Paseo cannot resume can be marked read under its result's error (issue #75)", async ({ page }, testInfo) => {
+  await open(page, testInfo, "closed-worktree");
+  // Its status is idle, as after a daemon crash; the result's error is all that tells it cannot be read.
+  await page.getByRole("button", { name: "查看 整理性能基线，已完成", exact: true }).click();
+  await expect(page.getByTestId("agent-detail").getByText(/Cannot connect the Paseo tool bridge to OpenCode/)).toBeVisible();
+  await markRead(page);
+  await expect(toast(page, "已标为已读，并与原生会话同步。")).toBeVisible();
+  await closeDetail(page);
+  await expect(page.getByRole("button", { name: "未读 1", exact: true })).toBeVisible();
+  const marks = await page.evaluate(() => (globalThis as Fixture).__previewRpcCalls.filter(call => call.name === "observatory.read-state.mark").map(call => call.input));
+  expect(marks).toEqual([expect.objectContaining({ agentId: "performance-baseline", unreadable: true })]);
+});
+
 test("failed acknowledgement preserves unread highlighting and archives never enter harvest", async ({ page }, testInfo) => {
   await open(page, testInfo, "read-error");
   await page.getByRole("button", { name: "查看 整理性能基线，已完成", exact: true }).click();

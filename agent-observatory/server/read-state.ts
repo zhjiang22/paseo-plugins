@@ -216,7 +216,10 @@ export class CompletionReadController {
       // the session is next loaded. A quick reply (`rearm`) loads the Agent to send anyway and clears it as before.
       const unloaded = agent.status === "closed" && input.rearm !== true;
       const receiptFor = (completionAt: string) => this.store.record({ agentId, completionAt, lastUserMessageAt: input.lastUserMessageAt, readAt: new Date(this.now()).toISOString() });
-      if (unloaded && error) {
+      const completionAt = error ? null : this.completionToken(input, input.attentionTimestamp!, observed);
+      if (!error && completionAt === null) return result("stale", t("serverReadState.m022"));
+      const recordHere = async () => {
+        if (!error) return changed() ? result("stale", t("serverReadState.m023")) : result("read", t("serverReadState.m024"), await receiptFor(completionAt!));
         if (changed()) return result("stale", t("serverReadState.m019"));
         if (stopAt !== null && !await this.telemetry!.ackStop(agentId, stopAt)) return result("stale", t("serverReadState.m020"));
         // 知道了 as clearing would have made it: a failure's token says it was seen; a finished turn's result is seen with its
@@ -224,19 +227,22 @@ export class CompletionReadController {
         const token = agent.attentionReason === "finished" ? this.completionToken(input, input.attentionTimestamp!, observed) : input.attentionTimestamp!;
         const receipt = token ? await receiptFor(token).catch(() => previous) : previous;
         return result("read", t("serverReadState.m021"), receipt);
-      }
-      const completionAt = error ? null : this.completionToken(input, input.attentionTimestamp!, observed);
-      if (!error && completionAt === null) return result("stale", t("serverReadState.m022"));
-      if (unloaded) {
-        if (changed()) return result("stale", t("serverReadState.m023"));
-        return result("read", t("serverReadState.m024"), await receiptFor(completionAt!));
-      }
+      };
+      if (unloaded) return await recordHere();
       // The native RPC (still in 0.9) has no compare-and-swap token. Exact preconditions,
       // lifecycle generations and postchecks detect races; never claim atomicity.
-      const response = await this.transport.request({ type: "clear_agent_attention", agentId }, "clear_agent_attention_response");
+      const response = await this.transport.request({ type: "clear_agent_attention", agentId }, "clear_agent_attention_response")
+        .catch(failure => { if (input.unreadable !== true || input.rearm === true) throw failure; return null; });
+      if (!response) {
+        // No answer about a session the page could not read either: the host cannot load it (shared/read-state.ts `unreadable`).
+        const still = object((await handle.refresh())?.agent);
+        if (!quiet(still) || !samePrompt(still) || still.requiresAttention !== true || still.attentionTimestamp !== input.attentionTimestamp) return result("stale", t("serverReadState.m026"));
+        return await recordHere();
+      }
       if (response.agentId !== agentId || !Array.isArray(response.agents)) return result("failed", t("serverReadState.m025"));
       const acknowledged = response.agents.map(object).find(agent => agent.id === agentId);
-      if (!acknowledged || changed() || !quiet(acknowledged) || !samePrompt(acknowledged) || acknowledged.requiresAttention !== false)
+      // Since 0.16 Paseo clears an Agent it has not loaded in its stored record, and answers without it; the read below tells.
+      if (changed() || acknowledged && (!quiet(acknowledged) || !samePrompt(acknowledged) || acknowledged.requiresAttention !== false))
         return result("stale", t("serverReadState.m026"));
       const after = await handle.refresh();
       const confirmed = object(after?.agent);

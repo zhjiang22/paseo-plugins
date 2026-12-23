@@ -69,11 +69,12 @@ async function withDirectory(api: AgentDirectoryApi, options: Parameters<typeof 
   try { store.start(); await store.refresh(); await run(store); } finally { store.stop(); }
 }
 
-test("by default the directory asks exactly as before, so Agents in background workspaces stay out (issue 16)", async () => {
+test("by default the directory never asks for background workspaces, so Agents in background workspaces stay out (issue 16)", async () => {
   const daemon = fakeDaemon([desk, botChat, helper], bots);
   await withDirectory(daemon.api, { includeArchived: false }, store => {
     assert.deepEqual(ids(store), ["desk"], "Paseo leaves the background workspace's chat out unless asked");
-    assert.deepEqual(daemon.filters, [{ includeArchived: false }, { includeArchived: false, requiresAttention: true }, { includeArchived: false }]);
+    assert.deepEqual(daemon.filters, [{ includeArchived: false }, { includeArchived: false, requiresAttention: true }, { includeArchived: false, requiresAttention: true }, { includeArchived: false }],
+      "the observation, the attention queue, the same in open workspaces only (issue #75), the directory");
     daemon.update({ ...botChat, status: "running", updatedAt: later });
     assert.deepEqual(ids(store), ["desk"], "nor do its live updates reach the observation");
   });
@@ -83,7 +84,7 @@ test("with 显示后台工作区 on, the directory asks for background workspace
   const daemon = fakeDaemon([desk, botChat, helper], bots);
   await withDirectory(daemon.api, { includeArchived: false, backgroundWorkspaces: true }, store => {
     assert.deepEqual(ids(store), ["bot-chat", "desk"]);
-    assert.ok(daemon.filters.length === 3 && daemon.filters.every(filter => filter.includeBackground === true && filter.includeArchived === false), "every read and the observation ask for them");
+    assert.ok(daemon.filters.length === 4 && daemon.filters.every(filter => filter.includeBackground === true && filter.includeArchived === false), "every read and the observation ask for them");
     daemon.update({ ...botChat, status: "running", updatedAt: later });
     assert.equal(store.getSnapshot().agents.find(agent => agent.id === "bot-chat")?.status, "running", "the observation carries the chat's updates");
   });

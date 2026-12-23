@@ -82,9 +82,11 @@ test("the stub hands one set of 需要处理 stores to the badge, the schedule c
   assert.doesNotMatch(source("use-attention.ts"), /globalThis/);
 });
 
-test("the detail marks an unloaded session whose result cannot be read: the server checks the token (P2-4)", () => {
+test("the detail marks a session whose result cannot be read, whatever its status: the server checks the token (P2-4, issue #75)", () => {
   const detail = source("agent-detail.tsx");
-  assert.match(detail, /const unreadable = !!result\.error && agent\.rawStatus === "closed";/);
+  assert.match(detail, /const unreadable = !!result\.error \|\| !result\.data && result\.errorUpdateCount > 0;/, "also while the failed read is tried again");
+  assert.match(detail, /\.\.\.\(unreadable \? \{ unreadable \} : \{\}\)/);
+  assert.equal(detail.match(/result\.isPending && !unreadable/g)?.length, 3, "标记已读, 已读并看下一个 and the menu's 标记已读 stay usable then");
   assert.match(detail, /if \(ackKind !== "problem" && !unreadable && \(!result\.data/);
   assert.match(detail, /ackKind === "result" \|\| ackKind === "problem" && readState === "unread" \? knownCompletionAt\(agent\) : null/, "知道了 on an unread result's stop names that result");
 });

@@ -23,6 +23,7 @@ export function historyActivityTimestamp(agent: AgentRecord): number | null {
 function pinned(agent: AgentRecord): boolean {
   if (agent.archivedAt) return false;
   if (["running", "waiting", "initializing"].includes(agent.status) || isUnreadCompletion(agent) || stopUnseen(agent)) return true;
+  if (agent.workspaceClosed) return false;
   return agent.status === "error" ? agent.requiresAttention !== false : agent.requiresAttention === true && agent.status === "idle";
 }
 export function withinRange(agent: AgentRecord, range: TimeRange = DEFAULT_TIME_RANGE, now = Date.now()): boolean {

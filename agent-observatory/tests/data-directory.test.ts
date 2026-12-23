@@ -404,7 +404,7 @@ test("attention is fetched first so older unread results survive the recent-dire
   store.start();
   try {
     await store.refresh();
-    assert.equal(queries[0], true); assert.equal(queries[1], false);
+    assert.deepEqual(queries.slice(0, 3), [true, true, false], "the attention queue, the same in open workspaces only (issue #75), then the directory");
     assert.equal(store.getSnapshot().agents.length, 2000);
     assert.equal(store.getSnapshot().agents.find(agent => agent.id === "old-unread")?.status, "completed");
     assert.equal(store.getSnapshot().truncated, true);

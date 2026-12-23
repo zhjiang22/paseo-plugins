@@ -395,7 +395,7 @@ test("a Paseo provider is asked for claims in words and in its schema, and its r
     const { id } = await manager.start(paseo, "a", "manual", undefined, "full", { kind: "provider", provider: "claude", model: null, thinkingOptionId: null });
     const job = await reached(manager, async () => (await manager.state()).jobs.find(item => item.id === id), "completed"), web = job.report!.findings[0].web!;
     assert.deepEqual({ ...web, claims: web.claims.slice(0, 2) }, widgetWeb); assert.deepEqual([web.claims[2].basis, web.claims[2].quote], ["unverified", null]);
-    assert.deepEqual(created[0].outputSchema, z.toJSONSchema(insightClaimsReportSchema)); assert.equal(created.length, 1);
+    assert.deepEqual(created[0].outputSchema, z.toJSONSchema(insightClaimsReportSchema, { target: "draft-07" })); assert.equal(created.length, 1);
     // Most providers drop the schema (#40): the words carry the request, and the schema's text follows the evidence.
     assert.ok(created[0].prompt.includes("claims:[{text,basis,ref,url,quote}]")); assert.ok(created[0].prompt.includes(JSON.stringify(created[0].outputSchema)));
   } finally { await manager.close(); await rm(directory, { recursive: true, force: true }); }

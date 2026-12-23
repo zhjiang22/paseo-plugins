@@ -104,6 +104,13 @@ export interface AgentRecord {
   observedTurnStartedAt?: string | null;
   observedTurnEndedAt?: string | null;
   archivedAt: string | null;
+  /**
+   * Paseo closed this Agent's workspace without archiving the Agent (issue #75): when a worktree's directory is deleted, Paseo
+   * archives the workspace alone, and the Agent keeps its unread attention though nothing in Paseo lists it any more. Set by the
+   * directory (shared/directory-store.ts) for the attention it was read with. Like an archived session's, such an Agent's result,
+   * question, failure or stop waits for nobody; live work and a pending request still do.
+   */
+  workspaceClosed?: boolean;
   pendingPermissionCount: number;
   lastError: string | null;
   attentionReason: string | null;
@@ -379,6 +386,7 @@ export function completionReadState(agent: AgentRecord): CompletionReadState {
   if (receiptMatches && (agent.requiresAttention !== true || nativeCompletion === receiptCompletion || supersedes)) return "read";
   // Archiving also clears native attention; that alone does not prove viewing.
   if (!agent.archivedAt && !agent.archiveReadOriginAt && agent.requiresAttention === false) return "read";
+  if (agent.workspaceClosed) return "unknown";
   if (!agent.archivedAt && agent.requiresAttention === true && nativeCompletion !== null && (completion === null || nativeCompletion >= completion)) return "unread";
   // Paseo's attention is edge-triggered: a turn that ends while an older completion is still unread leaves the older
   // timestamp in place (a heartbeat or an orchestrator prompted the Agent again). Attention still being set proves the
@@ -415,7 +423,7 @@ export function stopShown(agent: Pick<AgentRecord, "stop" | "status">): boolean 
  * 知道了 records `seenAt` on both kinds, so a stop seen here stays seen whichever way it was seen.
  */
 export function stopUnseen(agent: AgentRecord): boolean {
-  if (agent.archivedAt || !stopShown(agent)) return false;
+  if (agent.archivedAt || agent.workspaceClosed || !stopShown(agent)) return false;
   const stop = agent.stop!;
   if (timestamp(stop.seenAt) !== null) return false;
   if (stop.closedMidTurn) return true;
@@ -439,7 +447,7 @@ export function heldBySnooze(agent: AgentRecord, snoozed: boolean): boolean {
  * has not loaded keeps that turn's error attention raised (P2-3).
  */
 export function acknowledgement(agent: AgentRecord, readState = completionReadState(agent)): "problem" | "result" | "question" | null {
-  if (agent.archivedAt) return null;
+  if (agent.archivedAt || agent.workspaceClosed) return null;
   if (stopUnseen(agent)) return "problem";
   if (agent.status === "error" && stopShown(agent)) return null;
   if (readState === "unread") return "result";

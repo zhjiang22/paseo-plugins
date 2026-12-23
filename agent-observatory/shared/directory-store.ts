@@ -13,6 +13,8 @@ export interface AgentDirectoryListOptions {
   sort: Array<{ key: "updated_at"; direction: "desc" }>;
   page: { limit: number; cursor?: string };
   timeout: number;
+  /** Only Agents in workspaces that are open in Paseo; without it, those of closed workspaces that were never archived too. */
+  scope?: "active";
 }
 /** An owned directory observation (Paseo 0.9 `agents.list({ subscribe: {} })`). */
 export interface AgentDirectorySubscription {
@@ -82,7 +84,7 @@ const LIVE_PASS: ReadPass = { filter: { statuses: ["running", "initializing"] },
 function normalizeDirectoryAgent(source: AgentSource, project: AgentProjectPlacement | null | undefined, previous?: AgentRecord): AgentRecord {
   const sameWorkspace = previous !== undefined && (source.workspaceId ?? null) === previous.workspaceId;
   const sameCheckout = sameWorkspace && (source.cwd ?? null) === previous?.cwd;
-  return preserveCompletionEvidence(previous, normalizeAgent({
+  const agent = preserveCompletionEvidence(previous, normalizeAgent({
     ...source,
     projectId: source.projectId ?? (sameWorkspace ? previous?.projectId : undefined),
     projectName: source.projectName ?? (sameWorkspace ? previous?.projectName : undefined),
@@ -94,7 +96,11 @@ function normalizeDirectoryAgent(source: AgentSource, project: AgentProjectPlace
     project,
     workspaceName: project?.workspaceName ?? source.workspaceName ?? (sameWorkspace ? previous?.workspaceName : undefined),
   }));
+  // An update does not say whether the workspace is open. What the last complete read found stands for the attention it was read
+  // with; anything newer (a prompt, another result) counts until the next read has looked.
+  return previous?.workspaceClosed && sameWorkspace && attentionToken(agent) === attentionToken(previous) ? { ...agent, workspaceClosed: true } : agent;
 }
+const attentionToken = (agent: AgentRecord) => agent.requiresAttention === true ? `${agent.attentionTimestamp ?? ""}:${agent.lastUserMessageAt ?? ""}` : null;
 
 /**
  * Paseo 0.9 delivers directory events only to observations this surface owns. One
@@ -285,6 +291,28 @@ export function createAgentDirectory(api: AgentDirectoryApi, options: DirectoryO
     return snapshot;
   }
 
+  /**
+   * Which of the Agents that need attention sit in a workspace Paseo has closed: the ones the same query leaves out once it is
+   * scoped to open workspaces (issue #75). Asked after them, so one that is missing was closed, read or archived since, never
+   * merely newer. Null when Paseo did not give the whole answer: what was known then stands.
+   */
+  async function readOpenAttention(interrupted: () => boolean): Promise<Set<string> | null> {
+    const open = new Set<string>(), seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    try {
+      for (let pages = 0; pages * pageSize <= maxAgents && !interrupted(); pages++) {
+        const page = await api.list({ scope: "active", filter: { ...scope, ...ATTENTION_PASS.filter }, sort: [{ key: "updated_at", direction: "desc" }],
+          page: { limit: pageSize, ...(cursor ? { cursor } : {}) }, timeout: 12_000 });
+        for (const entry of page.entries) open.add(entry.agent.id);
+        if (!page.pageInfo.hasMore) return open;
+        const next = page.pageInfo.nextCursor;
+        if (!next || seenCursors.has(next)) return null;
+        seenCursors.add(next); cursor = next;
+      }
+    } catch { /* unknown: the directory itself was read */ }
+    return null;
+  }
+
   function refresh(): Promise<void> {
     if (disposed || !active) return Promise.resolve();
     if (inFlight) return inFlight;
@@ -300,6 +328,8 @@ export function createAgentDirectory(api: AgentDirectoryApi, options: DirectoryO
     inFlight = Promise.resolve(observing ?? undefined).then(async () => {
       let truncated = false;
       let pages = 0;
+      let open: Set<string> | null = null;
+      const asked = new Map<string, string | null>();
       // Fetch attention first so old unread results are not hidden behind the
       // bounded recent directory. Archive views do not need the active queue.
       const passes = options.includeArchived ? [ALL_PASS] : options.reads === "live" ? [ATTENTION_PASS, LIVE_PASS] : [ATTENTION_PASS, ALL_PASS];
@@ -352,6 +382,11 @@ export function createAgentDirectory(api: AgentDirectoryApi, options: DirectoryO
         cursor = next;
        }
        if (interrupted()) return;
+       if (pass === ATTENTION_PASS && snapshot.size) {
+         for (const agent of snapshot.values()) asked.set(agent.id, attentionToken(agent));
+         open = await readOpenAttention(interrupted);
+         if (interrupted()) return;
+       }
        if (snapshot.size >= maxAgents || pages >= 50) {
          // Even an exhausted attention query does not prove the ordinary
          // directory has no additional rows when all display slots are used.
@@ -361,6 +396,10 @@ export function createAgentDirectory(api: AgentDirectoryApi, options: DirectoryO
       }
       if (interrupted()) return;
       records = overlayLive(snapshot, since);
+      if (open) for (const [id, token] of asked) {
+        const agent = records.get(id), workspaceClosed = !open.has(id);
+        if (agent && token !== null && attentionToken(agent) === token && (agent.workspaceClosed ?? false) !== workspaceClosed) records.set(id, { ...agent, workspaceClosed });
+      }
       publishRecords({ loading: false, error: null, lastSyncedAt: new Date(now()).toISOString(), truncated: truncated || records.size > maxAgents });
     }).catch((error: unknown) => {
       if (interrupted()) return;

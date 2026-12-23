@@ -151,7 +151,7 @@ export function completeFixtureAgent(agentId, { asks = false } = {}) {
 }
 
 export function fixtureAgents(includeArchived = true) {
-  return rawAgents.filter(agent => includeArchived || !agent.archivedAt).map(agent => normalizeAgent(agent));
+  return rawAgents.filter(agent => includeArchived || !agent.archivedAt).map(agent => agent.workspaceClosed ? { ...normalizeAgent(agent), workspaceClosed: true } : normalizeAgent(agent));
 }
 
 export const fixtureTelemetry = {

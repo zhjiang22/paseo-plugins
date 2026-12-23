@@ -83,7 +83,8 @@ export interface AttentionOptions {
 
 /**
  * Needs the user now: a pending approval or question, an error or a stop (usage limit, empty or unfinished turn) not seen yet,
- * an unread result that is not snoozed, or a question not opened yet. Archived sessions never do.
+ * an unread result that is not snoozed, or a question not opened yet. Archived sessions never do; one whose workspace Paseo
+ * closed without archiving it (`workspaceClosed`, issue #75) only while it runs or a request is pending.
  * Seen means native attention is cleared — opening the Agent in Paseo, or 知道了 / 标记已读 here — and for a turn the host
  * closed mid-way, which raised no attention, 知道了 here (see `stopUnseen`).
  */
@@ -92,6 +93,7 @@ export function needsAttention(agent: AgentRecord, snoozed = false, options: Att
   if (agent.pendingPermissionCount > 0 || agent.status === "waiting") return true;
   // A running turn going in circles or quiet for long counts until 知道了 (a subagent's too: nobody else watches it).
   if (agent.status === "running" && agent.issue) return !agent.issue.seen;
+  if (agent.workspaceClosed) return false;
   // A stop decides on its own, before the subagent setting (a child's parent may not have stopped) and never snoozed.
   if (stopShown(agent)) return stopUnseen(agent);
   if (agent.status === "error") return agent.requiresAttention !== false;

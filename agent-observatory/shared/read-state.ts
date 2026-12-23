@@ -31,8 +31,12 @@ export const markCompletionRead = defineRpc({
   // still this one (codex-obs-attn-R2); a page left on an earlier round's question gets stale. A quick reply's `rearm` names
   // the round it answers by its start alone (codex-obs-attn-R4): nothing is cleared once another round has begun since, or
   // when the plugin's own record of the rounds cannot be read.
+  // `unreadable`: the page could not read the session's result. An Agent that cannot be resumed (its worktree was deleted, its
+  // provider is gone, an ACP one after a restart) still reads `idle` once the daemon crashed, so its status does not tell.
+  // Paseo before 0.16 loads an Agent to clear its attention and does not answer when it cannot: with the host's record
+  // unchanged, the receipt here marks it, as for one that is not loaded (issue #75).
   input: z.object({ agentId: z.string().min(1).max(512), attentionTimestamp: timestamp.nullable(), lastUserMessageAt: timestamp.nullable(), kind: z.enum(["completion", "error"]).optional(),
-    completionAt: timestamp.optional(), stopAt: timestamp.optional(), rearm: z.boolean().optional(),
+    completionAt: timestamp.optional(), stopAt: timestamp.optional(), rearm: z.boolean().optional(), unreadable: z.boolean().optional(),
     round: z.object({ startedAt: timestamp.nullable(), endedAt: timestamp.nullable().optional() }).optional() }),
   output: z.object({ agentId: z.string(), status: z.enum(["read", "stale", "not_unread", "failed"]),
     receipt: readReceiptSchema.nullable(), message: z.string() }),

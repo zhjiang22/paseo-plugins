@@ -110,6 +110,10 @@ export function AgentDetail({ hostId, agent, agents, theme, compact, navigation,
   // receipt. A stop not seen yet comes first, whatever the turn's outcome (gemini-F7): 知道了 records no result read. On an
   // Agent the host has not loaded nothing is cleared (that would load it): the server's receipt marks it instead (P2-3, P2-4).
   const [seen, setSeen] = useState<string | null>(null);
+  // Reading the result failed for this turn, also while it is tried again. Paseo loads the session to read it, and cannot once
+  // its worktree is deleted, its provider is gone or (ACP) the daemon restarted. Its status does not tell: after a crash such a
+  // session still reads idle, not closed (issue #75).
+  const unreadable = !!result.error || !result.data && result.errorUpdateCount > 0;
   const attentionKey = `${agent.attentionTimestamp ?? ""}:${agent.lastUserMessageAt ?? ""}:${agent.stop?.at ?? ""}:${observedRound(agent) ?? ""}`;
   const unseenStop = stopUnseen(agent);
   const ackKind = seen === attentionKey ? null : acknowledgement(agent, readState);
@@ -118,10 +122,9 @@ export function AgentDetail({ hostId, agent, agents, theme, compact, navigation,
     const stopAt = ackKind === "problem" && unseenStop ? agent.stop!.at : null;
     if (reading || !ackKind || (!agent.attentionTimestamp && !stopAt)) return;
     // A result or a question is marked read only once the result it is about is on screen (a turn without a final reply
-    // can be marked too: there is nothing more to wait for). A session the host has not loaded may never load (an ACP one
-    // cannot be resumed), so its result may stay unreadable: the server checks the exact token then (P2-4). The result on screen
+    // can be marked too: there is nothing more to wait for). A result that cannot be read may stay so (`unreadable`): the
+    // server checks the exact token then (P2-4). The result on screen
     // must have been read for this very turn: a heartbeat's turn keeps the host's tokens, its completion and round do not (codex-obs-attn-F1).
-    const unreadable = !!result.error && agent.rawStatus === "closed";
     // Catalog migration preserves the guarded notice: if (ackKind !== "problem" && !unreadable && (!result.data || !sameResultSource(agent, result.data.source))) { toast.show("结果正在更新，请等最新回复载入后再标记"); void result.refetch(); return; }
     if (ackKind !== "problem" && !unreadable && (!result.data || !sameResultSource(agent, result.data.source))) { toast.show(t("coreAgentDetail.theResultIsUpdatingWaitForThe")); void result.refetch(); return; }
     setReading(true);
@@ -134,7 +137,7 @@ export function AgentDetail({ hostId, agent, agents, theme, compact, navigation,
       // round still latest there (codex-obs-attn-R2).
       const round = ackKind === "question" ? { startedAt: agent.observedTurnStartedAt ?? null, endedAt: agent.observedTurnEndedAt ?? null } : null;
       const answer = await markRead({ agentId: agent.id, attentionTimestamp: agent.attentionTimestamp ?? null, lastUserMessageAt: agent.lastUserMessageAt,
-        ...(ackKind === "problem" ? { kind: "error" as const, ...(stopAt ? { stopAt } : {}) } : {}), ...(completionAt ? { completionAt } : {}), ...(round ? { round } : {}) });
+        ...(ackKind === "problem" ? { kind: "error" as const, ...(stopAt ? { stopAt } : {}) } : {}), ...(completionAt ? { completionAt } : {}), ...(round ? { round } : {}), ...(unreadable ? { unreadable } : {}) });
       if (answer.status === "read") {
         setSeen(attentionKey);
         // 知道了 on a stop is (also) recorded with the observed stop: the list and the badge read it again now.
@@ -195,8 +198,8 @@ export function AgentDetail({ hostId, agent, agents, theme, compact, navigation,
 
   // A question is answered and a plan read in the conversation itself (opus-F12).
   const open: Action | null = navigation ? { key: "open", label: waiting === "question" ? t("coreAgentDetail.answer") : waiting === "plan" ? t("coreAgentDetail.viewPlan") : pending ? t("coreAgentDetail.reviewApproval") : t("coreAgentDetail.openSession"), icon: "ArrowUpRight", onPress: openConversation } : null;
-  const read: Action | null = ackKind === "result" ? { key: onReadNext ? "next" : "read", label: onReadNext ? t("coreAgentDetail.markReadAndNext") : t("coreAgentDetail.markRead"), icon: onReadNext ? "ListChecks" : "Check", onPress: () => void acknowledge(!!onReadNext), busy: reading, disabled: result.isPending }
-    : ackKind === "question" ? { key: "read", label: t("coreAgentDetail.markRead"), icon: "Check", onPress: () => void acknowledge(false), busy: reading, disabled: result.isPending }
+  const read: Action | null = ackKind === "result" ? { key: onReadNext ? "next" : "read", label: onReadNext ? t("coreAgentDetail.markReadAndNext") : t("coreAgentDetail.markRead"), icon: onReadNext ? "ListChecks" : "Check", onPress: () => void acknowledge(!!onReadNext), busy: reading, disabled: result.isPending && !unreadable }
+    : ackKind === "question" ? { key: "read", label: t("coreAgentDetail.markRead"), icon: "Check", onPress: () => void acknowledge(false), busy: reading, disabled: result.isPending && !unreadable }
     : ackKind === "problem" ? { key: "read", label: t("coreAgentDetail.gotIt"), icon: "Check", onPress: () => void acknowledge(false), busy: reading } : null;
   const archive: Action | null = !agent.archivedAt && readState === "read" ? { key: "archive", label: t("coreAgentDetail.archive"), icon: "Archive", onPress: () => void archiveOriginal(), busy: archiving } : null;
   const restoreAction: Action | null = agent.archivedAt ? { key: "restore", label: restoring.restoring ? t("coreAgentDetail.restoring") : t("coreAgentDetail.restoreSession"), icon: "History", onPress: () => void restoreOriginal(), busy: restoring.restoring } : null;
@@ -208,7 +211,7 @@ export function AgentDetail({ hostId, agent, agents, theme, compact, navigation,
   const ordered = (agent.archivedAt ? [restoreAction, open] : [open, replyAction, read, compact ? null : answeredAction, compact ? null : snoozeAction, archive]).filter((item): item is Action => !!item);
   const variantOf = (action: Action, index: number): ButtonVariant => index === 0 ? "primary" : action.key === "read" || action.key === "next" || (agent.archivedAt && action.key === "open") ? "secondary" : "ghost";
   const menu: MenuAction[] = [
-    ...(unread && onReadNext ? [{ key: "read-only", label: t("coreAgentDetail.markRead"), icon: "Check", hint: t("coreAgentDetail.stayOnThisResult"), disabled: reading || result.isPending, onPress: () => void acknowledge(false) }] : []),
+    ...(unread && onReadNext ? [{ key: "read-only", label: t("coreAgentDetail.markRead"), icon: "Check", hint: t("coreAgentDetail.stayOnThisResult"), disabled: reading || result.isPending && !unreadable, onPress: () => void acknowledge(false) }] : []),
     ...(compact && replyAction && read ? [{ key: "read", label: read.label, icon: read.icon, disabled: read.disabled || read.busy, onPress: read.onPress }] : []),
     ...(compact && answeredAction ? [{ key: "answered", label: answeredAction.label, icon: answeredAction.icon, hint: t("coreAgentDetail.markAnsweredHint"), disabled: answering, onPress: answeredAction.onPress }] : []),
     ...(!agent.archivedAt && agent.replyAnswered ? [{ key: "awaiting", label: t("coreAgentDetail.markAwaitingReply"), icon: "MessageCircleQuestion", hint: t("coreAgentDetail.markAwaitingReplyHint"), disabled: answering, onPress: () => void markAnswered(false) }] : []),

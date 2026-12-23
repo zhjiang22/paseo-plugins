@@ -268,3 +268,72 @@ test("heartbeat rounds on an unloaded session: each receipt names its own round'
     assert.deepEqual([completionReadState(await page(f, latest)), await badge(f, later.paseo, latest, t5 + 60_000)], ["read", 0]);
   } finally { await f.dispose(); }
 });
+
+// Issue #75: after a crash (no graceful stop) a session the host has not loaded still reads `idle`, its last stored status, not
+// `closed`. Its result cannot be read when it cannot be resumed (its worktree was deleted, or an ACP session after a restart).
+/** Paseo 0.16+: clearing writes the stored record of an Agent it has not loaded, and the answer lists only loaded ones. */
+function clearsStored(h: ReturnType<typeof host>) {
+  return { async request(message: Record<string, unknown>) { const answer = await h.transport.request(message); return { ...answer, agents: [] }; } };
+}
+/** Before 0.16: clearing loads the Agent; when that fails nothing is answered, and the plugin's own wait runs out. */
+const neverAnswers = { async request(): Promise<Record<string, unknown>> { throw new Error("timeout"); } };
+
+test("标记已读 after a crash, Paseo 0.16+: cleared without the Agent in the answer, confirmed by the host's record (issue #75)", async () => {
+  const f = await scratch();
+  try {
+    const { end, source } = await restartedAfter(f, "crashed", { outcome: "completed", items: [user, { type: "assistant_message", text: "迁移完成。" }] });
+    const h = host({ ...source, status: "idle" }, true), before = await page(f, h.state), now = end + 60_000;
+    assert.deepEqual([before.rawStatus, acknowledgement(before), needsAttention(before)], ["idle", "result", true]);
+    const answer = await new CompletionReadController(f.receipts, clearsStored(h), () => now, f.telemetry).mark(h.paseo, markInput(before));
+    assert.deepEqual([answer.status, answer.message, h.state.requiresAttention], ["read", "已标记为已读，并同步到 Paseo。", false], "before: stale, though Paseo had cleared it");
+    const after = await page(f, h.state);
+    assert.deepEqual([completionReadState(after), needsAttention(after), await badge(f, h.paseo, h.state, now)], ["read", false, 0]);
+  } finally { await f.dispose(); }
+});
+
+test("标记已读 when the answer leaves the Agent out and the host's record is still unread stays unread", async () => {
+  const f = await scratch();
+  try {
+    const { end, source } = await restartedAfter(f, "kept", { outcome: "completed", items: [user, { type: "assistant_message", text: "迁移完成。" }] });
+    const h = host({ ...source, status: "idle" }, true), ignores = { async request() { return { agentId: "kept", agents: [] }; } };
+    const answer = await new CompletionReadController(f.receipts, ignores, () => end + 60_000, f.telemetry).mark(h.paseo, markInput(await page(f, h.state)));
+    assert.deepEqual([answer.status, await f.receipts.get("kept")], ["stale", null]);
+  } finally { await f.dispose(); }
+});
+
+test("标记已读 and 知道了 after a crash, Paseo before 0.16: no answer about a session the page could not read either is recorded here (issue #75)", async () => {
+  const f = await scratch();
+  try {
+    const cases: Array<[string, Parameters<typeof restartedAfter>[2], string]> = [
+      ["result", { outcome: "completed", items: [user, { type: "assistant_message", text: "迁移完成。" }] }, "已标记为已读（会话没有载入，没有为此载入它）。"],
+      ["question", { outcome: "completed", items: [user, { type: "assistant_message", text: "要我继续吗？" }], asks: true }, "已标记为已读（会话没有载入，没有为此载入它）。"],
+      ["limit", { outcome: "completed", items: [user, { type: "assistant_message", text: "You've hit your limit · resets 10am (UTC)" }] }, "已标记为知道了（会话没有载入，没有为此载入它）。"],
+    ];
+    for (const [id, turn, message] of cases) {
+      const { end, source } = await restartedAfter(f, id, turn), h = host({ ...source, status: "idle" }, false), before = await page(f, h.state), now = end + 60_000;
+      assert.equal(needsAttention(before), true, id);
+      const controller = new CompletionReadController(f.receipts, neverAnswers, () => now, f.telemetry);
+      const loaded = await controller.mark(h.paseo, markInput(before));
+      assert.deepEqual([loaded.status, await f.receipts.get(id)], ["failed", null], `${id}: a session the page can read keeps its unread mark when the host does not answer`);
+      const answer = await controller.mark(h.paseo, { ...markInput(before), unreadable: true });
+      assert.deepEqual([answer.status, answer.message, answer.receipt?.completionAt], ["read", message, source.attentionTimestamp], id);
+      const after = await page(f, h.state);
+      assert.deepEqual([needsAttention(after), acknowledgement(after), await badge(f, h.paseo, h.state, now)], [false, null, 0], id);
+    }
+  } finally { await f.dispose(); }
+});
+
+test("an unreadable session that moved on meanwhile is not marked: another prompt, a running turn, its attention gone (issue #75)", async () => {
+  const f = await scratch();
+  try {
+    const { end, source } = await restartedAfter(f, "moved", { outcome: "completed", items: [user, { type: "assistant_message", text: "迁移完成。" }] });
+    const now = end + 60_000, before = await page(f, { ...source, status: "idle" });
+    for (const change of [{ lastUserMessageAt: iso(now) }, { status: "running", activeTurn: { startedAt: iso(now) } }, { requiresAttention: false }, { attentionTimestamp: iso(now) }]) {
+      let state: Record<string, unknown> = { ...source, status: "idle" };
+      const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent: structuredClone(state), project: null }) }) } } as unknown as PaseoApi;
+      const moves = { async request(): Promise<Record<string, unknown>> { state = { ...state, ...change }; throw new Error("timeout"); } };
+      const answer = await new CompletionReadController(f.receipts, moves, () => now, f.telemetry).mark(paseo, { ...markInput(before), unreadable: true });
+      assert.deepEqual([answer.status, await f.receipts.get("moved")], ["stale", null], JSON.stringify(change));
+    }
+  } finally { await f.dispose(); }
+});

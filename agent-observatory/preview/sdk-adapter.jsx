@@ -77,6 +77,15 @@ if(["deferred","deferred-held"].includes(scenarioName()))Object.assign(rawAgents
 // The daemon's message receipts (message-receipts/index.js): a retry of a delivered id succeeds without a second copy, a changed retry is refused.
 const deliveredMessages=new Map();const flakyMessages=new Set();
 if(richInsightScenarios.has(scenarioName()))fixtureInsightState.jobs.push(...fixtureReportJobs());
+/**
+ * ?scenario=closed-worktree (issue #75): the worktree of 清理旧支付接口 was deleted long ago. Paseo archived its workspace alone, so the Agent
+ * is not archived and still unread; `workspaceClosed` is what the directory finds out. Neither it nor 整理性能基线 can be resumed.
+ */
+const BRIDGE_ERROR="Request failed: Cannot connect the Paseo tool bridge to OpenCode. Install the plugin from Paseo's runtime directory and configure a reachable bridge URL: Transport requestType=plugin.rpc.invoke.request code=handler_error";
+if(scenarioName()==="closed-worktree"){
+  const old=new Date(Date.now()-80*86400000).toISOString();
+  rawAgents.push({...structuredClone(rawAgents.find(agent=>agent.id==="performance-baseline")),id:"closed-worktree-agent",workspaceClosed:true,title:"清理旧支付接口",provider:"opencode",workspaceId:"closed-worktree",status:"closed",createdAt:old,updatedAt:old,lastUserMessageAt:old,requiresAttention:true,attentionReason:"finished",attentionTimestamp:old});
+}
 let createdSequence=0;
 
 const sdk = {
@@ -190,6 +199,7 @@ export function useRpc(contract) {
       }
       case "observatory.results.get": {
         if(scenarioName()==="schedule-session-error"&&input.agentId==="environment-closed")throw new Error("Request failed: acp does not support ACP session resume requestType=plugin.rpc.invoke.request code=handler_error");
+        if(scenarioName()==="closed-worktree"&&["performance-baseline","closed-worktree-agent"].includes(input.agentId))throw new Error(BRIDGE_ERROR);
         const page=fixtureTimeline(input.agentId);const rows=projectTimelineRows(normalizeTimelinePage(page).rows);const agent=rawAgents.find(a=>a.id===input.agentId);const first=rows.find(r=>r.item.type==="user_message"),last=[...rows].reverse().find(r=>r.item.type==="assistant_message"),user=[...rows].reverse().find(r=>r.item.type==="user_message");
         const source={lastUserMessageAt:agent?.lastUserMessageAt??null,attentionTimestamp:agent?.attentionTimestamp??null};
         if(input.expectedLastUserMessageAt!==undefined&&input.expectedLastUserMessageAt!==source.lastUserMessageAt||input.expectedAttentionTimestamp!==undefined&&input.expectedAttentionTimestamp!==source.attentionTimestamp)throw new Error("模拟结果版本已改变，请刷新查看最新结果");

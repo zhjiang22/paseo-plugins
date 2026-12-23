@@ -156,12 +156,12 @@ test("other hosts' directories: one per connected host, released when it goes, r
   store.dispose();
 });
 
-test("another host's directory reads only what needs you and what runs, through Paseo's filters; the board's own reads are unchanged", async () => {
-  const calls: AgentDirectoryListOptions["filter"][] = [];
+test("another host's directory reads only what needs you and what runs, through Paseo's filters; the board's own reads take the whole directory", async () => {
+  const calls: Array<AgentDirectoryListOptions["filter"] & { scope?: "active" }> = [];
   const entries: AgentSource[] = [{ id: "needs", status: "idle", requiresAttention: true, attentionReason: "finished", attentionTimestamp: at(1), updatedAt: at(1) },
     { id: "runs", status: "running", updatedAt: at(2) }, { id: "starts", status: "initializing", updatedAt: at(3) }, { id: "idle", status: "idle", updatedAt: at(4) }];
   // A daemon that ignores the filters returns everything; the client keeps only what each pass asked for.
-  const api: AgentDirectoryApi = { async list(options) { calls.push(structuredClone(options.filter)); return { entries: entries.map(source => ({ agent: source })), pageInfo: { nextCursor: null, hasMore: false } }; } };
+  const api: AgentDirectoryApi = { async list(options) { calls.push({ ...structuredClone(options.filter), ...(options.scope ? { scope: options.scope } : {}) }); return { entries: entries.map(source => ({ agent: source })), pageInfo: { nextCursor: null, hasMore: false } }; } };
   // Each store is stopped even when an assertion fails: its poll timer would keep the test runner waiting.
   const read = async (options: Parameters<typeof createAgentDirectory>[1], check: (store: ReturnType<typeof createAgentDirectory>) => void) => {
     calls.length = 0;
@@ -169,11 +169,11 @@ test("another host's directory reads only what needs you and what runs, through 
     try { store.start(); await store.refresh(); check(store); } finally { store.stop(); }
   };
   await read({ includeArchived: false, reads: "live" }, store => {
-    assert.deepEqual(calls, [{ includeArchived: false, requiresAttention: true }, { includeArchived: false, statuses: ["running", "initializing"] }], "never a read of the whole directory");
+    assert.deepEqual(calls, [{ includeArchived: false, requiresAttention: true }, { includeArchived: false, requiresAttention: true, scope: "active" }, { includeArchived: false, statuses: ["running", "initializing"] }], "never a read of the whole directory");
     assert.deepEqual(store.getSnapshot().agents.map(record => record.id).sort(), ["needs", "runs", "starts"]);
   });
   await read({ includeArchived: false }, store => {
-    assert.deepEqual(calls, [{ includeArchived: false, requiresAttention: true }, { includeArchived: false }], "the attention queue, then the whole directory, as before");
+    assert.deepEqual(calls, [{ includeArchived: false, requiresAttention: true }, { includeArchived: false, requiresAttention: true, scope: "active" }, { includeArchived: false }], "the attention queue, the same in open workspaces only (issue #75), then the whole directory");
     assert.equal(store.getSnapshot().agents.length, 4);
   });
   await read({ includeArchived: true, reads: "live" }, () => assert.deepEqual(calls, [{ includeArchived: true }], "an archive read is one full pass, as before"));

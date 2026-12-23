@@ -3,7 +3,9 @@ import test from "node:test";
 import type { PaseoApi, PaseoAgent, PaseoAgentHandle, PaseoAgentRunResult, PaseoAgentCreateOptions } from "@getpaseo/client";
 import type { AgentMode } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
-import { listInsightModels, listInsightRunners } from "../shared/insights";
+import { insightClaimsReportSchema, insightReportSchema, listInsightModels, listInsightRunners } from "../shared/insights";
+import { suggestionReportSchema } from "../shared/insight-overview";
+import { recapOutputSchema } from "../server/recap-prompt";
 import { InsightReportError, extractInsightJson } from "../server/insight-analysis";
 import { BUILTIN_INSIGHT_RUNNER, INSIGHT_PERMISSION_MESSAGE, InsightRunnerRegistry, NO_RUNNER_ERROR, cleanupInsightAgents, filterInsightFeatures, insightAnalysisMode, isInsightAgent, plainJsonPrompt, refusesOutputSchema, runPaseoStructured, type InsightRunnerPlan, type PaseoStructuredRunOptions } from "../server/insight-runner";
 
@@ -268,6 +270,31 @@ test("OpenCode v2 gets the same Draft 7 schema in the prompt and structured outp
   const request = createdIn(f, 0);
   assert.equal(request.outputSchema?.$schema, "http://json-schema.org/draft-07/schema#");
   assert.ok(request.prompt?.endsWith(JSON.stringify(request.outputSchema)));
+});
+
+/** JSON Schema Draft 7's keywords, without `$id`: Ajv throws on a second schema with an id it has compiled before. */
+const DRAFT7_KEYWORDS = new Set(["$schema", "$ref", "$comment", "title", "description", "default", "readOnly", "examples", "type", "enum", "const",
+  "multipleOf", "maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum", "maxLength", "minLength", "pattern", "format", "contentMediaType", "contentEncoding",
+  "items", "additionalItems", "maxItems", "minItems", "uniqueItems", "contains", "maxProperties", "minProperties", "required", "properties", "patternProperties",
+  "additionalProperties", "dependencies", "propertyNames", "definitions", "if", "then", "else", "allOf", "anyOf", "oneOf", "not"]);
+/** Keywords whose keys are names the schema's author chose, and keywords that hold plain values. */
+const NAMED = new Set(["properties", "patternProperties", "definitions", "dependencies"]), VALUES = new Set(["enum", "const", "default", "examples"]);
+function notDraft7(node: unknown): string[] {
+  if (!node || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap(notDraft7);
+  return Object.entries(node).flatMap(([key, value]) => [...(DRAFT7_KEYWORDS.has(key) ? [] : [key]), ...(VALUES.has(key) ? [] : notDraft7(NAMED.has(key) ? Object.values(value as object) : value))]);
+}
+
+test("every schema a helper gets is plain Draft 7, the only draft Paseo's OpenCode v2 client can compile (#77)", async () => {
+  // That client compiles the schema with Ajv's default export, which throws on another draft's address and skips keywords it does not know.
+  const tuple = z.toJSONSchema(z.object({ prefixItems: z.array(z.tuple([z.string()])) }));
+  assert.deepEqual(notDraft7(tuple), ["prefixItems"], "the check looks inside lists and does not take a field's name for a keyword");
+  const schemas = { report: insightReportSchema, "report with web claims": insightClaimsReportSchema, suggestions: suggestionReportSchema, recap: recapOutputSchema };
+  for (const [name, schema] of Object.entries(schemas)) {
+    const f = runFixture(); await runPaseoStructured({ ...f.options, schema });
+    const sent = createdIn(f, 0).outputSchema;
+    assert.equal(sent?.$schema, "http://json-schema.org/draft-07/schema#", name); assert.equal(sent?.type, "object", name); assert.deepEqual(notDraft7(sent), [], name);
+  }
 });
 
 test("every request carries the JSON Schema in words, as Claude Code, Pi and extends: acp clients take the output schema and drop it (#39)", async () => {

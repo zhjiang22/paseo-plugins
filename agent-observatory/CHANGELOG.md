@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**AI analysis works on OpenCode 2** (issue #77, reported and fixed by dasheck0)
+- Reports, suggestions and turn summaries on an OpenCode 2 runner failed with `no schema with key or ref "https://json-schema.org/draft/2020-12/schema"`, before the model saw the request. Paseo's OpenCode 2 client checks the reply's JSON Schema with a validator that only knows Draft 7, and the plugin sent Draft 2020-12.
+- Every helper now gets a Draft 7 schema, as the output schema and in the prompt. For these schemas only the `$schema` line differs, so other providers are asked for the same as before. The built-in Grok runner does not go through Paseo and is unchanged.
+
 **Sessions of deleted worktrees no longer ask for you, and a session Paseo cannot load can be marked read** (issue #75, reported by dasheck0)
 - When a worktree's directory is deleted outside Paseo, Paseo archives its workspace but not the agents in it (the same on 0.11.1, 0.18.1 and 0.22.4). They keep their unread mark although no workspace lists them, so results from months ago counted as 需要处理 (Needs attention) and 未读 (Unread), in the sidebar badge too, and no time range hid them. The board now also asks Paseo which of the agents needing attention are in open workspaces. The others are treated like archived sessions: a result, a question, a failure or a stop there waits for nobody, and the time range applies. They are still listed under 全部时间 (All time).
 - A pending request or a running turn in such a workspace counts as before. So does a newer result, until the next full read has looked, and every session when Paseo does not answer the extra question. Opening the workspace again in Paseo brings its unread results back.

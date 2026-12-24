@@ -74,6 +74,7 @@ test("a window without a value is unknown either way, never 0 % used or 100 % le
 test("remaining always says it is what is left, in every built-in language: never a bare number that could be read as used", () => {
   const expected: Record<string, [text: string, detail: string]> = {
     en: ["58% left", "58% left, 42% used"], "zh-CN": ["剩余 58%", "剩余 58%，已用 42%"], ru: ["осталось 58%", "осталось 58%, использовано 42%"], ko: ["58% 남음", "58% 남음, 42% 사용"],
+    "zh-TW": ["剩餘 58%", "剩餘 58%，已用 42%"],
   };
   assert.deepEqual(Object.keys(BUILTIN_CATALOGS).sort(), Object.keys(expected).sort());
   for (const [code, [text, detail]] of Object.entries(expected)) inLanguage(code, () => {

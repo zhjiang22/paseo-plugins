@@ -95,7 +95,7 @@ const cutAt = (value: string, max: number) => value.length <= max ? value : valu
 
 /** Ids and labels that make a choice outlast this request. ACP's own option kind decides first when the request carries it. */
 const LASTING_ID = /always|forever|permanent|session|remember|(allow|accept|approve|reject|deny)[_-]?all/i;
-const LASTING_LABEL = /\b(always|forever|permanently|remember|for (this|the) (session|project|workspace|repo|repository|directory|folder|conversation|chat)|this session|all sessions|don'?t ask( again)?|do not ask|never ask|from now on|every time|auto[- ]?approve)\b|总是|始终|永远|一直|以后|每次|不再(询问|提示|问)|记住|本会话|会话内|此会话|这个会话|整个会话|自动(批准|允许)/i; // i18n-ignore: Match original Chinese provider/user text; this is parser data.
+const LASTING_LABEL = /\b(always|forever|permanently|remember|for (this|the) (session|project|workspace|repo|repository|directory|folder|conversation|chat)|this session|all sessions|don'?t ask( again)?|do not ask|never ask|from now on|every time|auto[- ]?approve)\b|总是|始终|永远|一直|以后|每次|不再(询问|提示|问)|记住|本会话|会话内|此会话|这个会话|整个会话|自动(批准|允许)|總是|始終|永[遠久]|以後|往後|之後都|一律|不再(詢問|問)|記住|(?<!匯出|分享|下載|刪除|封存|結束|關閉|讀取|查看|檢視|開啟|查閱|複製|存取)(本次?|這次|此|這個|整個)(對話|會話|工作階段)(?!的?(?:內容|[紀記]錄|摘要)|匯出)|(對話|會話|工作階段)(內(?!容)|中(?![斷止])|期間)|自動(核准|批准|允許)/i; // i18n-ignore: Match original Chinese provider/user text; this is parser data.
 export function isLastingAction(action: { id: string; label?: string | null }, acpKind?: string | null): boolean {
   return /_always$/i.test(acpKind ?? "") || LASTING_ID.test(action.id) || LASTING_LABEL.test(action.label ?? "");
 }

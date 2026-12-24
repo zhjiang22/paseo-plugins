@@ -15,7 +15,7 @@ import { isKnownInsightAgent, markInsightAgent } from "./insight-runner-lifecycl
 import { InsightReportError, redactSecrets } from "./insight-analysis";
 import { telemetryDirectory } from "./telemetry";
 import { contentRevision } from "./revision";
-import { buildRecapPrompt, endsWithReply, isCompacting, parseRecapOutput, recapOutputSchema, RECAP_SYSTEM_PROMPT, type ParsedRecap } from "./recap-prompt";
+import { buildRecapPrompt, endsWithReply, isCompacting, parseRecapOutput, recapOutputSchema, RECAP_SYSTEM_PROMPT, suggestedReply, type ParsedRecap } from "./recap-prompt";
 import { RecapStorage, retainRecaps, type StoredRecap } from "./recap-storage";
 import { hookTimeline } from "./turn-timeline";
 
@@ -135,7 +135,8 @@ export class RecapManager {
     this.storage = new RecapStorage(this.directory);
     this.now = options.now ?? Date.now; this.quietMs = options.quietMs ?? RECAP_QUIET_MS; this.helperCooldownMs = options.helperCooldownMs ?? RECAP_HELPER_COOLDOWN_MS; this.concurrency = Math.max(1, options.concurrency ?? RECAP_CONCURRENCY);
     this.findBinary = options.findBinary ?? findGrokBinary; this.runGrok = options.runGrok ?? runGrokAnalysis; this.runPaseo = options.runPaseo ?? runPaseoStructured; this.runOpenAi = options.runOpenAi ?? runOpenAiRecap;
-    this.ready = this.storage.load(this.now()).then(recaps => { this.recaps = new Map(recaps.map(recap => [recap.agentId, recap])); });
+    // A reply an older version let through is held to today's rules.
+    this.ready = this.storage.load(this.now()).then(recaps => { this.recaps = new Map(recaps.map(recap => [recap.agentId, { ...recap, reply: suggestedReply(recap.reply) }])); });
   }
 
   /** The host setting, as read or changed; null when it is unreadable (recaps pause, nothing is forgotten). */

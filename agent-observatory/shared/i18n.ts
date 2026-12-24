@@ -174,7 +174,8 @@ export function normalizeLanguage(tag: unknown): string {
   }).join("-");
 }
 
-const isTraditionalChinese = (tag: string) => /-(Hant|TW|HK|MO)(-|$)/i.test(tag);
+/** The script when the tag names one (zh-Hans-HK is Simplified), else the region. */
+const isTraditionalChinese = (tag: string) => /-Hant(-|$)/i.test(tag) || (!/-Hans(-|$)/i.test(tag) && /-(TW|HK|MO)(-|$)/i.test(tag));
 
 /**
  * The best of `available` for a wanted language: the same tag, then the same language (Chinese by script: zh-TW and

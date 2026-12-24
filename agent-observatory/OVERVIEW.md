@@ -8,7 +8,7 @@ Requires Paseo 0.11.1+. AI reviews and turn summaries need the Grok CLI (signed 
 
 ## Languages
 
-English and Simplified Chinese are built in. The device language is used unless Settings → Plugins → Agent Observatory → Language picks one; English fills gaps. A translated copy of the template in `~/.paseo/plugin-data/agent-observatory/locales/` adds a language. Reviews and summaries use it too.
+English, Simplified Chinese, Traditional Chinese (Taiwan), Korean and Russian are built in. The device language is used unless Settings → Plugins → Agent Observatory → Language picks one; English fills gaps. A translated copy of the template in `~/.paseo/plugin-data/agent-observatory/locales/` adds a language. Reviews and summaries use it too.
 
 ## Colors
 

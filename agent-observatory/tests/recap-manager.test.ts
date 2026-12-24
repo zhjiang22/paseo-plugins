@@ -354,6 +354,18 @@ test("turning recaps off deletes the file and every copy of it, even when every 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test("a suggested reply an older version saved is held to today's rules when the file loads", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "observatory-recap-old-")), now = Date.now();
+  try {
+    await writeFile(join(directory, "recaps.json"), JSON.stringify({ version: 1, recaps: [{ ...stored("a", now), next: "清理分支", reply: "刪除舊分支" }, { ...stored("b", now), reply: "先跑測試再提交" }] }), { mode: 0o600 });
+    const manager = new RecapManager({ directory, findBinary: async () => null });
+    await manager.configure({ ...ON, suggestions: true });
+    const { recaps } = (await manager.list()) as { recaps: Array<{ agentId: string; next: string | null; reply: string | null }> };
+    assert.deepEqual(recaps.map(({ agentId, next, reply }) => [agentId, next, reply]).sort(), [["a", "清理分支", null], ["b", null, "先跑測試再提交"]]);
+    await manager.close();
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test("recaps dropped when the file loads leave the disk at once; a file with nothing to drop is left alone (B4)", async () => {
   const directory = await mkdtemp(join(tmpdir(), "observatory-recap-load-"));
   const file = join(directory, "recaps.json"), now = Date.now();

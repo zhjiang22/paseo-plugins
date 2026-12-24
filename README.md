@@ -1,6 +1,6 @@
 # Paseo plugins
 
-Plugins for [Paseo](https://paseo.sh). Each directory is a separate plugin with its own `paseo-plugin.json`, `OVERVIEW.md`, README and license. The interfaces come in English and Simplified Chinese, some also in Korean or Russian, and you can add your own language (see [Languages](#languages)).
+Plugins for [Paseo](https://paseo.sh). Each directory is a separate plugin with its own `paseo-plugin.json`, `OVERVIEW.md`, README and license. The interfaces come in English and Simplified Chinese, some also in Traditional Chinese, Korean or Russian, and you can add your own language (see [Languages](#languages)).
 
 | Plugin | Directory | What it does |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Requirements are declared per plugin in `requirements.paseo` (currently Paseo 0.
 
 ## Languages
 
-Agent Observatory, Ferry, Project Notes, Server Browser, Vivid Activity and Terracotta Themes have English and Simplified Chinese built in and follow the system language by default. Agent Observatory also has Korean and Russian, and Vivid Activity has Korean. Other device languages show English. Each has a **Language** setting under Settings → Plugins.
+Agent Observatory, Ferry, Project Notes, Server Browser, Vivid Activity and Terracotta Themes have English and Simplified Chinese built in and follow the system language by default. Agent Observatory also has Traditional Chinese (Taiwan), Korean and Russian, and Vivid Activity has Korean. Other device languages show English. Each has a **Language** setting under Settings → Plugins.
 
 To add a language, for example French:
 

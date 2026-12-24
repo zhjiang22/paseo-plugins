@@ -9,6 +9,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import zh from "../shared/locales/zh-CN.json";
 import en from "../shared/locales/en.json";
 import ko from "../shared/locales/ko.json";
+import zhTW from "../shared/locales/zh-TW.json";
 import kitZh from "../shared/locales/kit/zh-CN.json";
 import kitEn from "../shared/locales/kit/en.json";
 import { auditCatalogs, findMessageIds, findUntranslated } from "../server/i18n-audit";
@@ -17,6 +18,8 @@ import { t } from "../shared/text";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { createLocaleService } from "../server/i18n-server";
 import { quotaNotice } from "../shared/stop-reason";
+import { bigNumber } from "../shared/stats-view";
+import { TOKEN_IMPORT_LIMITS, tokenTruncationNotice } from "../shared/tokens";
 
 const root = join(__dirname, "..");
 const useChinese = () => bindTranslator(createTranslator("zh-CN", [zh, kitZh]));
@@ -31,7 +34,7 @@ test("every other built-in language has every message, with the placeholders Eng
   // The Language screen lists a built-in language as complete (coverage 1): a missing message would show in English.
   const english = assembleCatalog([en, kitEn]), ids = catalogIds(english).sort();
   const others = Object.entries(BUILTIN_CATALOGS).filter(([code]) => code !== "zh-CN" && code !== "en").map(([code, layers]) => [code, assembleCatalog(layers)] as const);
-  assert.deepEqual(others.map(([code]) => code).sort(), ["ko", "ru"]);
+  assert.deepEqual(others.map(([code]) => code).sort(), ["ko", "ru", "zh-TW"]);
   assert.deepEqual(auditCatalogs({ zh: assembleCatalog([zh, kitZh]), en: english, others: Object.fromEntries(others) }), []);
   for (const [code, catalog] of others) {
     assert.deepEqual(catalogIds(catalog).sort(), ids, `${code} lacks or adds messages`);
@@ -147,6 +150,16 @@ test("the plugin locale service supports custom coverage, invalid placeholders, 
     values = { language: "auto" };
     for (const listener of listeners) listener({ status: "ready", values });
     assert.equal((await call("i18n.catalog", { device: "ko-KR", part: 0 })).language, "ko");
+    // A Traditional Chinese device gets Traditional Chinese, every other Chinese device Simplified.
+    for (const [device, language] of [["zh-Hant-TW", "zh-TW"], ["zh-TW", "zh-TW"], ["zh-HK", "zh-TW"], ["zh-Hans-HK", "zh-CN"], ["zh-Hans-TW", "zh-CN"], ["zh-Hans-CN", "zh-CN"], ["zh", "zh-CN"]] as const) assert.equal((await call("i18n.catalog", { device, part: 0 })).language, language, device);
+    // The user's own zh-TW.json wins entry by entry; what it leaves out stays built in.
+    await writeFile(join(folder, "zh-TW.json"), JSON.stringify({ boot: { screenTitle: "自訂標題" } }));
+    await call("i18n.languages", { device: "zh-TW" });
+    const own = await call("i18n.catalog", { device: "zh-TW", part: 0 });
+    let merged = own.text;
+    for (let part = 1; part < own.parts; part++) merged += (await call("i18n.catalog", { device: "zh-TW", hash: own.hash, part })).text;
+    const mine = createTranslator("zh-TW", [JSON.parse(merged) as Catalog]);
+    assert.deepEqual([mine.t("boot.screenTitle"), mine.t("boot.archivesTitle")], ["自訂標題", "已封存的對話"]);
   } finally { service.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); useChinese(); }
 });
 
@@ -160,6 +173,23 @@ test("Korean registration, language screen and kit controls render together", ()
   } finally { useChinese(); }
 });
 
+
+test("Traditional Chinese counts large numbers in 萬 and 億", () => {
+  bindTranslator(createTranslator("zh-TW", [zhTW]));
+  try {
+    assert.equal(t("boot.screenTitle"), "Agent 觀測台");
+    assert.deepEqual([9_999, 12_345, 1_230_000, 250_000_000].map(bigNumber), ["9,999", "1.2萬", "123萬", "2.5億"]);
+    assert.match(tokenTruncationNotice({ files: true, bytes: false, index: false, scan: false }, TOKEN_IMPORT_LIMITS)!, /超過 2 萬個/);
+    // The unit is the catalog's: a user file with K and M, or one that leaves these messages in English, must not read ten times too small.
+    for (const layers of [[{ sharedStatsView: { m001: "{value1}K", m002: "{value1}M" }, sharedTokens: { m001: "{value1}K " } }, zhTW], [en, kitEn]]) for (const code of ["zh-TW", "zh-HK"]) {
+      bindTranslator(createTranslator(code, layers));
+      assert.deepEqual([9_999, 12_345, 250_000_000].map(value => bigNumber(value).toUpperCase()), ["10K", "12.3K", "250M"], code);
+      assert.match(tokenTruncationNotice({ files: true, bytes: false, index: false, scan: false }, TOKEN_IMPORT_LIMITS)!, /20 ?K/i);
+    }
+    bindTranslator(createTranslator("zh-TW", [{ sharedStatsView: { m002: "{value1}M" } }, zhTW]));
+    assert.deepEqual([12_345, 250_000_000].map(bigNumber), ["1.2萬", "250M"], "each message by its own unit");
+  } finally { useChinese(); }
+});
 
 test("user language message nouns longer than ten characters reach the send contract unchanged", () => {
   bindTranslator(createTranslator("de", [{ secondarySendCheck: { message: "Eingabeaufforderung" } }, en, kitEn]));

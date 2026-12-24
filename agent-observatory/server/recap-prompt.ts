@@ -195,8 +195,8 @@ export const recapOutputSchema = z.object({
 });
 export interface ParsedRecap { summary: string; next: string | null; reply: string | null }
 
-const LEADING_LABEL = /^(?:summary|recap|next(?: step| action)?|reply|suggestion|小结|总结|摘要|进展|下一步|建议|回复)\s*[:：]\s*/i; // i18n-ignore: Model output labels in either language; parser data.
-const NOTHING = /^(?:null|none|n\/a|nothing|无|没有|暂无|不需要)[.。]?$/i; // i18n-ignore: Model output for "no value" in either language; parser data.
+const LEADING_LABEL = /^(?:summary|recap|next(?: step| action)?|reply|suggestion|小结|总结|摘要|进展|下一步|建议|回复|(?:本輪)?小結|總結|進展|進度|建議(?:回覆)?|回覆|回復)\s*[:：]\s*/i; // i18n-ignore: Model output labels in either language; parser data.
+const NOTHING = /^(?:null|none|n\/a|nothing|无|没有|暂无|不需要|無|沒有|暫無)[.。]?$/i; // i18n-ignore: Model output for "no value" in either language; parser data.
 /** A model's line made plain: markdown marks, a leading label, wrapping quotes and extra spaces dropped; masked; capped. */
 function cleanLine(value: string | null | undefined, max: number): string | null {
   if (typeof value !== "string") return null;
@@ -223,19 +223,22 @@ export function parseRecapOutput(output: string, options: { suggestions: boolean
 // Suggested replies: what a user would send as it is, or nothing.
 const MAX_REPLY_CHARS = 60, MAX_WORDS = 12, MIN_WORDS = 2;
 /** Single-word replies people really send to a coding agent. */
-const SHORT_REPLIES = new Set(["yes", "yep", "sure", "ok", "okay", "continue", "proceed", "commit", "push", "go", "好", "好的", "可以", "继续", "提交", "推送", "行", "嗯"]); // i18n-ignore: Short replies users type, matched in either language; parser data.
+const SHORT_REPLIES = new Set(["yes", "yep", "sure", "ok", "okay", "continue", "proceed", "commit", "push", "go", "好", "好的", "可以", "继续", "繼續", "提交", "推送", "行", "嗯"]); // i18n-ignore: Short replies users type, matched in either language; parser data.
 const SENTENCE_BREAK = /[.!?]\s+\S|[。！？]\s*\S/g;
 const WRAPPING_TAG = /^<([a-z_-]{1,20})>([\s\S]*)<\/\1>$/i;
-const REPLY_LABEL = /^(?:suggestion|suggested (?:message|prompt|reply)|next message|reply|response|answer|建议|下一句|回复)\s*[:：]\s*/i; // i18n-ignore: Model output labels in either language; parser data.
+const REPLY_LABEL = /^(?:suggestion|suggested (?:message|prompt|reply)|next message|reply|response|answer|建议|下一句|回复|建議(?:回覆)?|回覆|回復)\s*[:：]\s*/i; // i18n-ignore: Model output labels in either language; parser data.
 const WRAPPING_QUOTES = /^(["'`“”‘’「」『』])([\s\S]*)\1$|^“([\s\S]*)”$|^「([\s\S]*)」$/;
 /** Credentials, destructive or production work: never offered as a one-tap reply. */
 const RISKY = [
   /\b(?:rm\s+-[a-z]*[rf]|force[- ]?push|push\s+(?:-f|--force)|reset\s+--hard|drop\s+(?:table|database|schema)|truncate|wipe|delete|destroy|purge|sudo|chmod|prod(?:uction)?|password|passwd|token|secret|credential|api[ _-]?key|private key|ssh key|2fa|otp)\b/i,
   /删除|删掉|删了|删库|清空|清除|抹掉|销毁|强推|强制推送|硬重置|回滚|生产|线上|正式环境|密码|密钥|私钥|口令|令牌|凭据|凭证|验证码|提权/, // i18n-ignore: Risky words in user replies; parser data.
+  /刪|砍|清掉|銷毀|移除(?:所有|全部|.{0,6}(?:資料[夾表庫]?|分支|檔案|目錄|備份|帳號|專案|[紀記]錄|設定檔))|(?:資料[夾表庫]?|分支|檔案|目錄|備份|帳號|專案|[紀記]錄|設定檔)(?:都|全部?)*移除|(?:捨棄|放棄|丟[掉棄])(?:所有|全部|.{0,6}(?:變更|修改|改動))|(?:變更|修改|改動)(?:都|全部?)*(?:捨棄|放棄|丟[掉棄了])|強推|強制\s*(?:推(?![薦進])|覆[蓋寫]|重[設置]|push)|硬重[設置]|重[設置](?:資料庫|[到成](?!\s*\d|預設|默[認认]|初始|第|空)|.{0,12}(?:資料庫|分支|提交|commit|origin))|[把將].{0,6}分支(?:都|全部?)*重[設置]|資料庫(?:都|全部?)?重[設置]|撤[銷回](?!(?:訊息|消息)?功能|操作的快捷|按[鈕钮]|[鍵键]|[的與和及])|恢復(?:(?:到|成)(?:[上昨前舊]|之前|原)|資料[庫表]|上一?(?:版|次的?版|個(?![步頁畫]))|前一版|舊版|昨)|資料[庫表]恢復|回退(?!機制|方案|邏輯|字型|按鈕|功能|到?上一?個?[步頁畫])|(?:提交|commit)(?:都|全部?)*(?:捨棄|丟[掉棄了])|(?:捨棄|丟[掉棄]).{0,6}(?:提交|commit)|回到之前的(?:版|提交|commit)|回滾|退版|(?<!恢)復原|恢復原(?!(?:[本來先始]的?)?(?:樣式|排序|配色|顏色|字[型體級]|大小|尺寸|位置|順序|文字|寫法|版面))|還原|回復(?:到|成|上一|版本|資料)|退回(?:到(?!上一個?[步頁畫])|上一(?!個?[步頁畫])|上個(?![步頁畫])|前一(?!個?[步頁畫])|.{0,4}(?:版|提交|commit|變更|改動))|(?:版本|提交|commit|變更|改動)\s*退回|回到上一?(?:版|個(?:版本|提交|\s*commit))|(?<!產)生產(?!力)|(?<![連聯離])[線綫]上(?!說明|文件|手冊)|上[線綫](?![條性索段路框寬]|上(?:說明|文件|手冊)|前(?:的?(?:檢查清單|待辦)|先(?:跑|做|補|寫|執行|進行).{0,2}測試))|(?:發[佈布]|部署|推上|推出|釋出)\s*正式|正式(?!な?名|一[點点]|的(?:名|說|说|語|语|寫|写)|命名|文|[語语標标]|用(?:[法詞词字]|[語语])|[檔档]|機會|提交|版本?[號号])|密碼|帳密|密語|(?:通行|授權|驗證|登入|存取)碼|一次性(?:代|密)?碼|[密祕秘金私]鑰|權杖|憑[據證]|提權/, // i18n-ignore: Traditional Chinese wording; parser data.
+  /(?:部署|重新?啟動?|停[止用掉]|關[掉閉]|下架).{0,4}[線綫]上|(?:覆蓋|覆寫|蓋)[掉過]?遠端|強制合併|資料[庫表](?:都|全部?)?(?:清(?!單)|重建)|(?:清一?下|清理|重建)(?:整個)?資料[庫表]|抹[除掉]|格式化(?:硬碟|磁碟|隨身碟)|重[設置]整個|倒回|改回(?:上|之前|原本)|退回去|取消.{0,4}(?:修改|變更|改動)|(?:修改|變更|改動)(?:都|全部?)*取消|[回退]到(?:[上前]一?次的?\s*(?:提交|commit)|[上前]一?版|前一個(?:版本|\s*commit|提交))|遠端.{0,6}(?:覆[蓋寫]|蓋[掉過])|提[升高].{0,4}權限|權限.{0,3}提[升高]|(?:直接|馬上|立刻)發[佈布](?!到?測試)|發[佈布]新版|(?:root|管理員)\s*權限|權限全開|(?:開放|跳過|略過|停用|關[掉閉]).{0,3}(?:權限|防火牆)/i, // i18n-ignore: Traditional Chinese wording; parser data.
 ];
 const REJECTIONS: ReadonlyArray<(text: string, lower: string) => boolean> = [
   (_, lower) => /^(?:none|nothing|n\/a|no suggestion|no reply|silence|null)\b/.test(lower),
   text => /^(?:无|没有|不需要|暂无)/.test(text), // i18n-ignore: Model output for "no reply"; parser data.
+  text => /^(?:(?:無|沒有|暫無)(?:$|[。.，,\s])|(?:無[需須]?|沒有|暫無|不需要?|不用)(?:任何|其[他它])?(?:$|[。.]|建議|回覆|下一步)|(?:沒有|暫無|無)(?:合適|適合|適當|可用|特別|明確|新|進一步|更多|需要(?:建議|回覆))的?(?:建議|回覆|下一步|內容)|(?:沒有|暫無|無)可(?:以)?執行的?(?:建議|下一步)|沒有(?:需?要|可以?)(?:回覆|建議|執行)的(?:建議|內容|下一步|事項)|無法(?:判斷|確定|提供|給出)(?:$|[。.]|.{0,4}(?:建議|回覆|下一步|意圖)))/.test(text), // i18n-ignore: Traditional Chinese wording; parser data.
   text => /\n/.test(text),
   text => /\*|^[-•#>]\s|^\d+[.)、]\s/.test(text),
   text => /[?？]$/.test(text),
@@ -244,8 +247,9 @@ const REJECTIONS: ReadonlyArray<(text: string, lower: string) => boolean> = [
   (_, lower) => /^(?:i'll|i will|let me|here's|here is|i can|i've)\b/.test(lower),
   (_, lower) => /^(?:sure|ok|okay)[,!]\s+i\b/.test(lower),
   text => /^(?:我来|我会|我将|好的，我|下面我)/.test(text), // i18n-ignore: Agent-voice openings in model output; parser data.
+  text => /^(?:我來|我會|我將|我幫你|接下來我(?!們))/.test(text), // i18n-ignore: Traditional Chinese wording; parser data.
   (_, lower) => /\b(?:thanks|thank you|looks good|sounds good|great|perfect|nice|awesome|well done)\b/.test(lower),
-  text => /谢谢|感谢|很好|完美|不错|太棒/.test(text), // i18n-ignore: Evaluative words in model output; parser data.
+  text => /谢谢|感谢|很好|完美|不错|太棒|謝謝|感謝|不錯/.test(text), // i18n-ignore: Evaluative words in model output; parser data.
   text => /^\w+:\s/.test(text),
   // A slash command does more than a message (`/clear`, `/compact`): never one tap away.
   text => text.startsWith("/"),

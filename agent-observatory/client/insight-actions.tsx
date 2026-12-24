@@ -269,7 +269,7 @@ export function HandoffSheet({ theme, open, onClose, action, agents, onCreated }
   }, [open, action?.id]);
   useEffect(() => {
     const list = profiles.data ?? [];
-    if (!profileId && list.length) setProfileId((list.find(item => /实现|implement/i.test(`${item.name} ${item.id}`)) ?? list[0]!).id);
+    if (!profileId && list.length) setProfileId((list.find(item => /实现|實現|實作|implement/i.test(`${item.name} ${item.id}`)) ?? list[0]!).id);
   }, [profiles.data]);
   const profile = profiles.data?.find(item => item.id === profileId);
   const workspace = workspaces.find(item => item.workspaceId === workspaceId);

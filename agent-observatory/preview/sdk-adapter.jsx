@@ -176,7 +176,7 @@ export function useRpc(contract) {
     globalThis.__previewRpcCalls.push({ name: contract.name, input: { ...input } });
     let result;
     switch (contract.name) {
-      case "i18n.languages": result = { setting: previewLanguage, resolved: previewLanguage, system: "zh-CN", device: "zh-CN", folder: "/fixture/plugin-data/agent-observatory/locales", languages: [{ code: "zh-CN", name: "简体中文", builtIn: true, custom: false, coverage: 1, issues: [] }, { code: "en", name: "English", builtIn: true, custom: false, coverage: 1, issues: [] }] }; break;
+      case "i18n.languages": result = { setting: previewLanguage, resolved: previewLanguage, system: "zh-CN", device: "zh-CN", folder: "/fixture/plugin-data/agent-observatory/locales", languages: [{ code: "zh-CN", name: "简体中文", builtIn: true, custom: false, coverage: 1, issues: [] }, { code: "zh-TW", name: "繁體中文（台灣）", builtIn: true, custom: false, coverage: 1, issues: [] }, { code: "en", name: "English", builtIn: true, custom: false, coverage: 1, issues: [] }] }; break;
       case "observatory.preferences.get": result=preferenceSnapshot(input.viewKey);break;
       case "observatory.deferred.send": {
         result = await fixtureLedger.send(input);

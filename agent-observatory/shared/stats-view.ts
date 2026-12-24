@@ -1,4 +1,4 @@
-import { currentLanguage, onTextChange } from "./i18n";
+import { onTextChange } from "./i18n";
 import { t } from "./text";
 /** Pure derivations for the dashboards (no React), unit-tested in tests/stats-view.test.ts. */
 import type { StatsDay, StatsMetrics, StatsSnapshot } from "./stats";
@@ -24,13 +24,14 @@ export function observedParallelism(daily: readonly StatsDay[], peak: number): n
   return ratio !== null && (peak <= 0 || ratio <= peak + 0.05) ? ratio : null;
 }
 
-/** 1.2k / 3.4万 style for Chinese UI: below 10k plain with separators, then 万 / 亿. */
+/** 1.2k / 3.4万 style: below 10k plain with separators, then 万 / 亿 where the catalog in use names those units (its text, not its code: a user catalog may keep K and M). */
 export function bigNumber(value: number): string {
   if (!Number.isFinite(value)) return "—";
-  const abs = Math.abs(value), chinese = currentLanguage() === "zh-CN";
-  if (abs < (chinese ? 10_000 : 1_000)) return Math.round(value).toLocaleString("en-US");
-  if (abs < (chinese ? 100_000_000 : 1_000_000)) return t("sharedStatsView.m001", { value1: (value / (chinese ? 10_000 : 1_000)).toFixed(abs < 100_000 ? 1 : 0).replace(/\.0$/, "") });
-  return t("sharedStatsView.m002", { value1: (value / (chinese ? 100_000_000 : 1_000_000)).toFixed(1).replace(/\.0$/, "") });
+  const abs = Math.abs(value);
+  const small = /[万萬]/.test(t("sharedStatsView.m001", { value1: "" })) ? 10_000 : 1_000, large = /[亿億]/.test(t("sharedStatsView.m002", { value1: "" })) ? 100_000_000 : 1_000_000; // i18n-ignore: The units in the catalog; parser data.
+  if (abs < small) return Math.round(value).toLocaleString("en-US");
+  if (abs < large) return t("sharedStatsView.m001", { value1: (value / small).toFixed(abs < 100_000 ? 1 : 0).replace(/\.0$/, "") });
+  return t("sharedStatsView.m002", { value1: (value / large).toFixed(1).replace(/\.0$/, "") });
 }
 /** 45 秒 / 12 分 / 3.4 小时 / 12 小时 — compact, for tiles and axes. */
 export function shortHours(milliseconds: number): string {

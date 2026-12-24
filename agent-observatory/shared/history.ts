@@ -33,7 +33,7 @@ export let RESTORE_STILL_RUNNING = t("sharedHistory.m001");
 let RESTORE_DISCONNECTED = t("sharedHistory.m002");
 let RESTORE_RELOADING = t("sharedHistory.m003");
 const errorText = (error: unknown) => (error instanceof Error ? error.message : typeof error === "string" ? error : "").trim();
-const timedOut = (message: string) => /timed? ?out|timeout|宿主未响应/i.test(message); // i18n-ignore: Match original Chinese provider/user text; this is parser data.
+const timedOut = (message: string) => /timed? ?out|timeout|宿主未响应|Paseo 未回應/i.test(message); // i18n-ignore: Match original Chinese provider/user text; this is parser data.
 const disconnected = (message: string) => /not connected|disconnect|client (?:is )?closed|connection (?:closed|lost|reset)|socket|Plugin stopped/i.test(message);
 /** The host answering for the plugin while it reloads: it is not loaded, or not yet with its RPCs (plugins/runtime.js invoke). */
 const pluginGone = (message: string) => /Plugin is not available|does not contribute RPC/i.test(message);

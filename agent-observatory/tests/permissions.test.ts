@@ -71,10 +71,10 @@ test("OpenCode and omp: their own actions, lasting by id or label, and no 拒绝
 
 test("lasting choices are recognised by id and by label, in English and Chinese", () => {
   for (const action of [{ id: "allow_always", label: "Allow" }, { id: "always", label: "OK" }, { id: "x", label: "Allow for this session" }, { id: "x", label: "Yes, and don't ask again" },
-    { id: "x", label: "本会话内允许" }, { id: "x", label: "总是允许" }, { id: "x", label: "以后都允许" }, { id: "acceptForSession", label: "Accept" }, { id: "approve-session", label: "Approve" }]) {
+    { id: "x", label: "本会话内允许" }, { id: "x", label: "总是允许" }, { id: "x", label: "以后都允许" }, { id: "x", label: "總是允許" }, { id: "x", label: "不再詢問" }, { id: "x", label: "在這個對話中允許" }, { id: "x", label: "本會話內拒絕" }, { id: "x", label: "本次對話都允許" }, { id: "x", label: "這次對話都允許" }, { id: "x", label: "這次工作階段允許" }, { id: "x", label: "允許這次對話使用此工具" }, { id: "x", label: "一律允許" }, { id: "acceptForSession", label: "Accept" }, { id: "approve-session", label: "Approve" }]) {
     assert.equal(isLastingAction(action), true, JSON.stringify(action));
   }
-  for (const action of [{ id: "allow", label: "Allow" }, { id: "allow_once", label: "Allow once" }, { id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }, { id: "reject", label: "拒绝" }, { id: "y", label: "允许这一次" }]) {
+  for (const action of [{ id: "allow", label: "Allow" }, { id: "allow_once", label: "Allow once" }, { id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }, { id: "reject", label: "拒绝" }, { id: "y", label: "允许这一次" }, { id: "y", label: "允許這一次" }, { id: "y", label: "拒絕，讓對話中斷" }, { id: "y", label: "允許讀取對話內容" }, { id: "y", label: "允許匯出這次對話" }, { id: "y", label: "允許下載這次對話" }, { id: "y", label: "允許產生本次對話摘要" }, { id: "y", label: "允許檢視這次對話" }, { id: "y", label: "允許讀取本次對話的內容" }, { id: "y", label: "允許匯出本次對話" }, { id: "y", label: "允許讀取本次對話內容" }, { id: "y", label: "拒絕" }]) {
     assert.equal(isLastingAction(action), false, JSON.stringify(action));
   }
   assert.equal(isLastingAction({ id: "z", label: "Fine" }, "reject_always"), true);

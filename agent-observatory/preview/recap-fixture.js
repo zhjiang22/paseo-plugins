@@ -38,7 +38,7 @@ const texts = {
 /** The list the server would send: fresh recaps for resting Agents, older ones for Agents working again, one being written. */
 export function fixtureRecapList() {
   if (!fixtureRecapSettings.enabled) return { mode: "full", revision: `recaps-off-${revision}`, enabled: false, suggestions: false, recaps: [] };
-  const words = texts[previewLanguage === "zh-CN" ? "zh-CN" : "en"];
+  const words = texts[previewLanguage.startsWith("zh") ? "zh-CN" : "en"];
   const recaps = Object.entries(words).map(([agentId, [summary, next, reply]], index) => {
     const turn = turnOf(agentId), working = agentId === "payment-root" || agentId === "migration-review";
     return { agentId, summary, next, reply: fixtureRecapSettings.suggestions && !working ? reply : null, at: ago(60 + index * 90),

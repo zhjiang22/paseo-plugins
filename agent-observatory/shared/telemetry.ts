@@ -119,7 +119,7 @@ export function eventLabel(event: Pick<TelemetryEvent, "type" | "label" | "local
     case "turn_failed": return t("sharedTelemetry.m004");
     case "turn_canceled": return t("sharedTelemetry.m005");
     case "permission_requested": return t("sharedTelemetry.m006");
-    case "permission_resolved": return (event.permissionAllowed === false || (event.permissionAllowed === undefined && /declined|denied|cleared|拒绝|取消|撤销/i.test(event.label))) ? t("sharedTelemetry.m007") : t("sharedTelemetry.m008"); // i18n-ignore: Match original Chinese provider/user text; this is parser data.
+    case "permission_resolved": return (event.permissionAllowed === false || (event.permissionAllowed === undefined && /declined|denied|cleared|拒绝|取消|撤销|拒絕|撤銷/i.test(event.label))) ? t("sharedTelemetry.m007") : t("sharedTelemetry.m008"); // i18n-ignore: Match original Chinese provider/user text; this is parser data.
     case "archived": return t("sharedTelemetry.m009");
   }
 }

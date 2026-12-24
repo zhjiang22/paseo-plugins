@@ -176,11 +176,14 @@ export function schemaIssues({ issues }: SchemaIssues): string {
   const shown = issues.slice(0, 4).map(issue => `${path(issue.path)}: ${issue.code === "unrecognized_keys" ? "Unrecognized keys" : issue.message}`);
   return `(${[...shown, ...(issues.length > 4 ? [`+${issues.length - 4}`] : [])].join("; ")})`;
 }
-export function isUsefulInsightReport(report: InsightReport | null): boolean {
+/** The Simplified Chinese rule below in Traditional Chinese, as wide, so that a report is judged alike in both. 資料 is 数据 but also 资料 (參考資料) and part of 文件夹 (資料夾), and 優先 alone is not 先. */
+const ASKS_FOR_MORE_TRADITIONAL = /(?:讀取|提供|獲取|取得).*(?:完整|更多|全部).*(?:軌跡|數據|(?<!參考|背景|安裝)資料(?!夾))|(?<!優)先.*讀取|優先讀取/; // i18n-ignore: Traditional Chinese wording; parser data.
+/** `stored`: a report saved as completed is not held to the Traditional Chinese wording, which came later: failing it on a restart would let retention delete it. */
+export function isUsefulInsightReport(report: InsightReport | null, stored = false): boolean {
   if (!report) return false;
   if (report.findings.some(finding => finding.evidence.length > 0 && finding.detail.trim())) return true;
   if (report.strengths.some(item => item.trim())) return true;
-  return report.nextActions.some(item => item.trim() && !/(?:读取|提供|获取).*(?:完整|更多|全部).*(?:轨迹|数据)|先.*读取/i.test(item)); // i18n-ignore: Match original Chinese provider/user text; this is parser data.
+  return report.nextActions.some(item => item.trim() && !/(?:读取|提供|获取).*(?:完整|更多|全部).*(?:轨迹|数据)|先.*读取/i.test(item) && (stored || !ASKS_FOR_MORE_TRADITIONAL.test(item))); // i18n-ignore: Match original Chinese provider/user text; this is parser data.
 }
 /** Parse plain JSON, a fenced object, or a complete object in surrounding text. Models sometimes repeat the whole answer, so the last object `accept` approves wins; otherwise the largest one. */
 export function extractInsightJson(output: string, accept?: (value: unknown) => boolean): unknown {

@@ -224,7 +224,16 @@ test("automatic repeats respect six-hour cooldown and unchanged evidence fingerp
 const emptyReport = () => ({ summary: "轨迹正文被截断，先读取完整待分析数据再出报告。", health: "watch", confidence: "low", findings: [], strengths: [], nextActions: [], limitations: ["内容容量"] });
 test("empty or deferred analysis is rejected instead of accepted as completed", () => {
   assert.throws(() => parseGrokReport(JSON.stringify(emptyReport()), new Set()), /实际分析/);
+  assert.throws(() => parseGrokReport(JSON.stringify({ ...emptyReport(), nextActions: ["請提供完整資料"] }), new Set()), /实际分析/);
+  assert.deepEqual(parseGrokReport(JSON.stringify({ ...emptyReport(), nextActions: ["補上逾時的回歸測試"] }), new Set()).report.nextActions, ["補上逾時的回歸測試"]);
   assert.equal(isUsefulInsightReport({ ...report(), findings: [], strengths: [], nextActions: ["先读取完整轨迹再分析"] }), false);
+  const useful = (step: string) => isUsefulInsightReport({ ...report(), findings: [], strengths: [], nextActions: [step] });
+  // Each step in both scripts: a report is judged alike in either.
+  for (const [traditional, simplified] of [["先讀取完整軌跡後再分析", "先读取完整轨迹后再分析"], ["請先讀取更多檔案再分析", "请先读取更多文件再分析"], ["1. 請提供未經截斷的完整執行軌跡，謝謝。", "1. 请提供未经截断的完整执行轨迹，谢谢。"], ["請提供更多資料，否則無法分析。", "请提供更多数据，否则无法分析。"], ["請優先讀取完整日誌，再分析失敗原因。", "请优先读取完整日志，再分析失败原因。"], ["請提供完整的資料庫結構，否則無法分析。", "请提供完整的数据库结构，否则无法分析。"], ["獲取更多數據", "获取更多数据"], ["取得更多軌跡", "获取更多轨迹"], ["目前資料過少，請提供更多資料，以便找出失敗原因", "目前数据过少，请提供更多数据，以便找出失败原因"], ["請先讀取完整資料再輸出 JSON 報告", "请先读取完整数据再输出 JSON 报告"]] as const) assert.deepEqual([useful(traditional), useful(simplified)], [false, false], traditional);
+  for (const [traditional, simplified] of [["先查看完整錯誤紀錄，定位逾時的請求並補回歸測試", "先查看完整错误记录，定位超时的请求并补回归测试"], ["先確認所有工具呼叫的結果，再繼續執行", "先确认所有工具调用的结果，再继续执行"], ["請確認所有資料已上傳", "请确认所有数据已上传"], ["在 README 中提供完整的參考資料。", "在 README 中提供完整的参考资料。"], ["提供完整的資料夾路徑", "提供完整的文件夹路径"], ["修正無法載入完整軌跡的問題", "修复无法加载完整轨迹的问题"], ["修正匯出後缺少軌跡的問題", "修正导出后缺少轨迹的问题"], ["提供更多錯誤訊息給使用者", "提供更多错误信息给用户"]] as const) assert.deepEqual([useful(traditional), useful(simplified)], [true, true], traditional);
+  assert.equal(useful("優先修復讀取設定檔失敗的問題"), true, "優先 is not 先");
+  const saved = { ...report(), findings: [], strengths: [], nextActions: ["請提供完整資料"] };
+  assert.deepEqual([isUsefulInsightReport(saved), isUsefulInsightReport(saved, true)], [false, true], "a report saved earlier is kept");
   assert.equal(isUsefulInsightReport({ ...report(), findings: [], nextActions: [] }), true);
 });
 test("model evidence is bounded and distributed across many turns with exact refs", () => {
@@ -265,9 +274,11 @@ test("load reclassifies old completed empty reports as failed while retaining in
   const at = "2026-09-16T12:00:00Z";
   const old = { id: "old-empty", agentId: "a", agentTitle: "A", projectName: "P", createdAt: at, updatedAt: at,
     status: "completed", trigger: "manual", stage: "completed", eligibility: null, coverage: null, report: emptyReport(), model: "grok-4.6", effort: "xhigh", usage: null, error: null };
-  await writeFile(join(directory, "insights.json"), JSON.stringify({ version: 1, settings: { autoEnabled: true, minTurns: 3, minTools: 3, cooldownHours: 6 }, jobs: [old], fingerprints: {} }));
+  // Accepted before the Traditional Chinese wording was known: a restart must not fail it.
+  const kept = { ...old, id: "old-traditional", agentId: "b", report: { ...emptyReport(), nextActions: ["請提供完整資料"] } };
+  await writeFile(join(directory, "insights.json"), JSON.stringify({ version: 1, settings: { autoEnabled: true, minTurns: 3, minTools: 3, cooldownHours: 6 }, jobs: [old, kept], fingerprints: {} }));
   const manager = new InsightManager({ directory, findBinary: async () => "/fake" });
-  try { const state = await manager.state(); assert.equal(state.jobs[0].status, "failed"); assert.match(state.jobs[0].error ?? "", /旧报告/); assert.equal(state.jobs[0].report?.summary, old.report.summary); }
+  try { const { jobs } = await manager.state(), failed = jobs.find(job => job.id === old.id)!; assert.equal(failed.status, "failed"); assert.match(failed.error ?? "", /旧报告/); assert.equal(failed.report?.summary, old.report.summary); assert.equal(jobs.find(job => job.id === kept.id)?.status, "completed"); }
   finally { await manager.close(); await rm(directory, { recursive: true, force: true }); }
 });
 test("Paseo 0.13: below the thresholds, the deeper count is asked only while automation is on", async (context) => {

@@ -5,6 +5,8 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerHistory, restoreArchivedSession, RestoreJobs, type HistoryTransport } from "../server/history";
 import { fetchTrajectory, summarizeTrajectoryRow } from "../server/trajectory";
 import { buildAnalysisRequest } from "../server/insight-analysis";
+import zh from "../shared/locales/zh-CN.json";
+import zhTW from "../shared/locales/zh-TW.json";
 import { normalizeTimelinePage } from "../shared/timeline";
 import { followRestore, RESTORE_POLL_MS, RESTORE_STILL_RUNNING, restoreFailureText, type RestoreFlow, type RestoreSessionResult } from "../shared/history";
 
@@ -113,6 +115,7 @@ test("restore failures are Chinese: a host that does not answer, English host er
     const f = restoreFixture(options), answer = await jobs.start(`agent-${Math.random()}`, progress => restoreArchivedSession(f.paseo, "agent-a", transport, undefined, progress));
     return answer.status === "pending" ? (await ended(jobs, answer.jobId!))! : answer;
   };
+  for (const { m001, m005 } of [zh.serverProviderSubagents, zhTW.serverProviderSubagents]) for (const text of [m001, m005]) assert.equal(restoreFailureText(new Error(text)), RESTORE_STILL_RUNNING, text);
   const silent = await outcome(failing(new Error("宿主未响应子任务请求。可重试，或确认 Paseo 宿主支持子任务观察。")));
   assert.deepEqual([silent.status, silent.message], ["failed", RESTORE_STILL_RUNNING]);
   const english = await outcome(failing(new Error("Agent agent-a not found")));
@@ -291,6 +294,12 @@ const summarizeTool = (detail: Record<string, unknown>, item: Record<string, unk
 const webSearch = { type: "search", toolName: "web_search", query: "widget release notes" };
 const SEARCHED = "tool: WebSearch\nstatus: completed\nkind: search\nquery: widget release notes";
 const release = { title: "Widget release notes", url: "https://example.com/widget/releases" };
+test("an error in the middle of a long output is kept, in either Chinese too", () => {
+  for (const line of ["connection failed", "连接数据库失败", "連線資料庫失敗", "權限遭拒絕"]) {
+    const summary = JSON.stringify(summarizeTool({ type: "shell", command: "run", output: `${"ok line\n".repeat(900)}${line}\n${"ok line\n".repeat(900)}` }));
+    assert.match(summary, new RegExp(`errorSignals.*${line}`), line);
+  }
+});
 test("a web search keeps the titles and URLs it returned, and adds nothing the timeline does not have", () => {
   assert.deepEqual(summarizeTool({ ...webSearch, webResults: [release, { title: "Widget blog", url: "https://example.com/blog" }] }), { truncated: false,
     text: `${SEARCHED}\nwebResult: Widget release notes | https://example.com/widget/releases\nwebResult: Widget blog | https://example.com/blog` });

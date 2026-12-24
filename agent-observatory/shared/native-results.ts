@@ -20,7 +20,7 @@ export function nativeChildResult(parentId: string, child: ProviderSubagent, tai
   const excerpt = (row: TimelineRow | undefined): ResultExcerpt | null => {
     if (!row) return null;
     const text = excerptText(string(row.item.text), 60000);
-    return { text: text.text, truncated: text.truncated || /内容已截断|超出当前页容量|中段已摘要/.test(text.text), // i18n-ignore: Match original Chinese provider/user text; this is parser data.
+    return { text: text.text, truncated: text.truncated || /内容已截断|超出当前页容量|中段已摘要|…\s*(?:快取)?內容已截斷|\[內容已截斷|超出目前頁容量；/.test(text.text), // i18n-ignore: Match original Chinese provider/user text; this is parser data.
       ref: `${agentId}:${row.epoch}:${row.seqStart}-${row.seqEnd}`, at: row.timestamp || null };
   };
   const firstInput = excerpt(first), latestReply = excerpt(latest);

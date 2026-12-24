@@ -78,7 +78,7 @@ export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) 
     if (fetched.length) web = { query: null, pages: fetched, text: typeof output === "string" ? excerptParts(redactSecrets(output), room) : [] };
     if (typeof output === "string" && output.length > 2000) {
       const signals: string[] = [];
-      for (const match of output.matchAll(/^.*(?:error|failed|exception|traceback|assertion|permission denied|timed?\s*out|exit code|失败|错误|拒绝).*$/gmi)) { // i18n-ignore: Match original Chinese provider/user text; this is parser data.
+      for (const match of output.matchAll(/^.*(?:error|failed|exception|traceback|assertion|permission denied|timed?\s*out|exit code|失败|错误|拒绝|失敗|錯誤|拒絕).*$/gmi)) { // i18n-ignore: Match original Chinese provider/user text; this is parser data.
         signals.push(match[0].slice(0, 220)); if (signals.length >= 5) break;
       }
       add("errorSignals", signals.join("\n"), 1100);

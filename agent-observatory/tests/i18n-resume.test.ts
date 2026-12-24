@@ -80,6 +80,7 @@ test("stored lifecycle labels translate by stable type while user text stays unc
     assert.equal(eventLabel({ type: "created", label: "新建 Agent" }), "Agent created");
     assert.equal(eventLabel({ type: "turn_completed", label: "完成重复请求验证" }), "完成重复请求验证");
     assert.equal(eventLabel({ type: "permission_resolved", label: "custom text", localized: true, permissionAllowed: false }), "Request denied or withdrawn");
+    for (const label of ["已拒绝", "已拒絕", "請求已撤銷"]) assert.equal(eventLabel({ type: "permission_resolved", label, localized: true }), "Request denied or withdrawn", label);
     assert.equal(bigNumber(15_000), "15k");
     assert.equal(bigNumber(1_500_000), "1.5M");
   } finally { speak("zh-CN"); }

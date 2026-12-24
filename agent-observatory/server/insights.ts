@@ -83,7 +83,7 @@ export class InsightManager {
     this.suggestionJobs = (await this.suggestionStorage.load()).map(job => ACTIVE.has(job.status)
       ? { ...job, status: "canceled", stage: t("serverInsights.m001"), updatedAt: this.iso() } : job);
     this.jobs = retainInsightJobs(data.jobs.map(job => ACTIVE.has(job.status) ? { ...job, status: "canceled", stage: t("serverInsights.m002"), updatedAt: this.iso() }
-      : job.status === "completed" && !isUsefulInsightReport(job.report) ? { ...job, status: "failed", stage: t("serverInsights.m003"), error: t("serverInsights.m004"), updatedAt: this.iso() } : job));
+      : job.status === "completed" && !isUsefulInsightReport(job.report, true) ? { ...job, status: "failed", stage: t("serverInsights.m003"), error: t("serverInsights.m004"), updatedAt: this.iso() } : job));
     await this.refreshBinary(); this.initialized = true;
     for (const event of this.deferredLifecycle) event.started ? this.turnStarted(event.id) : this.turnEnded(event.id);
     this.deferredLifecycle = []; await this.persist();

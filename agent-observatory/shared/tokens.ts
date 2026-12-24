@@ -1,4 +1,3 @@
-import { currentLanguage } from "./i18n";
 import { t } from "./text";
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
@@ -190,7 +189,7 @@ export type TokenSnapshot = z.infer<typeof tokenSnapshotSchema>;
  */
 export const TOKEN_IMPORT_LIMITS = { files: 20_000, bytes: 64 * 1024 ** 3, index: 750_000, scanEntries: 250_000 } as const;
 export type TokenImportLimits = { -readonly [Key in keyof typeof TOKEN_IMPORT_LIMITS]: number };
-const wan = (count: number) => t("sharedTokens.m001", { value1: count / (currentLanguage() === "zh-CN" ? 10_000 : 1_000) });
+const wan = (count: number) => t("sharedTokens.m001", { value1: count / (/[万萬]/.test(t("sharedTokens.m001", { value1: "" })) ? 10_000 : 1_000) }); // i18n-ignore: The unit in the catalog; parser data.
 /** Why the Token page is incomplete, in Chinese, or null when no budget cut the import. */
 export function tokenTruncationNotice(truncated: { files: boolean; bytes: boolean; index: boolean; scan: boolean } | undefined, limits: TokenImportLimits = TOKEN_IMPORT_LIMITS): string | null {
   if (!truncated) return null;

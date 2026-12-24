@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Traditional Chinese (Taiwan)** (PR #79, by hsc1099)
+- A built-in Traditional Chinese catalog in Taiwan usage (`shared/locales/zh-TW.json`, plugin and shared-kit strings). Language offers 繁體中文（台灣）, and a device set to Traditional Chinese (`zh-TW`, `zh-Hant`, `zh-HK`) uses it while Language follows the system; it got Simplified Chinese before.
+- Large numbers read in 萬 and 億 there. The unit now follows the catalog's own text instead of the language code, so a user catalog that keeps K and M still counts right.
+- A `zh-TW.json` you translated yourself still wins over the built-in one, entry by entry. Move it away to use the built-in catalog. One under another code (`zh-HK.json`, `zh-Hant.json`) stays available: choose it in Language if the system language now picks the built-in one.
+- A device set to Simplified Chinese in Hong Kong, Macau or Taiwan (`zh-Hans-HK`) keeps Simplified Chinese: the script in the tag now outweighs the region.
+- These checks that go by wording know Traditional Chinese too: a suggested reply with the usual words for deleting, credentials or production is dropped (`刪除`, `密碼`, `正式環境`), also one an older version saved (characters both scripts share, such as `正式` or `砍`, count in Simplified Chinese replies too; going back a page, a screen or a step, such as `退回到上一页`, is still offered in both), a turn summary's label or 「無」 is removed, a new report that only asks to read more is retried, as in Simplified Chinese, a restore Paseo is slow to answer says it is still running, and an approval option such as 「總是允許」 is announced as lasting.
+- The plugin listing has a Traditional Chinese name and description, for Paseo versions that offer the language (the 0.18.1 app does not yet).
+
 **AI analysis works on OpenCode 2** (issue #77, reported and fixed by dasheck0)
 - Reports, suggestions and turn summaries on an OpenCode 2 runner failed with `no schema with key or ref "https://json-schema.org/draft/2020-12/schema"`, before the model saw the request. Paseo's OpenCode 2 client checks the reply's JSON Schema with a validator that only knows Draft 7, and the plugin sent Draft 2020-12.
 - Every helper now gets a Draft 7 schema, as the output schema and in the prompt. For these schemas only the `$schema` line differs, so other providers are asked for the same as before. The built-in Grok runner does not go through Paseo and is unchanged.

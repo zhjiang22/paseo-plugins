@@ -33,14 +33,19 @@ export let RESTORE_STILL_RUNNING = t("sharedHistory.m001");
 let RESTORE_DISCONNECTED = t("sharedHistory.m002");
 let RESTORE_RELOADING = t("sharedHistory.m003");
 const errorText = (error: unknown) => (error instanceof Error ? error.message : typeof error === "string" ? error : "").trim();
-const timedOut = (message: string) => /timed? ?out|timeout|宿主未响应|Paseo 未回應/i.test(message); // i18n-ignore: Match original Chinese provider/user text; this is parser data.
+/**
+ * No answer came, so the restore may go on. The plugin's bridge says so by a code (`BridgeErrorCode` in server/provider-subagents.ts),
+ * whatever the language, a user's own catalog included; an error without one is recognized by its text.
+ */
+const timedOut = (error: unknown) => ["timeout", "closed"].includes(String((error as { code?: unknown } | null)?.code))
+  || /timed? ?out|timeout|宿主未响应|Paseo (?:未回應|did not respond|не ответил)|Paseo가 .*응답하지 않았습니다/i.test(errorText(error)); // i18n-ignore: Match original Chinese provider/user text; this is parser data.
 const disconnected = (message: string) => /not connected|disconnect|client (?:is )?closed|connection (?:closed|lost|reset)|socket|Plugin stopped/i.test(message);
 /** The host answering for the plugin while it reloads: it is not loaded, or not yet with its RPCs (plugins/runtime.js invoke). */
 const pluginGone = (message: string) => /Plugin is not available|does not contribute RPC/i.test(message);
 /** A restore failure for the user, in Chinese; other English host text is quoted behind a Chinese lead. */
 export function restoreFailureText(error: unknown): string {
   const message = errorText(error);
-  if (timedOut(message)) return RESTORE_STILL_RUNNING;
+  if (timedOut(error)) return RESTORE_STILL_RUNNING;
   if (disconnected(message)) return RESTORE_DISCONNECTED;
   if (pluginGone(message)) return RESTORE_RELOADING;
   if (!message) return t("sharedHistory.m004");
@@ -74,7 +79,7 @@ export async function followRestore(flow: RestoreFlow): Promise<RestoreSessionRe
   const still = (view: RestoreSessionResult = base): RestoreSessionResult => ({ ...view, status: "pending", message: RESTORE_STILL_RUNNING });
   const failed = (error: unknown, view: RestoreSessionResult = base): RestoreSessionResult => {
     const message = errorText(error);
-    return timedOut(message) || disconnected(message) ? { ...still(view), message: restoreFailureText(error) } : { ...view, status: "failed", message: restoreFailureText(error) };
+    return timedOut(error) || disconnected(message) ? { ...still(view), message: restoreFailureText(error) } : { ...view, status: "failed", message: restoreFailureText(error) };
   };
   let view: RestoreSessionResult;
   try { view = await flow.start(); } catch (error) { return failed(error); }
@@ -89,7 +94,7 @@ export async function followRestore(flow: RestoreFlow): Promise<RestoreSessionRe
       // The plugin reloading under the poll: its restore went with the old process, as when the server no longer knows the job.
       if (pluginGone(message)) next = null;
       // A slow host or a reconnect: read again, up to three times in a row.
-      else if ((timedOut(message) || disconnected(message)) && ++misses < 3) continue;
+      else if ((timedOut(error) || disconnected(message)) && ++misses < 3) continue;
       else return failed(error, view);
     }
     if (!next) {

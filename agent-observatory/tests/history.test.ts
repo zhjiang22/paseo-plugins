@@ -4,9 +4,9 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerHistory, restoreArchivedSession, RestoreJobs, type HistoryTransport } from "../server/history";
 import { fetchTrajectory, summarizeTrajectoryRow } from "../server/trajectory";
+import { BUILTIN_CATALOGS } from "../server/locales";
 import { buildAnalysisRequest } from "../server/insight-analysis";
 import zh from "../shared/locales/zh-CN.json";
-import zhTW from "../shared/locales/zh-TW.json";
 import { normalizeTimelinePage } from "../shared/timeline";
 import { followRestore, RESTORE_POLL_MS, RESTORE_STILL_RUNNING, restoreFailureText, type RestoreFlow, type RestoreSessionResult } from "../shared/history";
 
@@ -115,7 +115,7 @@ test("restore failures are Chinese: a host that does not answer, English host er
     const f = restoreFixture(options), answer = await jobs.start(`agent-${Math.random()}`, progress => restoreArchivedSession(f.paseo, "agent-a", transport, undefined, progress));
     return answer.status === "pending" ? (await ended(jobs, answer.jobId!))! : answer;
   };
-  for (const { m001, m005 } of [zh.serverProviderSubagents, zhTW.serverProviderSubagents]) for (const text of [m001, m005]) assert.equal(restoreFailureText(new Error(text)), RESTORE_STILL_RUNNING, text);
+  for (const { m001, m005 } of Object.values(BUILTIN_CATALOGS).map(([catalog]) => (catalog as typeof zh).serverProviderSubagents)) for (const text of [m001, m005]) assert.equal(restoreFailureText(new Error(text)), RESTORE_STILL_RUNNING, text);
   const silent = await outcome(failing(new Error("宿主未响应子任务请求。可重试，或确认 Paseo 宿主支持子任务观察。")));
   assert.deepEqual([silent.status, silent.message], ["failed", RESTORE_STILL_RUNNING]);
   const english = await outcome(failing(new Error("Agent agent-a not found")));

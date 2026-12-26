@@ -9,6 +9,9 @@
 - Usage switched off on a host reads as off. A window whose reset time has passed says so instead of its old share, and account e-mail addresses are left out or masked, both as on the Quota board.
 - Host versions and plugins are not compared: Paseo's client API does not give plugins a host's version, and a host's plugins are only in its daemon config, which can hold provider keys and stays off the client.
 
+**A restore Paseo is slow to answer says it is still running in every language**
+- The plugin recognized its own "Paseo did not respond" message in Chinese only, so in English, Russian and Korean the restore was reported as failed.
+
 **Traditional Chinese (Taiwan)** (PR #79, by hsc1099)
 - A built-in Traditional Chinese catalog in Taiwan usage (`shared/locales/zh-TW.json`, plugin and shared-kit strings). Language offers 繁體中文（台灣）, and a device set to Traditional Chinese (`zh-TW`, `zh-Hant`, `zh-HK`) uses it while Language follows the system; it got Simplified Chinese before.
 - Large numbers read in 萬 and 億 there. The unit now follows the catalog's own text instead of the language code, so a user catalog that keeps K and M still counts right.

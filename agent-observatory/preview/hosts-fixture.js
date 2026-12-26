@@ -1,6 +1,6 @@
 // Development-only stand-ins for the app's other hosts (issue #37, 所有主机): Paseo 0.11 `useHosts()` and `getPaseoClient()`.
 // ?hosts=several adds five hosts beside this one (two online with sessions, one whose reads fail, one offline, one connecting);
-// ?hosts=many adds eleven online hosts. Without the parameter the app knows this host only, as before. Synthetic data only.
+// ?hosts=many adds eleven online hosts; ?hosts=compare adds three (one offline) with providers and usage for 配置. Without the parameter the app knows this host only, as before. Synthetic data only.
 
 const SELF = { serverId: "fixture-host", label: "Local development", status: "online" };
 const base = Date.now();
@@ -50,9 +50,45 @@ function many() {
   return { hosts, agents, failing: new Set() };
 }
 
+// 配置: what each host reports to `providers.snapshot()` and `providers.listUsage()`; `usage: "off"` is a host with usage switched off.
+const provider = (id, label, status = "ready", extra = {}) => ({ provider: id, label, status, enabled: true, ...extra });
+const inHours = hours => new Date(base + hours * 3_600_000).toISOString();
+const usage = (providerId, displayName, ...windows) => ({ providerId, displayName, status: "available", planLabel: null, windows: windows.map(([id, label, usedPct, resetsAt = inHours(3)]) => ({ id, label, usedPct, resetsAt })) });
+const inventories = {
+  "fixture-host": { providers: [provider("claude", "Claude"), provider("codex", "Codex"), provider("opencode", "OpenCode"), provider("copilot", "Copilot", "unavailable")],
+    usage: [usage("claude", "Claude (studio@example.com)", ["five_hour", "Session", 42], ["weekly", "Weekly", 71]), usage("claude", "Claude (team@example.org)", ["weekly", "Weekly", 12]),
+      usage("codex", "Codex (studio@example.com)", ["five_hour", "Session", 18]), usage("cursor", "Cursor", ["monthly", "Monthly", 55])] },
+  "laptop": { providers: [provider("claude", "Claude"), provider("codex", "Codex", "ready", { enabled: false }), provider("copilot", "Copilot", "unavailable")], usage: "off" },
+  // Codex's window was reset an hour ago: its 100 % is the window before.
+  "build-box": { providers: [provider("claude", "Claude"), provider("codex", "Codex", "error", { error: "not signed in" }), provider("opencode", "OpenCode"), provider("copilot", "Copilot", "unavailable")],
+    usage: [usage("codex", "Codex", ["five_hour", "Session", 100, inHours(-1)]), usage("claude", "Claude", ["weekly", "Weekly", 93])] },
+};
+
+function compare() {
+  const all = several();
+  return { hosts: [{ ...SELF, label: "studio" }, { serverId: "laptop", label: "laptop", status: "online" }, { serverId: "build-box", label: "build-box", status: "online" }, { serverId: "old-mini", label: "old-mini", status: "offline" }],
+    agents: { "build-box": all.agents["build-box"], "laptop": all.agents["gpu-rig"] }, failing: new Set() };
+}
+
+/** A host's answers in ?hosts=compare; `changes` replaces some of what it reports from now on. */
+export function inventoryApi(serverId, changes) {
+  if (changes) Object.assign(inventories[serverId], changes);
+  const known = () => inventories[serverId];
+  return {
+    providers: {
+      snapshot: async () => ({ entries: structuredClone(known()?.providers ?? []) }),
+      listUsage: async () => {
+        if (known()?.usage === "off") throw new Error("Usage is off on this host. requestType=provider.usage.list.request code=provider_usage_list_failed");
+        return { providers: structuredClone(known()?.usage ?? []) };
+      },
+    },
+  };
+}
+
 const mode = new URLSearchParams(globalThis.location?.search ?? "").get("hosts");
-const world = mode === "several" ? several() : mode === "many" ? many() : { hosts: [], agents: {}, failing: new Set() };
+const world = mode === "several" ? several() : mode === "many" ? many() : mode === "compare" ? compare() : { hosts: [], agents: {}, failing: new Set() };
 let hosts = world.hosts;
+export const comparing = mode === "compare";
 const hostListeners = new Set();
 /** Each online host's connection; a reconnect (`__previewReconnectHost`) makes a new API, as Paseo does when it switches connections. */
 const connections = new Map();
@@ -85,7 +121,7 @@ function hostApi(serverId) {
     };
     return { ...result, subscriptionId: `preview-${serverId}-subscription`, subscription };
   };
-  return { agents: { list } };
+  return { agents: { list }, ...inventoryApi(serverId) };
 }
 
 /** Paseo 0.11 `getPaseoClient`: the host's API over the app's connection; throws for an unknown host or one that is not online. */

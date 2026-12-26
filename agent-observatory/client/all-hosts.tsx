@@ -39,12 +39,12 @@ export function useOtherHosts(hosts: readonly HostInput[], selfId: string, enabl
   return { remote, refresh: store.refresh };
 }
 
-const stateLabels: Record<Exclude<HostPhase, "ready">, () => string> = {
+export const stateLabels: Record<Exclude<HostPhase, "ready">, () => string> = {
   loading: () => t("coreAllHosts.loading"), failed: () => t("coreAllHosts.failed"), connecting: () => t("coreAllHosts.connecting"),
   offline: () => t("coreAllHosts.offline"), error: () => t("coreAllHosts.error"),
 };
 /** The host as the list names it: this one says so. */
-const hostName = (label: string, local: boolean) => local ? t("coreAllHosts.thisHost", { host: label }) : label;
+export const hostName = (label: string, local: boolean) => local ? t("coreAllHosts.thisHost", { host: label }) : label;
 
 /** A host: its own colour and name, then what needs you and what runs there, or why nothing is shown. A tap shows only its rows. */
 function HostChip({ theme, host, selected, onPress }: { theme: PluginTheme; host: HostCard; selected: boolean; onPress: () => void }) {

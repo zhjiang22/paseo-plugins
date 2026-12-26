@@ -50,7 +50,8 @@ import { LiveDot, PhaseLegend, StatusChip, hueColor } from "./status";
 import { FilterSheet, ProjectSheet, RangeSheet, readFilterNames, sessionScopeNames, type FilterState, type SessionScope } from "./filters";
 import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Sheet, Skeleton, Spacer, SplitView, SyncStatus, Toolbar, fontSize, hairline, hueFor, radius, space, useCompactLayout, type MenuAction } from "./kit";
 import { checkoutName, statusNames, Switch, useClock } from "./ui";
-import { AllHostsView, useOtherHosts } from "./all-hosts";
+import { useOtherHosts } from "./all-hosts";
+import { HostsScreen, useHostInventories, type HostsMode } from "./host-compare";
 import { canReachOtherHosts, useHostList } from "./hosts";
 import { buildAllHosts, otherHosts, rowTarget, type HostRow } from "../shared/all-hosts";
 import { tint, tintAlpha } from "./status";
@@ -145,6 +146,8 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
   const hostList = useHostList();
   const hostsTab = !archiveMode && !workspaceId && canReachOtherHosts() && otherHosts(hostList, host.id) > 0, hostsShown = hostsTab && tab === "hosts";
   const otherHostsData = useOtherHosts(hostList, host.id, hostsShown);
+  const [hostsMode, setHostsMode] = useState<HostsMode>("sessions");
+  const hostInventories = useHostInventories(hostList, host.id, hostsShown && hostsMode === "compare");
   useEffect(() => { if (tab === "hosts" && !hostsTab) setTab("agents"); }, [tab, hostsTab]);
   const now = useClock(30_000);
   const observing = tab === "analytics" && dimension === "observed";
@@ -309,7 +312,7 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
     resetFilters(); setRange("all"); setSelectedId(null); setTab("agents");
     if (target === "unread") setReadFilter("unread"); else setStatus(target === "approval" ? "waiting" : target);
   };
-  const refresh = () => { onRefresh(); if (statsTab) void stats.refetch(); if (tokenTab) { void tokens.refetch(); void tokenLive.refetch(); void quota.refetch(); } if (hostsShown) void otherHostsData.refresh(); };
+  const refresh = () => { onRefresh(); if (statsTab) void stats.refetch(); if (tokenTab) { void tokens.refetch(); void tokenLive.refetch(); void quota.refetch(); } if (hostsShown) { void otherHostsData.refresh(); hostInventories.refresh(); } };
   const detailQueue = harvestQueue.length ? { index: queuePosition + 1, total: harvestQueue.length } : undefined;
   const detailClosed = () => { setSelectedId(null); setHarvestQueue([]); setEvidenceTarget(null); };
   const openScope = (next: { focus?: "attention"; status?: "running" | "idle"; readFilter?: "unread"; snoozed?: boolean }) => {
@@ -478,7 +481,7 @@ export function DashboardView({ theme, layout, host, navigation, workspaceId, in
         : tab === "analytics" ? <StatsBreakdown {...statsProps} dimension={dimension} onDimension={setDimension}
           observed={<AnalyticsDashboard theme={theme} hostId={host.id} compact={compact} agents={agents} analytics={analytics} loading={analyticsLoading} error={analyticsError} onSelectAgent={openFromView} onSelectProject={selectProject} />} />
         : tab === "compare" ? <StatsCompare {...statsProps} />
-        : tab === "hosts" ? allHosts ? <AllHostsView theme={theme} view={allHosts} now={now} onOpen={openHost} /> : null
+        : tab === "hosts" ? allHosts ? <HostsScreen theme={theme} view={allHosts} mode={hostsMode} onMode={setHostsMode} inventories={hostInventories.inventories} now={now} onOpen={openHost} /> : null
         : tab === "tokens" ? <TokenBoard theme={theme} compact={compact} range={statsRange} onRange={setStatsRange} onRefresh={refresh} tokens={tokens.data} loading={tokens.isPending} error={tokens.error?.message}
           quota={{ data: quota.data, loading: quota.isPending, error: quota.error?.message, onRefresh: () => { void quota.refetch(); } }}
           live={tokenLive.data} liveError={tokenLive.error?.message} liveWindow={liveWindow} onLiveWindow={setLiveWindow} onOpenAgent={openFromView} />

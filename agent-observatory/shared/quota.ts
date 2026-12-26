@@ -124,6 +124,24 @@ export function mergeQuota(previous: QuotaState | undefined, response: QuotaResp
   return previous;
 }
 
+/** A short label that cannot carry an address or a path: letters, digits, spaces and a little punctuation. */
+export function plain(value: string | null | undefined, max = 40): string | null {
+  const text = value?.trim() ?? "";
+  return text && text.length <= max && /^[\p{L}\p{N}][\p{L}\p{N} ._+·&()-]*$/u.test(text) ? text : null;
+}
+export const knownSources: Record<string, string> = { claude: "Claude", codex: "Codex", grok: "Grok", kimi: "Kimi", cursor: "Cursor", copilot: "Copilot", zai: "Z.ai", minimax: "MiniMax", "opencode-go": "OpenCode Go" };
+/** The usage source's name: the display name without its "(account)" part, when that is a plain label. */
+export function quotaSourceName(displayName: string, providerId: string): string {
+  return plain(displayName.replace(/\s*\([^()]*\)\s*$/, "")) ?? knownSources[providerId] ?? providerId.slice(0, 40);
+}
+/** a***@e*** (or a***): tells several accounts of one source apart without showing them; never stored. */
+export function maskAccount(displayName: string): string | null {
+  const label = /\(([^()]+)\)\s*$/.exec(displayName)?.[1]?.trim();
+  if (!label) return null;
+  const first = (value: string) => Array.from(value)[0] ?? "", at = label.indexOf("@");
+  return (at > 0 ? `${first(label)}***@${first(label.slice(at + 1))}***` : `${first(label)}***`).slice(0, 40);
+}
+
 /** A scoped window id (`code_review:five_hour`, `limit:<id>:weekly`) names its period after the last colon. */
 const periodOf = (id: string): string => id.slice(id.lastIndexOf(":") + 1);
 /** Window length from its id: five_hour, weekly / weekly_<scope>, `<n>s`; null for anything else (monthly, unknown_primary …). */

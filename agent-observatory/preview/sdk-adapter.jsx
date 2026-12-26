@@ -10,7 +10,7 @@ import { fixtureQuota } from "./quota-fixture";
 import { ackFixtureScheduleFailures, fixtureHeartbeatsResponse, fixtureScheduleList, fixtureScheduleRun } from "./schedules-fixture";
 import { fixtureModels, fixtureOverview, fixtureProfiles, fixtureReportJobs, fixtureRunners, fixtureSuggestions, fixtureSuggestionsState, richInsightScenarios, runnerLabelFor } from "./insights-overview-fixture";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { getHosts, hostClient, subscribeHosts } from "./hosts-fixture";
+import { comparing, getHosts, hostClient, inventoryApi, subscribeHosts } from "./hosts-fixture";
 import * as Lucide from "lucide-react";
 import { createPortal } from "react-dom";
 import { ScrollView, FlatList, TextInput } from "react-native-web";
@@ -129,6 +129,19 @@ const sdk = {
   },
 };
 sdk.config = { get: async () => ({ requestId: "fixture-config", config: { agentProfiles: fixtureProfiles } }) };
+let paseo = sdk;
+const paseoListeners = new Set(), subscribePaseo = listener => { paseoListeners.add(listener); return () => paseoListeners.delete(listener); };
+// ?hosts=compare: this host's providers and usage for 配置 (preview/hosts-fixture.js).
+if (comparing) {
+  sdk.providers = inventoryApi("fixture-host").providers;
+  /** The app switches this host's connection: `usePaseo()` returns another object, and the one before only throws (Paseo 0.18). */
+  globalThis.__previewSwitchConnection = changes => {
+    const released = async () => { throw new Error("Paseo API is disposed"); };
+    Object.assign(paseo.providers, { snapshot: released, listUsage: released });
+    paseo = { ...sdk, ...inventoryApi("fixture-host", changes) };
+    for (const listener of paseoListeners) listener();
+  };
+}
 // The plugin server's ledger for observatory.deferred.* (server/deferred-send.ts there), over the synthetic Agents: it sends with the
 // stand-in host's send above, so every delivery is in __previewAgentOperations. ?scenario=send-lost-reply: the first answer to each
 // send never reaches the card (an RPC timeout), though the ledger sent it.
@@ -161,7 +174,7 @@ globalThis.__previewOtherDeviceReply = async (agentId, text) => {
 globalThis.__previewTelemetryError = message => { fixtureTelemetry.persistenceError = message; };
 const lostReplies = new Set();
 sdk.workspaces = { ref: workspaceId => ({ agents: { create: async input => { globalThis.__previewAgentOperations.push({ type: "create", workspaceId, input }); return { id: `fixture-created-${++createdSequence}` }; } } }) };
-export function usePaseo() { return sdk; }
+export function usePaseo() { return useSyncExternalStore(subscribePaseo, () => paseo, () => paseo); }
 /** Paseo 0.11.1's app-state hooks only work inside a workspace panel and throw anywhere else; the preview renders screens. */
 const outsidePanel = () => { throw new Error("Plugin state hooks must run inside a workspace panel"); };
 export function useWorkspace() { outsidePanel(); }

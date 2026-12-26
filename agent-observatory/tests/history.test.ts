@@ -6,7 +6,10 @@ import { registerHistory, restoreArchivedSession, RestoreJobs, type HistoryTrans
 import { fetchTrajectory, summarizeTrajectoryRow } from "../server/trajectory";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { buildAnalysisRequest } from "../server/insight-analysis";
+import { createProviderSubagentBridge } from "../server/provider-subagents";
+import { bindTranslator, createTranslator, type Catalog } from "../shared/i18n";
 import zh from "../shared/locales/zh-CN.json";
+import { t } from "../shared/text";
 import { normalizeTimelinePage } from "../shared/timeline";
 import { followRestore, RESTORE_POLL_MS, RESTORE_STILL_RUNNING, restoreFailureText, type RestoreFlow, type RestoreSessionResult } from "../shared/history";
 
@@ -127,6 +130,52 @@ test("restore failures are Chinese: a host that does not answer, English host er
   assert.deepEqual([unrecoverable.status, unrecoverable.message], ["needs_native", "工作区目录已不存在，又不是可以重建的 worktree，无法恢复。"]);
   for (const text of ["Plugin RPC timed out: agent-observatory.invoke requestType=plugin.rpc.invoke.request", "Transport not connected (status: disconnected)", "Daemon client closed"])
     assert.equal(/[A-Za-z]{4}/.test(restoreFailureText(new Error(text))), false, text);
+});
+const RESTORE_REQUESTS = ["workspace.recovery.inspect.request", "workspace.recovery.restore.request", "refresh_agent_request"];
+/** How a restore ends for the client, over the plugin's own RPCs, when the bridge handles its requests with `request`. */
+async function restoreOver(request: HistoryTransport["request"]) {
+  const handlers = new Map<string, (input: unknown, context: unknown) => RestoreSessionResult | Promise<RestoreSessionResult>>();
+  const server = { handle(contract: { name: string }, handler: (input: unknown, context: unknown) => RestoreSessionResult) { handlers.set(contract.name, handler); } } as unknown as PluginServerContext;
+  const context = { paseo: restoreFixture().paseo };
+  const close = registerHistory(server, { request }, { quickMs: 5, rememberOrigin: async origin => origin });
+  try {
+    return await followRestore(flow({ start: async () => handlers.get("observatory.history.restore")!({ agentId: "agent-a" }, context), status: async jobId => handlers.get("observatory.history.restore.status")!({ jobId }, context),
+      wait: () => new Promise(resolve => setTimeout(resolve, 2, true)) }).value);
+  } finally { close(); }
+}
+/** Runs `body` with the plugin speaking `language`, then goes back to the tests' Chinese. */
+async function speaking(language: string, catalogs: readonly Catalog[], body: () => Promise<void>) {
+  bindTranslator(createTranslator(language, catalogs));
+  try { await body(); } finally { bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"])); }
+}
+/** Once the workspace is back, the text also says so. */
+const stillRunning = (type: string) => `${RESTORE_STILL_RUNNING}${type === "refresh_agent_request" ? t("serverHistory.m029") : ""}`;
+test("a restore Paseo is slow to answer reads as still running in every built-in language, also by the text alone", async () => {
+  for (const [language, catalogs] of Object.entries(BUILTIN_CATALOGS)) await speaking(language, [...catalogs, ...BUILTIN_CATALOGS.en], async () => {
+    for (const type of RESTORE_REQUESTS) for (const text of [t("serverProviderSubagents.m001"), t("serverProviderSubagents.m005")]) {
+      const { transport } = restoreFixture();
+      const ended = await restoreOver(async (message, responseType) => { if (message.type === type) throw new Error(text); return transport.request(message, responseType); });
+      assert.equal(ended.message, stillRunning(type), `${language} ${type}: ${text}`);
+    }
+  });
+});
+test("a restore Paseo is slow to answer reads as still running in a user's own catalog, by the bridge's code", async () => {
+  const own: Catalog = { serverProviderSubagents: { m001: "La sesión del complemento se ha reconectado.", m005: "Paseo no ha contestado." }, sharedHistory: { m001: "Paseo sigue restaurando la sesión." } };
+  await speaking("es", [own, ...BUILTIN_CATALOGS.en], async () => {
+    for (const type of RESTORE_REQUESTS) for (const host of ["silent", "reconnects", "refuses"] as const) {
+      const { transport } = restoreFixture(); let listener: (message: unknown) => void = () => {};
+      const bridge = createProviderSubagentBridge({ listen(next) { listener = next; return () => {}; }, send(envelope) {
+        const { requestId, ...message } = (JSON.parse((envelope as { data: string }).data) as { message: Record<string, unknown> }).message;
+        const answer = (responseType: string, payload: object) => listener({ type: "paseo_frame", isBinary: false, data: JSON.stringify({ type: "session", message: { type: responseType, payload: { ...payload, requestId } } }) });
+        if (message.type !== type) void transport.request(message, "").then(payload => answer(message.type === "refresh_agent_request" ? "status" : String(message.type).replace(/request$/, "response"), payload));
+        else if (host === "reconnects") queueMicrotask(() => listener({ type: "paseo_close" }));
+        else if (host === "refuses") queueMicrotask(() => answer("rpc_error", { error: "Agent agent-a not found" }));
+      } });
+      const ended = await restoreOver((message, responseType) => bridge.request(message, responseType, 20)); bridge.dispose();
+      if (host === "refuses") { assert.equal(ended.status, "failed"); assert.match(ended.message, /Agent agent-a not found/); assert.ok(!ended.message.includes(RESTORE_STILL_RUNNING)); }
+      else assert.equal(ended.message, stillRunning(type), `${type}, host ${host}`);
+    }
+  });
 });
 test("plugin shutdown stops a running restore before its next host request (opus-F73)", async () => {
   const f = restoreFixture(), slow = slowTransport(f.transport, "workspace.recovery.restore.request"), jobs = new RestoreJobs({ quickMs: 5 });

@@ -5,7 +5,7 @@ import type { PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { getSessionEvidence, restoreFailureText, restoreSession, restoreSessionStatus, type RestoreOutcome, type RestoreSessionResult } from "../shared/history";
 import { object, string } from "../shared/timeline";
-import type { ProviderBridge } from "./provider-subagents";
+import { bridgeErrorCode, type ProviderBridge } from "./provider-subagents";
 import { fetchTrajectory } from "./trajectory";
 import { rememberArchiveReadOrigin } from "./read-state";
 
@@ -54,7 +54,7 @@ export async function restoreArchivedSession(paseo: PaseoApi, agentId: string, t
           if (state.action !== "unarchive" && state.action !== "restore") return { ...result, status: "needs_native", message: t("serverHistory.m014") };
           step(state.action === "restore" ? t("serverHistory.m015") : t("serverHistory.m016"));
           const restored = await transport.request({ type: "workspace.recovery.restore.request", workspaceId: agent.workspaceId }, "workspace.recovery.restore.response")
-            .catch(error => { throw new Error(t("serverHistory.m017", { value1: hostText(error) })); });
+            .catch(error => { throw Object.assign(new Error(t("serverHistory.m017", { value1: hostText(error) })), { code: bridgeErrorCode(error) }); });
           if (restored.accepted !== true) throw new Error(t("serverHistory.m018", { value1: string(restored.error) || t("serverHistory.m019") }));
           result = { ...result, workspaceRestored: true, workspaceAction: state.action };
         }

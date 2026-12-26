@@ -2539,6 +2539,25 @@ test.describe("所有主机 (issue #37)", () => {
     expect(errors).toEqual([]);
   });
 
+  test("配置 shows what each host has and only what differs, without calling an unread host missing anything", async ({ page }, testInfo) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    await openHosts(page, testInfo, "compare");
+    await page.getByRole("tab", { name: "配置", exact: true }).click();
+    for (const host of ["studio（本机）", "laptop", "build-box", "old-mini"]) await expect(page.getByText(host, { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("没有连接，所以对它一无所知。")).toBeVisible();
+    // ferry is only on build-box; agent-observatory and Claude are the same everywhere, so they are listed only with 只看差异 off.
+    await expect(page.getByText("ferry", { exact: true })).toBeVisible();
+    await expect(page.getByText("agent-observatory", { exact: true })).toHaveCount(0);
+    await noHorizontalOverflow(page);
+    await screenshot(page, testInfo, "all-hosts-setup");
+    await page.getByRole("switch", { name: "只看差异" }).click();
+    await expect(page.getByText("agent-observatory", { exact: true })).toBeVisible();
+    await noHorizontalOverflow(page);
+    expect(errors).toEqual([]);
+  });
+
   test("a row opens where it lives: another host's in Paseo on that host, this host's in the detail here", async ({ page }, testInfo) => {
     await openHosts(page, testInfo);
     await row(page, "构建镜像流水线，执行中，在 Build box 上").click();

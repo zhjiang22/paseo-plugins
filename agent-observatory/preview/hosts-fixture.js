@@ -1,6 +1,6 @@
 // Development-only stand-ins for the app's other hosts (issue #37, 所有主机): Paseo 0.11 `useHosts()` and `getPaseoClient()`.
 // ?hosts=several adds five hosts beside this one (two online with sessions, one whose reads fail, one offline, one connecting);
-// ?hosts=many adds eleven online hosts. Without the parameter the app knows this host only, as before. Synthetic data only.
+// ?hosts=many adds eleven online hosts; ?hosts=compare adds three (one offline) with providers, plugins and usage for 对比. Without the parameter the app knows this host only, as before. Synthetic data only.
 
 const SELF = { serverId: "fixture-host", label: "Local development", status: "online" };
 const base = Date.now();
@@ -50,9 +50,38 @@ function many() {
   return { hosts, agents, failing: new Set() };
 }
 
+// 对比: what each host reports to `providers.snapshot()`, `config.get()` and `providers.listUsage()`.
+const provider = (id, label, status = "ready", extra = {}) => ({ provider: id, label, status, enabled: true, ...extra });
+const usage = (providerId, displayName, ...windows) => ({ providerId, displayName, status: "available", planLabel: null, windows: windows.map(([id, label, usedPct]) => ({ id, label, usedPct })) });
+const inventory = (providers, plugins, accounts) => ({ providers, plugins: Object.fromEntries(plugins.map(([id, enabled = true]) => [id, { source: "directory", path: `/srv/plugins/${id}`, enabled }])), usage: accounts });
+const inventories = {
+  "fixture-host": inventory([provider("claude", "Claude"), provider("codex", "Codex"), provider("opencode", "OpenCode"), provider("copilot", "Copilot", "unavailable")],
+    [["agent-observatory"], ["project-notes"], ["server-browser"]], [usage("claude", "Claude", ["session", "5-hour", 42], ["weekly", "Weekly", 71]), usage("codex", "Codex", ["session", "5-hour", 18])]),
+  "laptop": inventory([provider("claude", "Claude"), provider("codex", "Codex", "ready", { enabled: false }), provider("copilot", "Copilot", "unavailable")],
+    [["agent-observatory"], ["project-notes", false]], [usage("claude", "Claude", ["weekly", "Weekly", 93])]),
+  "build-box": inventory([provider("claude", "Claude"), provider("codex", "Codex", "error", { error: "not signed in" }), provider("opencode", "OpenCode"), provider("copilot", "Copilot", "unavailable")],
+    [["agent-observatory"], ["server-browser"], ["ferry"]], []),
+};
+
+function compare() {
+  const all = several();
+  return { hosts: [{ ...SELF, label: "studio" }, { serverId: "laptop", label: "laptop", status: "online" }, { serverId: "build-box", label: "build-box", status: "online" }, { serverId: "old-mini", label: "old-mini", status: "offline" }],
+    agents: { "build-box": all.agents["build-box"], "laptop": all.agents["gpu-rig"] }, failing: new Set() };
+}
+
+/** This host's answers in ?hosts=compare (the other hosts' come from `hostApi`). */
+export function inventoryApi(serverId) {
+  const known = () => inventories[serverId];
+  return {
+    providers: { snapshot: async () => ({ entries: structuredClone(known()?.providers ?? []) }), listUsage: async () => ({ providers: structuredClone(known()?.usage ?? []) }) },
+    config: { get: async () => ({ requestId: `preview-${serverId}`, config: { pluginsEnabled: true, plugins: structuredClone(known()?.plugins ?? {}) } }) },
+  };
+}
+
 const mode = new URLSearchParams(globalThis.location?.search ?? "").get("hosts");
-const world = mode === "several" ? several() : mode === "many" ? many() : { hosts: [], agents: {}, failing: new Set() };
+const world = mode === "several" ? several() : mode === "many" ? many() : mode === "compare" ? compare() : { hosts: [], agents: {}, failing: new Set() };
 let hosts = world.hosts;
+export const comparing = mode === "compare";
 const hostListeners = new Set();
 /** Each online host's connection; a reconnect (`__previewReconnectHost`) makes a new API, as Paseo does when it switches connections. */
 const connections = new Map();
@@ -85,7 +114,7 @@ function hostApi(serverId) {
     };
     return { ...result, subscriptionId: `preview-${serverId}-subscription`, subscription };
   };
-  return { agents: { list } };
+  return { agents: { list }, ...inventoryApi(serverId) };
 }
 
 /** Paseo 0.11 `getPaseoClient`: the host's API over the app's connection; throws for an unknown host or one that is not online. */

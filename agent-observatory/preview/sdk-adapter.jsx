@@ -10,7 +10,7 @@ import { fixtureQuota } from "./quota-fixture";
 import { ackFixtureScheduleFailures, fixtureHeartbeatsResponse, fixtureScheduleList, fixtureScheduleRun } from "./schedules-fixture";
 import { fixtureModels, fixtureOverview, fixtureProfiles, fixtureReportJobs, fixtureRunners, fixtureSuggestions, fixtureSuggestionsState, richInsightScenarios, runnerLabelFor } from "./insights-overview-fixture";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { getHosts, hostClient, subscribeHosts } from "./hosts-fixture";
+import { comparing, getHosts, hostClient, inventoryApi, subscribeHosts } from "./hosts-fixture";
 import * as Lucide from "lucide-react";
 import { createPortal } from "react-dom";
 import { ScrollView, FlatList, TextInput } from "react-native-web";
@@ -129,6 +129,12 @@ const sdk = {
   },
 };
 sdk.config = { get: async () => ({ requestId: "fixture-config", config: { agentProfiles: fixtureProfiles } }) };
+// ?hosts=compare: this host's providers, plugins and usage for 对比 (preview/hosts-fixture.js).
+if (comparing) {
+  const own = inventoryApi("fixture-host"), profiles = sdk.config.get;
+  sdk.providers = own.providers;
+  sdk.config = { get: async () => ({ requestId: "fixture-config", config: { ...(await own.config.get()).config, ...(await profiles()).config } }) };
+}
 // The plugin server's ledger for observatory.deferred.* (server/deferred-send.ts there), over the synthetic Agents: it sends with the
 // stand-in host's send above, so every delivery is in __previewAgentOperations. ?scenario=send-lost-reply: the first answer to each
 // send never reaches the card (an RPC timeout), though the ledger sent it.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**All hosts compares what each host has**
+- All hosts has two views now: Sessions (as before) and Setup. Setup shows a card per host (connection, what needs you and what runs, providers, configured plugins, the fullest usage window per provider) and, below, the providers and plugins that differ between hosts. **Only differences** is on by default; narrow screens list each value with its hosts instead of a table.
+- A host that is offline or cannot be read is Unknown, never Missing, and does not count as a difference.
+- Read-only, through the app's own connection to each host, only while Setup is open. Other hosts need no plugin. Plugins are compared by id and on/off: Paseo's client API gives plugins neither a host's version nor plugin versions.
+
 **Traditional Chinese (Taiwan)** (PR #79, by hsc1099)
 - A built-in Traditional Chinese catalog in Taiwan usage (`shared/locales/zh-TW.json`, plugin and shared-kit strings). Language offers 繁體中文（台灣）, and a device set to Traditional Chinese (`zh-TW`, `zh-Hant`, `zh-HK`) uses it while Language follows the system; it got Simplified Chinese before.
 - Large numbers read in 萬 and 億 there. The unit now follows the catalog's own text instead of the language code, so a user catalog that keeps K and M still counts right.

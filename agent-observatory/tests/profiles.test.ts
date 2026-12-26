@@ -8,9 +8,7 @@ test("the device gets each profile's own fields from the plugin, never the daemo
   assert.deepEqual(profileSummaries([{ id: "p1", name: "Opus", provider: "claude", model: "opus", modeId: "default", featureValues: { fast: true }, env: { ANTHROPIC_API_KEY: "QX7-key" }, command: ["claude"] }, null, { id: 5 }]),
     [{ id: "p1", name: "Opus", provider: "claude", model: "opus", modeId: "default", featureValues: { fast: true } }]);
   const client = join(__dirname, "..", "client");
-  // One exception: 所有主机 → 配置 asks another host, which may have no plugin to answer for it, which plugins it has; only their
-  // ids and switches are kept (readPlugins, tests/host-compare.test.ts).
-  for (const name of (await readdir(client)).filter(name => /\.tsx?$/.test(name) && name !== "host-inventories.ts")) assert.equal(/\bconfig\.get\(/.test(await readFile(join(client, name), "utf8")), false, name);
+  for (const name of (await readdir(client)).filter(name => /\.tsx?$/.test(name))) assert.equal(/\bconfig\.get\(/.test(await readFile(join(client, name), "utf8")), false, name);
 });
 
 test("a long name or notes is shortened for display and the profile stays; what is passed on to the new Agent is never cut", () => {

@@ -3599,21 +3599,20 @@
   },
   "coreHostCompare": {
     "views": "Вид",
-    "sessions": "Сессии",
+    "sessions": "Сеансы",
     "compare": "Конфигурация",
     "needYou": "Ждут вас: {count}",
     "running": "Выполняются: {count}",
     "online": "В сети",
-    "providers": "Провайдеры",
-    "plugins": "Плагины",
-    "usage": "Лимиты",
+    "providers": "Поставщики",
+    "usage": "Квота",
+    "usageOff": "Отключена на этом хосте",
     "notSetUp": "Выключены или не установлены: {names}",
     "none": "Нет",
     "reading": "Чтение…",
     "unknown": "Неизвестно",
     "readFailed": "Не удалось прочитать",
     "nothingKnown": "Нет подключения, поэтому о нём ничего не известно.",
-    "pluginCount": "Включено: {on} · установлено: {count}",
     "usageLine": "{provider} · {window}",
     "differences": "Различия",
     "onlyDifferences": "Только различия",
@@ -3623,11 +3622,9 @@
     "error": "Ошибка",
     "unavailable": "Недоступен",
     "disabled": "Выключен",
-    "on": "Включён",
-    "off": "Выключен",
     "missing": "Отсутствует",
     "inCell": "{name}, {host}: {state}",
-    "note": "Только чтение. Paseo не сообщает плагинам версию хоста и версии его плагинов, поэтому они не сравниваются."
+    "note": "Только чтение. Версия хоста и его плагины не сравниваются."
   },
   "kitText": {
     "listSeparator": ", "

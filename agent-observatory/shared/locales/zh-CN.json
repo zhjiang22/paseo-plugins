@@ -3210,15 +3210,14 @@
     "running": "执行中：{count}",
     "online": "在线",
     "providers": "提供方",
-    "plugins": "插件",
     "usage": "额度",
+    "usageOff": "在这台主机上已关闭",
     "notSetUp": "已关闭或未安装：{names}",
     "none": "无",
     "reading": "读取中…",
     "unknown": "未知",
     "readFailed": "读取失败",
     "nothingKnown": "没有连接，所以对它一无所知。",
-    "pluginCount": "启用：{on} · 已安装：{count}",
     "usageLine": "{provider} · {window}",
     "differences": "差异",
     "onlyDifferences": "只看差异",
@@ -3228,10 +3227,8 @@
     "error": "出错",
     "unavailable": "不可用",
     "disabled": "已关闭",
-    "on": "已启用",
-    "off": "已停用",
     "missing": "缺少",
     "inCell": "{name}，{host}：{state}",
-    "note": "只读。Paseo 不向插件提供主机的版本和插件的版本，所以不做对比。"
+    "note": "只读。不对比主机的版本和插件。"
   }
 }

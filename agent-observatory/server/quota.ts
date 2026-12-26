@@ -4,7 +4,7 @@ import { open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { DAY_MS, getQuota, HOUR_MS, QUOTA_FRESH_MS, QUOTA_LIMITS, quotaTone, quotaWindowDuration, quotaWindowLabel, type QUOTA_ERRORS, type QuotaAccount, type QuotaForecast,
+import { DAY_MS, getQuota, HOUR_MS, knownSources, maskAccount, plain, QUOTA_FRESH_MS, QUOTA_LIMITS, quotaSourceName, quotaTone, quotaWindowDuration, quotaWindowLabel, type QUOTA_ERRORS, type QuotaAccount, type QuotaForecast,
   type QuotaResponse, type QuotaSnapshot, type QuotaWindow } from "../shared/quota";
 import { ensurePrivateDirectory, resolvePaseoHome } from "./paseo-home";
 import type { PaseoApi } from "./paseo-types";
@@ -94,23 +94,6 @@ const clampPct = (value: number): number => Math.min(1000, Math.max(0, round1(va
 /** `providerId:` + a SHA-256 of the account's display name ("Claude (someone@example.com)"); the name itself is never kept. */
 export function quotaAccountKey(providerId: string, displayName: string): string {
   return `${providerId}:${createHash("sha256").update(`agent-observatory/quota\n${displayName}`).digest("hex").slice(0, 32)}`;
-}
-/** A short label that cannot carry an address or a path: letters, digits, spaces and a little punctuation. */
-function plain(value: string | null | undefined, max = 40): string | null {
-  const text = value?.trim() ?? "";
-  return text && text.length <= max && /^[\p{L}\p{N}][\p{L}\p{N} ._+·&()-]*$/u.test(text) ? text : null;
-}
-const knownSources: Record<string, string> = { claude: "Claude", codex: "Codex", grok: "Grok", kimi: "Kimi", cursor: "Cursor", copilot: "Copilot", zai: "Z.ai", minimax: "MiniMax", "opencode-go": "OpenCode Go" };
-/** The usage source's name: the display name without its "(account)" part, when that is a plain label. */
-export function quotaSourceName(displayName: string, providerId: string): string {
-  return plain(displayName.replace(/\s*\([^()]*\)\s*$/, "")) ?? knownSources[providerId] ?? providerId.slice(0, 40);
-}
-/** a***@e*** (or a***): tells several accounts of one source apart without showing them; never stored. */
-export function maskAccount(displayName: string): string | null {
-  const label = /\(([^()]+)\)\s*$/.exec(displayName)?.[1]?.trim();
-  if (!label) return null;
-  const first = (value: string) => Array.from(value)[0] ?? "", at = label.indexOf("@");
-  return (at > 0 ? `${first(label)}***@${first(label.slice(at + 1))}***` : `${first(label)}***`).slice(0, 40);
 }
 /** "disconnected": the plugin's host session is gone. The SDK then says "Update the host to list provider usage" (it lost the host's feature list), so that text never means an old host here. */
 export function quotaErrorKind(error: unknown): QuotaErrorKind {

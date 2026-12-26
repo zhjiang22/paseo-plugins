@@ -2540,22 +2540,51 @@ test.describe("所有主机 (issue #37)", () => {
   });
 
   test("配置 shows what each host has and only what differs, without calling an unread host missing anything", async ({ page }, testInfo) => {
-    const errors: string[] = [];
+    const errors: string[] = [], narrow = testInfo.project.name.startsWith("mobile");
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     await openHosts(page, testInfo, "compare");
     await page.getByRole("tab", { name: "配置", exact: true }).click();
     for (const host of ["studio（本机）", "laptop", "build-box", "old-mini"]) await expect(page.getByText(host, { exact: true }).first()).toBeVisible();
     await expect(page.getByText("没有连接，所以对它一无所知。")).toBeVisible();
-    // ferry is only on build-box; agent-observatory and Claude are the same everywhere, so they are listed only with 只看差异 off.
-    await expect(page.getByText("ferry", { exact: true })).toBeVisible();
-    await expect(page.getByText("agent-observatory", { exact: true })).toHaveCount(0);
+    // OpenCode is not on laptop, and old-mini is not connected: unknown, not missing. Claude is the same everywhere: listed only with 只看差异 off.
+    const cell = (provider: string, host: string, state: string) => narrow ? page.getByText(`${state}: ${host}`, { exact: true }).first() : page.getByLabel(`${provider}，${host}：${state}`, { exact: true });
+    await expect(cell("OpenCode", "laptop", "缺少")).toBeVisible();
+    await expect(cell("OpenCode", "old-mini", "未知")).toBeVisible();
+    await expect(cell("Codex", "laptop", "已关闭")).toBeVisible();
+    await expect(cell("Codex", "build-box", "出错")).toBeVisible();
+    const claude = page.getByText("Claude", { exact: true });
+    await expect(claude).toHaveCount(3);
+    // Every account's fullest window, not only the first three, and never an account's e-mail address.
+    for (const line of ["Claude (s***@e***) · 每周", "Cursor · 每月", "Codex · 5 小时", "Claude (t***@e***) · 每周"]) await expect(page.getByText(line, { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(/@example/)).toHaveCount(0);
+    // Usage is switched off on laptop; Codex's window on build-box was reset since the reading.
+    await expect(page.getByText("在这台主机上已关闭", { exact: true })).toHaveCount(1);
+    await expect(page.getByText("已重置，等新读数", { exact: true })).toHaveCount(1);
+    await expect(page.getByText("100%", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("读取失败", { exact: true })).toHaveCount(0);
     await noHorizontalOverflow(page);
     await screenshot(page, testInfo, "all-hosts-setup");
     await page.getByRole("switch", { name: "只看差异" }).click();
-    await expect(page.getByText("agent-observatory", { exact: true })).toBeVisible();
+    await expect(claude).toHaveCount(4);
     await noHorizontalOverflow(page);
     expect(errors).toEqual([]);
+  });
+
+  test("配置 reads this host through its new connection after the app switched it", async ({ page }, testInfo) => {
+    type Switchable = typeof globalThis & { __previewSwitchConnection(changes: object): void };
+    await openHosts(page, testInfo, "compare");
+    await page.getByRole("tab", { name: "配置", exact: true }).click();
+    await expect(page.getByText("OpenCode", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Grok", { exact: true })).toHaveCount(0);
+    const change = (label: string) => page.evaluate(name => (globalThis as Switchable).__previewSwitchConnection({ providers: [{ provider: "grok", label: name, status: "ready", enabled: true }] }), label);
+    // By itself, as a chip on this host's card and as a difference, though every part had been read.
+    await change("Grok");
+    await expect(page.getByText("Grok", { exact: true })).toHaveCount(2);
+    // And again: each read asks for the connection of that moment, not for the one the view was opened with.
+    await change("Grok CLI");
+    await expect(page.getByText("Grok CLI", { exact: true })).toHaveCount(2);
+    await expect(page.getByText("读取失败", { exact: true })).toHaveCount(0);
   });
 
   test("a row opens where it lives: another host's in Paseo on that host, this host's in the detail here", async ({ page }, testInfo) => {

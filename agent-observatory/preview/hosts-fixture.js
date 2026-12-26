@@ -1,6 +1,6 @@
 // Development-only stand-ins for the app's other hosts (issue #37, 所有主机): Paseo 0.11 `useHosts()` and `getPaseoClient()`.
 // ?hosts=several adds five hosts beside this one (two online with sessions, one whose reads fail, one offline, one connecting);
-// ?hosts=many adds eleven online hosts; ?hosts=compare adds three (one offline) with providers, plugins and usage for 对比. Without the parameter the app knows this host only, as before. Synthetic data only.
+// ?hosts=many adds eleven online hosts; ?hosts=compare adds three (one offline) with providers and usage for 配置. Without the parameter the app knows this host only, as before. Synthetic data only.
 
 const SELF = { serverId: "fixture-host", label: "Local development", status: "online" };
 const base = Date.now();
@@ -50,17 +50,18 @@ function many() {
   return { hosts, agents, failing: new Set() };
 }
 
-// 对比: what each host reports to `providers.snapshot()`, `config.get()` and `providers.listUsage()`.
+// 配置: what each host reports to `providers.snapshot()` and `providers.listUsage()`; `usage: "off"` is a host with usage switched off.
 const provider = (id, label, status = "ready", extra = {}) => ({ provider: id, label, status, enabled: true, ...extra });
-const usage = (providerId, displayName, ...windows) => ({ providerId, displayName, status: "available", planLabel: null, windows: windows.map(([id, label, usedPct]) => ({ id, label, usedPct })) });
-const inventory = (providers, plugins, accounts) => ({ providers, plugins: Object.fromEntries(plugins.map(([id, enabled = true]) => [id, { source: "directory", path: `/srv/plugins/${id}`, enabled }])), usage: accounts });
+const inHours = hours => new Date(base + hours * 3_600_000).toISOString();
+const usage = (providerId, displayName, ...windows) => ({ providerId, displayName, status: "available", planLabel: null, windows: windows.map(([id, label, usedPct, resetsAt = inHours(3)]) => ({ id, label, usedPct, resetsAt })) });
 const inventories = {
-  "fixture-host": inventory([provider("claude", "Claude"), provider("codex", "Codex"), provider("opencode", "OpenCode"), provider("copilot", "Copilot", "unavailable")],
-    [["agent-observatory"], ["project-notes"], ["server-browser"]], [usage("claude", "Claude", ["session", "5-hour", 42], ["weekly", "Weekly", 71]), usage("codex", "Codex", ["session", "5-hour", 18])]),
-  "laptop": inventory([provider("claude", "Claude"), provider("codex", "Codex", "ready", { enabled: false }), provider("copilot", "Copilot", "unavailable")],
-    [["agent-observatory"], ["project-notes", false]], [usage("claude", "Claude", ["weekly", "Weekly", 93])]),
-  "build-box": inventory([provider("claude", "Claude"), provider("codex", "Codex", "error", { error: "not signed in" }), provider("opencode", "OpenCode"), provider("copilot", "Copilot", "unavailable")],
-    [["agent-observatory"], ["server-browser"], ["ferry"]], []),
+  "fixture-host": { providers: [provider("claude", "Claude"), provider("codex", "Codex"), provider("opencode", "OpenCode"), provider("copilot", "Copilot", "unavailable")],
+    usage: [usage("claude", "Claude (studio@example.com)", ["five_hour", "Session", 42], ["weekly", "Weekly", 71]), usage("claude", "Claude (team@example.org)", ["weekly", "Weekly", 12]),
+      usage("codex", "Codex (studio@example.com)", ["five_hour", "Session", 18]), usage("cursor", "Cursor", ["monthly", "Monthly", 55])] },
+  "laptop": { providers: [provider("claude", "Claude"), provider("codex", "Codex", "ready", { enabled: false }), provider("copilot", "Copilot", "unavailable")], usage: "off" },
+  // Codex's window was reset an hour ago: its 100 % is the window before.
+  "build-box": { providers: [provider("claude", "Claude"), provider("codex", "Codex", "error", { error: "not signed in" }), provider("opencode", "OpenCode"), provider("copilot", "Copilot", "unavailable")],
+    usage: [usage("codex", "Codex", ["five_hour", "Session", 100, inHours(-1)]), usage("claude", "Claude", ["weekly", "Weekly", 93])] },
 };
 
 function compare() {
@@ -69,12 +70,18 @@ function compare() {
     agents: { "build-box": all.agents["build-box"], "laptop": all.agents["gpu-rig"] }, failing: new Set() };
 }
 
-/** This host's answers in ?hosts=compare (the other hosts' come from `hostApi`). */
-export function inventoryApi(serverId) {
+/** A host's answers in ?hosts=compare; `changes` replaces some of what it reports from now on. */
+export function inventoryApi(serverId, changes) {
+  if (changes) Object.assign(inventories[serverId], changes);
   const known = () => inventories[serverId];
   return {
-    providers: { snapshot: async () => ({ entries: structuredClone(known()?.providers ?? []) }), listUsage: async () => ({ providers: structuredClone(known()?.usage ?? []) }) },
-    config: { get: async () => ({ requestId: `preview-${serverId}`, config: { pluginsEnabled: true, plugins: structuredClone(known()?.plugins ?? {}) } }) },
+    providers: {
+      snapshot: async () => ({ entries: structuredClone(known()?.providers ?? []) }),
+      listUsage: async () => {
+        if (known()?.usage === "off") throw new Error("Usage is off on this host. requestType=provider.usage.list.request code=provider_usage_list_failed");
+        return { providers: structuredClone(known()?.usage ?? []) };
+      },
+    },
   };
 }
 

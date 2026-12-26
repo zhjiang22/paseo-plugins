@@ -3447,15 +3447,14 @@
     "running": "Running: {count}",
     "online": "Online",
     "providers": "Providers",
-    "plugins": "Plugins",
     "usage": "Usage",
+    "usageOff": "Off on this host",
     "notSetUp": "Off or not installed: {names}",
     "none": "None",
     "reading": "Reading…",
     "unknown": "Unknown",
     "readFailed": "Couldn't read",
     "nothingKnown": "Not connected, so nothing is known about it.",
-    "pluginCount": "On: {on} · installed: {count}",
     "usageLine": "{provider} · {window}",
     "differences": "Differences",
     "onlyDifferences": "Only differences",
@@ -3465,10 +3464,8 @@
     "error": "Error",
     "unavailable": "Unavailable",
     "disabled": "Off",
-    "on": "On",
-    "off": "Off",
     "missing": "Missing",
     "inCell": "{name}, {host}: {state}",
-    "note": "Read-only. Paseo does not tell plugins a host's version or its plugins' versions, so they are not compared."
+    "note": "Read-only. A host's version and its plugins are not compared."
   }
 }

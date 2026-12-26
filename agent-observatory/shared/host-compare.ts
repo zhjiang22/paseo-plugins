@@ -1,18 +1,21 @@
+import { maskAccount, quotaSourceName, quotaWindowReset } from "./quota";
+
 /**
- * 所有主机 → 对比: what each host the app is connected to has, and where the hosts differ. Read-only, from what Paseo's client
- * API reports for any host: `providers.snapshot()`, `providers.listUsage()` and `config.get()`. That API has neither a host's
- * Paseo version nor its plugins' versions, so neither is shown.
+ * 所有主机 → 配置: what each host the app is connected to has, and where the hosts differ. Read-only, from what Paseo's client
+ * API reports for any host: `providers.snapshot()` and `providers.listUsage()`. A host's plugins are only in its daemon config,
+ * which can hold provider keys and never reaches the client (shared/profiles.ts), so they are not compared.
  */
 
 /** One provider as a host reports it; `disabled` is a provider switched off there, whatever its status says. */
 export type ProviderState = "ready" | "loading" | "error" | "unavailable" | "disabled";
 export interface HostProvider { id: string; label: string; state: ProviderState }
-/** A plugin configured on a host; `on` is false when it, or all plugins on that host, are switched off. */
-export interface HostPlugin { id: string; on: boolean }
-export interface HostUsageLine { id: string; provider: string; window: string; label: string; usedPct: number }
+export interface HostUsageWindow { id: string; label: string; usedPct: number; resetsAt: string | null }
+/** One account a host reads the usage of, with the windows that have a share. */
+export interface HostUsage { id: string; provider: string; windows: HostUsageWindow[] }
 /** One thing read from a host: not yet, read, or why not. A host that is not read at all has no inventory. */
 export type Part<Value> = { state: "loading" } | { state: "ready"; value: Value } | { state: "failed"; error: string };
-export interface HostInventory { providers: Part<HostProvider[]>; plugins: Part<HostPlugin[]>; usage: Part<HostUsageLine[]> }
+/** `off`: usage is switched off on that host. */
+export interface HostInventory { providers: Part<HostProvider[]>; usage: Part<HostUsage[] | "off"> }
 
 const record = (value: unknown): Record<string, unknown> | null => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const text = (value: unknown): string => typeof value === "string" ? value.trim() : "";
@@ -33,75 +36,75 @@ export function readProviders(result: unknown): HostProvider[] {
 }
 
 /**
- * `config.get()`: the configured plugins by id. Only ids and switches are kept — the rest of a daemon's config (paths, provider
- * environments) is dropped here. Throws when the daemon reports no plugin record: unknown, not "no plugins".
+ * `providers.listUsage()`: the accounts that report a window. An account's name can be an e-mail address ("Claude (a@b.c)"): as on
+ * the Quota board it is left out, and masked where one source lists several accounts.
  */
-export function readPlugins(result: unknown): HostPlugin[] {
-  const config = record(record(result)?.config), plugins = record(config?.plugins);
-  if (!config || !plugins) throw new Error("This host does not report its plugins");
-  return Object.entries(plugins).map(([id, source]) => ({ id, on: config.pluginsEnabled !== false && record(source)?.enabled !== false })).sort(byId);
-}
-
-/** `providers.listUsage()`: the fullest window of each provider that reports one, fullest first. */
-export function readUsage(result: unknown): HostUsageLine[] {
+export function readUsage(result: unknown): HostUsage[] {
   const providers = record(result)?.providers;
   if (!Array.isArray(providers)) throw new Error("No usage list in the answer");
+  const sources = providers.map(item => text(record(item)?.providerId));
   return providers.flatMap((item, index) => {
-    const entry = record(item), id = text(entry?.providerId);
+    const entry = record(item), id = sources[index]!;
     if (!entry || !id || entry.status !== "available" || !Array.isArray(entry.windows)) return [];
-    let fullest: HostUsageLine | null = null;
-    for (const value of entry.windows) {
+    const windows = entry.windows.flatMap((value): HostUsageWindow[] => {
       const window = record(value), windowId = text(window?.id);
-      if (!window || !windowId) continue;
+      if (!window || !windowId) return [];
       const left = finite(window.remainingPct), usedPct = finite(window.usedPct) ?? (left === null ? null : 100 - left);
-      if (usedPct === null || fullest && usedPct <= fullest.usedPct) continue;
-      fullest = { id: `${id}:${index}`, provider: text(entry.displayName) || id, window: windowId, label: text(window.label), usedPct };
-    }
-    return fullest ? [fullest] : [];
-  }).sort((a, b) => b.usedPct - a.usedPct || byId(a, b));
+      return usedPct === null ? [] : [{ id: windowId, label: text(window.label), usedPct, resetsAt: text(window.resetsAt) || null }];
+    });
+    const name = text(entry.displayName), source = quotaSourceName(name, id), account = sources.filter(other => other === id).length > 1 ? maskAccount(name) : null;
+    return windows.length ? [{ id: `${id}:${index}`, provider: account ? `${source} (${account})` : source, windows }] : [];
+  });
 }
 
-/** A cell of the comparison: what one host has of one thing. `unknown` is never counted as missing or as a difference. */
+/** A host with usage switched off refuses `providers.listUsage()` with this sentence; its error code is the one of any failed read. */
+export const usageSwitchedOff = (error: unknown): boolean => /\busage is off on this host\b/i.test(error instanceof Error ? error.message : String(error));
+
+/** `reset`: every window's reset time has passed since the reading, so its share says nothing about the window running now. */
+export interface HostUsageLine { id: string; provider: string; window: HostUsageWindow; reset: boolean }
+/** Each account's fullest window, fullest first. A window whose reset time has passed counts only where there is no other, and comes last. */
+export function usageLines(accounts: readonly HostUsage[], now: number): HostUsageLine[] {
+  return accounts.map(({ id, provider, windows }) => {
+    const live = windows.filter(window => !quotaWindowReset({ state: "live", resetsAt: window.resetsAt }, now));
+    return { id, provider, window: (live.length ? live : windows).reduce((fullest, window) => window.usedPct > fullest.usedPct ? window : fullest), reset: !live.length };
+  }).sort((a, b) => Number(a.reset) - Number(b.reset) || b.window.usedPct - a.window.usedPct || byId(a, b));
+}
+
+/** A cell of the comparison: a provider on one host. `unknown` is never counted as missing or as a difference. */
 export type ProviderCell = Exclude<ProviderState, "loading"> | "missing" | "unknown";
-export type PluginCell = "on" | "off" | "missing" | "unknown";
-export interface CompareRow<Cell extends string> {
+export interface CompareRow {
   id: string; label: string;
   /** In the order of the hosts given. */
-  cells: Cell[];
+  cells: ProviderCell[];
   differs: boolean;
 }
-export interface CompareSection<Cell extends string> {
-  rows: CompareRow<Cell>[];
-  /** How many hosts could be read for this section: below two there is nothing to compare. */
+export interface Comparison {
+  rows: CompareRow[];
+  /** How many hosts could be read: below two there is nothing to compare. */
   known: number;
 }
 
-function section<Item extends { id: string }, Cell extends string>(lists: readonly (Item[] | null)[], cell: (item: Item) => Cell, label: (item: Item) => string): CompareSection<Cell | "missing" | "unknown"> {
+/**
+ * Providers across `hosts` (server ids, in the order shown). A host with no inventory, or whose read is under way or failed, is
+ * `unknown` in every row; so is a provider a host is still checking.
+ */
+export function compareHosts(hosts: readonly string[], inventories: ReadonlyMap<string, HostInventory>): Comparison {
   const labels = new Map<string, string>();
-  const maps = lists.map(list => list && new Map(list.map(item => { if (!labels.has(item.id)) labels.set(item.id, label(item)); return [item.id, cell(item)] as const; })));
-  const rows = [...labels].map(([id, name]) => {
-    const cells = maps.map((map): Cell | "missing" | "unknown" => map ? map.get(id) ?? "missing" : "unknown");
-    return { id, label: name, cells, differs: new Set(cells.filter(value => value !== "unknown")).size > 1 };
+  const lists = hosts.map(host => {
+    const part = inventories.get(host)?.providers;
+    if (part?.state !== "ready") return null;
+    return new Map(part.value.map(item => { if (!labels.has(item.id)) labels.set(item.id, item.label); return [item.id, item.state === "loading" ? "unknown" : item.state] as const; }));
   });
-  rows.sort((a, b) => Number(b.differs) - Number(a.differs) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+  const rows = [...labels].map(([id, label]): CompareRow => {
+    const cells = lists.map((list): ProviderCell => list ? list.get(id) ?? "missing" : "unknown");
+    return { id, label, cells, differs: new Set(cells.filter(value => value !== "unknown")).size > 1 };
+  });
+  rows.sort((a, b) => Number(b.differs) - Number(a.differs) || a.label.localeCompare(b.label) || byId(a, b));
   return { rows, known: lists.filter(Boolean).length };
 }
 
-const valueOf = <Value,>(part: Part<Value> | undefined): Value | null => part?.state === "ready" ? part.value : null;
-
-/**
- * Providers and plugins across `hosts` (server ids, in the order shown). A host with no inventory, or whose read is under way
- * or failed, is `unknown` in every row; so is a provider a host is still checking.
- */
-export function compareHosts(hosts: readonly string[], inventories: ReadonlyMap<string, HostInventory>): { providers: CompareSection<ProviderCell>; plugins: CompareSection<PluginCell> } {
-  const providers = section<HostProvider, Exclude<ProviderState, "loading"> | "unknown">(hosts.map(id => valueOf(inventories.get(id)?.providers)),
-    item => item.state === "loading" ? "unknown" : item.state, item => item.label);
-  const plugins = section<HostPlugin, "on" | "off">(hosts.map(id => valueOf(inventories.get(id)?.plugins)), item => item.on ? "on" : "off", item => item.id);
-  return { providers, plugins };
-}
-
-/** A row read as a list: each value with the positions of the hosts that have it, what is absent first and unknown last. */
-export function groupCells<Cell extends string>(cells: readonly Cell[], order: readonly Cell[]): Array<{ cell: Cell; hosts: number[] }> {
+/** A row read as a list: each value with the positions of the hosts that have it, in the given order. */
+export function groupCells(cells: readonly ProviderCell[], order: readonly ProviderCell[]): Array<{ cell: ProviderCell; hosts: number[] }> {
   return order.flatMap(cell => {
     const hosts = cells.flatMap((value, index) => value === cell ? [index] : []);
     return hosts.length ? [{ cell, hosts }] : [];

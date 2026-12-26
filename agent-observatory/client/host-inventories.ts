@@ -1,12 +1,11 @@
-import { readPlugins, readProviders, readUsage, type HostInventory, type Part } from "../shared/host-compare";
+import { readProviders, readUsage, usageSwitchedOff, type HostInventory, type Part } from "../shared/host-compare";
 
-/** What 对比 asks of a host's API: three reads, nothing else. */
+/** What 配置 asks of a host's API: two reads, nothing else. Never the daemon config, which can hold provider keys (shared/profiles.ts). */
 export interface InventoryApi {
   providers: { snapshot(): Promise<unknown>; listUsage(): Promise<unknown> };
-  config: { get(): Promise<unknown> };
 }
 export interface HostInventoriesDeps {
-  /** The host's API over the app's connection; throws while it cannot be borrowed. */
+  /** The host's API as the app lends it now: another object once the app switched that connection. Throws while it cannot be borrowed. */
   client(serverId: string): InventoryApi;
   /** Runs `task` once after `ms`; returns how to cancel it. */
   later?(task: () => void, ms: number): () => void;
@@ -15,8 +14,8 @@ export interface HostInventories {
   getSnapshot(): ReadonlyMap<string, HostInventory>;
   subscribe(listener: () => void): () => void;
   /**
-   * Inventories for exactly these hosts; the others are forgotten. A host is read when it is added and when its API changed or
-   * could not be borrowed before. Also releases everything with `[]`: a late answer is then ignored.
+   * Inventories for exactly these hosts; the others are forgotten. A host is read when it is added and when its API changed. A part
+   * that could not be read is read again by itself (RETRY_MS). Also releases everything with `[]`: a late answer is then ignored.
    */
   sync(serverIds: readonly string[]): void;
   /** Reads every host again, keeping what is shown until the new answer. */
@@ -26,10 +25,22 @@ export interface HostInventories {
 /** A host lists a provider as `loading` while it checks it: read again, a few times. */
 export const CHECK_AGAIN_MS = 4_000;
 export const CHECKS = 5;
+/** A part that could not be read is read again after RETRY_MS, then after twice as long each time, up to RETRY_MAX_MS. */
+export const RETRY_MS = 10_000, RETRY_MAX_MS = 5 * 60_000;
 
-interface Entry { api: InventoryApi | null; value: HostInventory; cancel: (() => void) | null; checks: number; asked: Partial<Record<keyof HostInventory, number>> }
+type Key = keyof HostInventory;
+/** One part's reads: the latest one's number, how many failed in a row, and how to cancel the next. */
+interface Reads { turn: number; failed: number; cancel: (() => void) | null }
+interface Entry { api: InventoryApi | null; value: HostInventory; reads: Record<Key, Reads>; checks: number }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const loading = { state: "loading" } as const;
+const keys: readonly Key[] = ["providers", "usage"];
+const ask = {
+  providers: async (api: InventoryApi) => readProviders(await api.providers.snapshot()),
+  usage: async (api: InventoryApi) => {
+    try { return readUsage(await api.providers.listUsage()); }
+    catch (error) { if (usageSwitchedOff(error)) return "off" as const; throw error; }
+  },
+};
 
 export function createHostInventories(deps: HostInventoriesDeps): HostInventories {
   const later = deps.later ?? ((task, ms) => { const timer = setTimeout(task, ms); return () => clearTimeout(timer); });
@@ -39,55 +50,42 @@ export function createHostInventories(deps: HostInventoriesDeps): HostInventorie
     snapshot = new Map([...entries].map(([serverId, entry]) => [serverId, entry.value]));
     listeners.forEach(listener => listener());
   }
-  async function part<Value>(serverId: string, entry: Entry, key: keyof HostInventory, read: () => Promise<Value>): Promise<boolean> {
-    const turn = entry.asked[key] = (entry.asked[key] ?? 0) + 1;
-    let next: Part<Value>;
-    try { next = { state: "ready", value: await read() }; }
+  async function read(serverId: string, entry: Entry, key: Key) {
+    const reads = entry.reads[key], turn = ++reads.turn;
+    reads.cancel?.(); reads.cancel = null;
+    let next: Part<unknown>;
+    try { next = { state: "ready", value: await ask[key](deps.client(serverId)) }; }
     catch (error) { next = { state: "failed", error: message(error) }; }
-    // The host left, its API was replaced or a later read was started while this was on its way.
-    if (entries.get(serverId) !== entry || entry.asked[key] !== turn) return false;
+    // The host left or a later read was started while this was on its way.
+    if (entries.get(serverId) !== entry || reads.turn !== turn) return;
     entry.value = { ...entry.value, [key]: next };
+    const wait = pause(entry, key);
+    if (wait !== null) reads.cancel = later(() => { if (!switched(serverId, entry)) void read(serverId, entry, key); else readAll(serverId, entry); }, wait);
     publish();
-    return true;
   }
-  async function providers(serverId: string, entry: Entry) {
-    const api = entry.api!;
-    entry.cancel?.(); entry.cancel = null;
-    if (!await part(serverId, entry, "providers", async () => readProviders(await api.providers.snapshot()))) return;
-    const read = entry.value.providers;
-    if (entry.cancel || entry.checks >= CHECKS || read.state !== "ready" || !read.value.some(item => item.state === "loading")) return;
+  /** When a part just read is read again by itself: one that failed, or providers the host is still checking. Null: not at all. */
+  function pause(entry: Entry, key: Key): number | null {
+    const reads = entry.reads[key], { providers } = entry.value;
+    if (entry.value[key].state === "failed") return Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** reads.failed++);
+    reads.failed = 0;
+    if (key !== "providers" || entry.checks >= CHECKS || providers.state !== "ready" || !providers.value.some(item => item.state === "loading")) return null;
     entry.checks++;
-    entry.cancel = later(() => { entry.cancel = null; void providers(serverId, entry); }, CHECK_AGAIN_MS);
+    return CHECK_AGAIN_MS;
   }
   function readAll(serverId: string, entry: Entry) {
-    const api = entry.api!;
     entry.checks = 0;
-    void providers(serverId, entry);
-    void part(serverId, entry, "plugins", async () => readPlugins(await api.config.get()));
-    void part(serverId, entry, "usage", async () => readUsage(await api.providers.listUsage()));
+    keys.forEach(key => { entry.reads[key].failed = 0; void read(serverId, entry, key); });
+  }
+  /** Whether the app lends another API for this host than at the last look. While it lends none the reads fail and say why. */
+  function switched(serverId: string, entry: Entry): boolean {
+    const before = entry.api;
+    try { entry.api = deps.client(serverId); } catch { return false; }
+    return entry.api !== before;
   }
   function drop(serverId: string) {
-    entries.get(serverId)?.cancel?.();
+    const entry = entries.get(serverId);
+    if (entry) keys.forEach(key => entry.reads[key].cancel?.());
     return entries.delete(serverId);
-  }
-  /** Whether the host's entry changed. */
-  function attach(serverId: string): boolean {
-    const known = entries.get(serverId);
-    let api: InventoryApi;
-    try { api = deps.client(serverId); }
-    catch (error) {
-      const failed = { state: "failed", error: message(error) } as const;
-      if (known && !known.api && known.value.plugins.state === "failed" && known.value.plugins.error === failed.error) return false;
-      drop(serverId);
-      entries.set(serverId, { api: null, value: { providers: failed, plugins: failed, usage: failed }, cancel: null, checks: 0, asked: {} });
-      return true;
-    }
-    if (known?.api === api) return false;
-    drop(serverId);
-    const entry: Entry = { api, value: { providers: loading, plugins: loading, usage: loading }, cancel: null, checks: 0, asked: {} };
-    entries.set(serverId, entry);
-    readAll(serverId, entry);
-    return true;
   }
   return {
     getSnapshot: () => snapshot,
@@ -96,11 +94,20 @@ export function createHostInventories(deps: HostInventoriesDeps): HostInventorie
       const wanted = new Set(serverIds);
       let changed = false;
       [...entries.keys()].forEach(serverId => { if (!wanted.has(serverId) && drop(serverId)) changed = true; });
-      wanted.forEach(serverId => { if (attach(serverId)) changed = true; });
+      wanted.forEach(serverId => {
+        const known = entries.get(serverId);
+        if (known) { if (switched(serverId, known)) readAll(serverId, known); return; }
+        const reads = (): Reads => ({ turn: 0, failed: 0, cancel: null });
+        const entry: Entry = { api: null, value: { providers: { state: "loading" }, usage: { state: "loading" } }, reads: { providers: reads(), usage: reads() }, checks: 0 };
+        entries.set(serverId, entry);
+        switched(serverId, entry);
+        readAll(serverId, entry);
+        changed = true;
+      });
       if (changed) publish();
     },
     refresh() {
-      [...entries].forEach(([serverId, entry]) => { if (entry.api) readAll(serverId, entry); });
+      entries.forEach((entry, serverId) => { switched(serverId, entry); readAll(serverId, entry); });
     },
   };
 }

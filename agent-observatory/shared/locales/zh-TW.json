@@ -3204,21 +3204,20 @@
   },
   "coreHostCompare": {
     "views": "檢視",
-    "sessions": "工作階段",
+    "sessions": "對話",
     "compare": "設定",
     "needYou": "需要處理：{count}",
     "running": "執行中：{count}",
     "online": "線上",
     "providers": "供應商",
-    "plugins": "外掛",
     "usage": "額度",
+    "usageOff": "在這台主機上已關閉",
     "notSetUp": "已關閉或未安裝：{names}",
     "none": "無",
     "reading": "讀取中…",
     "unknown": "未知",
     "readFailed": "讀取失敗",
     "nothingKnown": "沒有連線，所以對它一無所知。",
-    "pluginCount": "啟用：{on} · 已安裝：{count}",
     "usageLine": "{provider} · {window}",
     "differences": "差異",
     "onlyDifferences": "只看差異",
@@ -3228,11 +3227,9 @@
     "error": "錯誤",
     "unavailable": "無法使用",
     "disabled": "已關閉",
-    "on": "已啟用",
-    "off": "已停用",
     "missing": "缺少",
     "inCell": "{name}，{host}：{state}",
-    "note": "唯讀。Paseo 不向外掛提供主機版本與外掛版本，因此不做比較。"
+    "note": "唯讀。不比較主機的版本與外掛。"
   },
   "kitText": {
     "listSeparator": "、"

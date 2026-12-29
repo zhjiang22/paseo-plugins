@@ -151,6 +151,9 @@
   "errors": {
     "agentUnreadable": "Could not read this agent: {error}",
     "agentMissing": "This agent no longer exists.",
+    "agentOutside": "This account cannot see this agent.",
+    "placeOutside": "This account cannot start an agent in this conversation's workspace.",
+    "lacksPermission": "This account cannot do this: it lacks {permissions}.",
     "nothingToMove": "This agent has no conversation yet, so there is nothing to hand over.",
     "chooseTarget": "Choose a provider to continue on (or set a partner for this provider in the settings).",
     "unknownTarget": "No provider is called “{target}”.",

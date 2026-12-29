@@ -331,15 +331,21 @@ async function switchBack(run: Run): Promise<MoveOutcome> {
 
 // --- native: the target provider continues the same session --------------------------------------------------------------
 
-/** An active agent on `provider` that already holds `sessionId` (an earlier move that could not archive its source). */
-async function findHolder(paseo: PaseoLike, provider: string, sessionId: string): Promise<AgentLike | null> {
+/** Every active agent, read a page at a time. */
+export async function* activeAgents(paseo: PaseoLike): AsyncGenerator<AgentLike> {
   let cursor: string | undefined;
   for (let page = 0; page < 50; page++) {
     const result = await paseo.agents.list({ filter: { includeBackground: true }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
-    const found = result.entries.map((entry) => entry.agent).find((agent) => agent.provider === provider && agent.persistence?.sessionId === sessionId && !agent.archivedAt);
-    if (found) return found;
-    if (!result.pageInfo?.hasMore || !result.pageInfo.nextCursor) return null;
+    for (const { agent } of result.entries) yield agent;
+    if (!result.pageInfo?.hasMore || !result.pageInfo.nextCursor) return;
     cursor = result.pageInfo.nextCursor;
+  }
+}
+
+/** An active agent on `provider` that already holds `sessionId` (an earlier move that could not archive its source). */
+async function findHolder(paseo: PaseoLike, provider: string, sessionId: string): Promise<AgentLike | null> {
+  for await (const agent of activeAgents(paseo)) {
+    if (agent.provider === provider && agent.persistence?.sessionId === sessionId && !agent.archivedAt) return agent;
   }
   return null;
 }

@@ -6,6 +6,11 @@ import { z } from "zod";
 import { insightClaimsReportSchema, insightReportSchema, listInsightModels, listInsightRunners } from "../shared/insights";
 import { suggestionReportSchema } from "../shared/insight-overview";
 import { recapOutputSchema } from "../server/recap-prompt";
+import { bindTranslator, createTranslator } from "../shared/i18n";
+import en from "../shared/locales/en.json";
+import kitEn from "../shared/locales/kit/en.json";
+import zh from "../shared/locales/zh-CN.json";
+import kitZh from "../shared/locales/kit/zh-CN.json";
 import { InsightReportError, extractInsightJson } from "../server/insight-analysis";
 import { BUILTIN_INSIGHT_RUNNER, INSIGHT_PERMISSION_MESSAGE, InsightRunnerRegistry, NO_RUNNER_ERROR, cleanupInsightAgents, filterInsightFeatures, insightAnalysisMode, isInsightAgent, plainJsonPrompt, refusesOutputSchema, runPaseoStructured, type InsightRunnerPlan, type PaseoStructuredRunOptions } from "../server/insight-runner";
 
@@ -107,6 +112,56 @@ test("right after the daemon starts, the registry waits for provider discovery i
   await assert.rejects(new InsightRunnerRegistry(stuck, { findBinary: async () => null }).resolve({ kind: "auto" }));
 });
 
+/** A registry whose config reads the test answers one by one, in the order they reached the daemon. */
+function answeredCatalog() {
+  let now = 0;
+  const reads: { answer(): void; fail(message: string): void }[] = [];
+  const paseo = { config: { get: () => new Promise((resolve, reject) => { reads.push({ answer: () => resolve({ config: { providers: {}, agentProfiles: [] } }), fail: message => reject(new Error(message)) }); }) },
+    providers: { snapshot: async () => ({ entries: [entry("fake", { label: `Fake ${reads.length}` })] }) } } as unknown as PaseoApi;
+  const registry = new InsightRunnerRegistry(paseo, { now: () => now, findBinary: async () => null });
+  /** The runner's label, which names the read it comes from, or the error. */
+  const ask = () => registry.resolve({ kind: "provider", provider: "fake", model: null, thinkingOptionId: null }).then(plan => plan.info.label, (error: Error) => error.message);
+  return { reads, ask, tick(value: number) { now = value; } };
+}
+
+test("a failed catalog read is not kept: those waiting for it share the error, the next call reads again (#86)", async () => {
+  const f = answeredCatalog(), waiting = [f.ask(), f.ask()];
+  assert.equal(f.reads.length, 1, "one read for both");
+  f.reads[0]!.fail("Daemon client closed");
+  const errors = await Promise.all(waiting);
+  assert.match(errors[0]!, /Daemon client closed/); assert.equal(errors[1], errors[0]);
+  // At once, on the same clock: a retry is a read of its own, and what it finds is kept for a minute as before.
+  const again = f.ask(); assert.equal(f.reads.length, 2);
+  f.reads[1]!.answer(); assert.match(await again, /^Fake 2/);
+  f.tick(59_999); assert.match(await f.ask(), /^Fake 2/); assert.equal(f.reads.length, 2);
+  f.tick(60_000); const later = f.ask(); assert.equal(f.reads.length, 3); f.reads[2]!.answer(); assert.match(await later, /^Fake 3/);
+});
+
+test("a catalog read that fails after a newer one has started leaves the newer one in place (#86)", async () => {
+  const f = answeredCatalog(), old = f.ask();
+  bindTranslator(createTranslator("en", [en, kitEn]));
+  try {
+    const newer = f.ask(); assert.equal(f.reads.length, 2, "the runners are read again in the new language");
+    f.reads[0]!.fail("too late"); assert.match(await old, /too late/);
+    // Still under way: joined, not started a third time. Then kept.
+    const joined = f.ask(); assert.equal(f.reads.length, 2); f.reads[1]!.answer();
+    for (const label of [await newer, await joined, await f.ask()]) assert.match(label, /^Fake 2/);
+  } finally { bindTranslator(createTranslator("zh-CN", [zh, kitZh])); }
+});
+
+test("a daemon that does not answer is asked once per 12 s however often the runner is asked for, and again after that (#86)", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = answeredCatalog();
+  for (let round = 1; round <= 3; round++) {
+    const polls = [f.ask()];
+    for (let second = 0; second < 12; second += 2) { polls.push(f.ask()); assert.equal(f.reads.length, round); t.mock.timers.tick(2_000); }
+    const answers = await Promise.all(polls);
+    assert.deepEqual([...new Set(answers)].length, 1); assert.doesNotMatch(answers[0]!, /^Fake/);
+  }
+  // The late answer of a read given up on changes nothing; the first read the daemon answers does.
+  f.reads[0]!.answer(); const next = f.ask(); assert.equal(f.reads.length, 4); f.reads[3]!.answer(); assert.match(await next, /^Fake 4/);
+});
+
 test("runner registry retains unavailable profiles and cautions providers without read-only access", async () => {
   const f = catalogFixture([entry("disabled"), entry("error", { status: "error", error: "登录失效" }), entry("unavailable", { status: "unavailable" }), entry("default", { modes: [mode("default", { colorTier: "safe" })] })],
     [{ id: "disabled", name: "Disabled", provider: "disabled" }, { id: "missing", name: "Missing", provider: "missing" }, { id: "error", name: "Error", provider: "error" }], {}, { disabled: { enabled: false } });
@@ -148,12 +203,11 @@ test("runner models resolve compact thinking sets and put defaults first within 
   const plan = await f.registry.resolve({ kind: "provider", provider: "compact", model: null, thinkingOptionId: null }); assert.equal(plan.model, "m159"); assert.equal(plan.effort, "high");
 });
 
-test("runner registry caches catalog failures and returns a Chinese error", async () => {
-  let requests = 0, now = 0;
+test("a runner registry tells of a catalog failure in Chinese, on every call that meets one", async () => {
+  let requests = 0;
   const paseo = { config: { get: async () => { requests++; throw new Error("offline"); } }, providers: { snapshot: async () => ({ entries: [] }) } } as unknown as PaseoApi;
-  const registry = new InsightRunnerRegistry(paseo, { now: () => now, findBinary: async () => null });
-  await assert.rejects(registry.runners(), /无法读取分析执行器列表.*offline/); await assert.rejects(registry.models("a"), /无法读取分析执行器列表/); assert.equal(requests, 1);
-  now = 60_000; await assert.rejects(registry.runners(), /无法读取分析执行器列表/); assert.equal(requests, 2);
+  const registry = new InsightRunnerRegistry(paseo, { now: () => 0, findBinary: async () => null });
+  await assert.rejects(registry.runners(), /无法读取分析执行器列表.*offline/); await assert.rejects(registry.models("a"), /无法读取分析执行器列表.*offline/); assert.equal(requests, 2);
 });
 
 test("full catalog models inherit missing thinking options from their compact counterpart", async () => {

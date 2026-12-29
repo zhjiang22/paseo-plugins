@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getInsightReport, listInsightJobs, startInsight, type InsightJob, type InsightListState, type InsightReport, type InsightRunner, type InsightSettings } from "../shared/insights";
+import { getInsightReport, listInsightJobs, startInsight, updateInsightSettings, type InsightJob, type InsightListState, type InsightReport, type InsightRunner, type InsightSettings } from "../shared/insights";
 import { getInsightSuggestions, startInsightSuggestions, type SuggestionJob, type SuggestionReport } from "../shared/insight-overview";
 import type { SessionTrajectory } from "../shared/trajectory";
 import type { PaseoApi } from "../server/paseo-types";
@@ -364,6 +364,28 @@ test("a create refused for its output schema is made once more without it, in th
       const job = await host.call<SuggestionJob>(startInsightSuggestions, { days: 7, runner: FAKE() }, older ? own.api : daemon().api), done = await f.suggestionEnd(job.id);
       assert.equal(done.status, "completed", done.error ?? "");
       assert.deepEqual([own.creates, own.helpers.length], [["workspace-old1", "workspace-old1"], 1], "one helper");
+    } finally { await f.close(); }
+  }
+});
+
+test("one failed runner read fails one job: the next one, on the same client, reads again (#86)", async () => {
+  for (const older of [false, true]) {
+    const own = daemon(), config = (own.api as unknown as { config: { get(): Promise<unknown> } }).config, read = config.get;
+    let reads = 0, failing = true;
+    config.get = async () => { reads++; if (failing) throw new Error("Daemon client closed"); return read(); };
+    const host = pluginHost(older ? undefined : own.api), f = await insights(host), app = older ? own.api : daemon().api;
+    own.gate.resolve();
+    try {
+      const report = async (agentId: string) => f.reportEnd((await host.call<InsightJob>(startInsight, { agentId, mode: "incremental", runner: FAKE() }, app)).id);
+      const failed = await report("a"); assert.equal(failed.status, "failed"); assert.match(failed.error ?? "", /Daemon client closed/);
+      // The page's poll asks for the runner's name and whether it can run: one read, also while none is kept.
+      await host.call(updateInsightSettings, { runner: FAKE() }, app); reads = 0;
+      const list = () => host.call<InsightListState>(listInsightJobs, {}, app);
+      assert.equal((await list()).available, false); assert.equal(reads, 1, "one read per poll"); await list(); assert.equal(reads, 2);
+      failing = false; // The clock of this test stands still, so a kept failure would still count as fresh.
+      const done = await report("a"); assert.deepEqual([done.status, done.error], ["completed", null]);
+      const suggested = await f.suggestionEnd((await host.call<SuggestionJob>(startInsightSuggestions, { days: 7, runner: FAKE() }, app)).id);
+      assert.deepEqual([suggested.status, suggested.error, (await list()).available, reads], ["completed", null, true, 3], "and a good read is shared by all of them");
     } finally { await f.close(); }
   }
 });

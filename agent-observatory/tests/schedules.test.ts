@@ -584,6 +584,11 @@ test("failure counts split ordinary runs from heartbeats and reuse a recent buil
     const index = f.make();
     assert.deepEqual(await index.failures(NOW - 86_400_000), { runs: 1, heartbeats: 1 });
     assert.deepEqual(await index.failures(0), { runs: 2, heartbeats: 1 });
+    // For a caller who may not see every schedule (Paseo 0.23): only theirs, asked for when there is a failure at all.
+    let asked = 0; const only = (...ids: string[]) => async () => { asked++; return new Set(ids); };
+    assert.deepEqual(await index.failures(0, 0, only("hb")), { runs: 0, heartbeats: 1 });
+    assert.deepEqual(await index.failures(0, 0, only("s1")), { runs: 2, heartbeats: 0 }); assert.equal(asked, 2);
+    assert.deepEqual(await index.failures(NOW, 0, only()), { runs: 0, heartbeats: 0 }); assert.equal(asked, 2);
     await f.write("s1", schedule("s1", { runs: [...runs, failed("f-10m", NOW - 600_000)] }));
     assert.deepEqual(await index.failures(NOW - 86_400_000, 60_000), { runs: 1, heartbeats: 1 }, "a build at most a minute old is reused");
     f.advance(61_000);

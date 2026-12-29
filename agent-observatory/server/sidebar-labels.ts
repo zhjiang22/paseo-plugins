@@ -5,6 +5,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { AttentionPhase } from "../shared/attention";
 import { getSidebarLabelStatus, type SidebarLabelStatus } from "../shared/alerts";
 import { t, type MessageId } from "../shared/text";
+import type { CallerAccess } from "./caller-access";
 import { ensurePrivateDirectory } from "./paseo-home";
 import type { PaseoApi } from "./paseo-types";
 import { bridgeErrorCode, type ProviderBridge } from "./provider-subagents";
@@ -154,6 +155,8 @@ export class SidebarLabels {
   private readonly applied = new Map<string, AttentionPhase | null>();
   private state: SidebarLabelStatus["state"] = "off";
   private error: string | null = null;
+  /** The workspace `error` is about, when it is about one. */
+  private errorAt: string | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private interval: ReturnType<typeof setInterval> | null = null;
   private running: Promise<void> | null = null;
@@ -225,17 +228,19 @@ export class SidebarLabels {
     this.timer = setTimeout(() => { this.timer = null; void this.pass(); }, delay);
     this.timer.unref?.();
   }
-  status(): SidebarLabelStatus {
-    const labels = Object.values(this.owned.labels).reduce((sum, names) => sum + names.length, 0), pins = Object.keys(this.owned.pins).length;
+  /** `theirs`: counts these workspaces only, for a caller who may not see every session. */
+  status(theirs?: ReadonlySet<string>): SidebarLabelStatus {
+    const shown = (workspaceId: string) => !theirs || theirs.has(workspaceId);
+    const labels = Object.entries(this.owned.labels).reduce((sum, [id, names]) => shown(id) ? sum + names.length : sum, 0), pins = Object.keys(this.owned.pins).filter(shown).length;
     // The ownership file cannot be written: shown until a write works again (nothing new is written to the host meanwhile).
     if (this.settings.labels && this.persistError) return { state: "error", labels, pins, error: t("alertsLabels.persistFailed", { reason: this.persistError }) };
-    return { state: this.state, labels, pins, error: this.error };
+    return { state: this.state, labels, pins, error: this.errorAt === null || shown(this.errorAt) ? this.error : null };
   }
 
   /** One pass: bring changed workspaces to their reason's label (or clean up while off). Exposed for tests. */
   pass(): Promise<void> {
     if (this.running) { this.again = true; return this.running; }
-    this.running = this.passNow().catch(error => { this.state = this.settings.labels ? "error" : "off"; this.error = describe(error); }).finally(() => {
+    this.running = this.passNow().catch(error => { this.state = this.settings.labels ? "error" : "off"; this.error = describe(error); this.errorAt = null; }).finally(() => {
       this.running = null;
       if (this.again && !this.closed) { this.again = false; this.poke(); }
     });
@@ -281,7 +286,7 @@ export class SidebarLabels {
         if (isPersistFailure(error)) return;
         if (gone(error)) { this.forget(workspaceId); await this.save(); continue; }
         if (unsupported(error)) { this.state = "unsupported"; return; }
-        this.error = describe(error);
+        this.error = describe(error); this.errorAt = workspaceId;
         this.options.log?.(`sidebar labels: ${workspaceId}: ${this.error}`);
       }
     }
@@ -398,6 +403,6 @@ export class SidebarLabels {
 }
 
 /** `observatory.alerts.labels`: what the settings show next to the switch. */
-export function registerSidebarLabels(server: Pick<PluginServerContext, "handle">, labels: SidebarLabels): void {
-  server.handle(getSidebarLabelStatus, () => labels.status());
+export function registerSidebarLabels(server: Pick<PluginServerContext, "handle">, labels: SidebarLabels, access: Pick<CallerAccess, "of">): void {
+  server.handle(getSidebarLabelStatus, async (_input, context) => labels.status(await access.of(context)?.workspaces()));
 }

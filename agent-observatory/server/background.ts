@@ -4,6 +4,8 @@ import { getBackground, type BackgroundAgent, type BackgroundResponse } from "..
 import type { ProviderBridge } from "./provider-subagents";
 import { contentRevision } from "./revision";
 import type { StatsDirectory } from "./stats-directory";
+import { ownClient } from "./own-client";
+import { CallerAccess } from "./caller-access";
 
 type RunStatus = "running" | "completed" | "failed" | "canceled";
 /** `since` is the current run's start; `exact` when a restart was seen live rather than estimated from `createdAt`. */
@@ -207,8 +209,9 @@ export class BackgroundTracker {
     return agents.sort((a, b) => a.agentId.localeCompare(b.agentId));
   }
 
-  read(input: { revision?: string } = {}): BackgroundResponse {
-    const agents = this.snapshot(), revision = contentRevision([this.live, agents]);
+  /** `theirs`: only these parents, for a caller who may not see every session. */
+  read(input: { revision?: string } = {}, theirs?: ReadonlySet<string>): BackgroundResponse {
+    const known = this.snapshot(), agents = theirs ? known.filter(agent => theirs.has(agent.agentId)) : known, revision = contentRevision([this.live, agents]);
     if (input.revision === revision) return { mode: "unchanged", unchanged: true, revision };
     return { mode: "full", unchanged: false, revision, available: this.live, agents };
   }
@@ -228,16 +231,18 @@ export function settleWithin(work: Promise<unknown>, ms: number): Promise<void> 
 }
 
 /** 后台执行中 for the session list (`observatory.background.get`) and the 看板 counts. */
-export function registerBackground(server: PluginServerContext, { directory, bridge }: { directory: StatsDirectory; bridge: Pick<ProviderBridge, "request"> }) {
+export function registerBackground(server: PluginServerContext, { directory, bridge, access = new CallerAccess(server) }: { directory: StatsDirectory; bridge: Pick<ProviderBridge, "request">; access?: CallerAccess }) {
+  const own = ownClient(server);
   const tracker = new BackgroundTracker(async parentAgentId => {
     const payload = await bridge.request({ type: "agent.provider_subagents.list.request", parentAgentId }, "agent.provider_subagents.list.response");
     return Array.isArray(payload.subagents) ? payload.subagents as ListedSubagent[] : [];
   });
-  server.handle(getBackground, async (input, { paseo }) => {
-    await settleWithin(tracker.attach(paseo), 2_000);
-    await directory.refresh(paseo);
+  server.handle(getBackground, async (input, context) => {
+    // The stream outlives the call: the plugin's own client where it has one. It reports every session's subagents.
+    await settleWithin(tracker.attach(own ?? context.paseo), 2_000);
+    await directory.refresh(context.paseo);
     await settleWithin(tracker.sync(directory.agents, directory.refreshedAt), 4_000);
-    return tracker.read(input);
+    return tracker.read(input, await access.of(context)?.sessions(tracker.snapshot().map(agent => agent.agentId)));
   });
   return { tracker, async close() { await tracker.close(); } };
 }

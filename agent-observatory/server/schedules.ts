@@ -582,12 +582,17 @@ export class ScheduleIndex {
     return input.revision === revision ? { mode: "unchanged", unchanged: true, revision } : { mode: "full", unchanged: false, revision, generatedAt: new Date(this.now()).toISOString(), ...body };
   }
 
-  /** Failed runs of live schedules that started at or after `sinceMs`, ordinary schedules (unacknowledged only) and heartbeats apart. */
-  async failures(sinceMs: number, maxAgeMs = 0): Promise<{ runs: number; heartbeats: number }> {
+  /**
+   * Failed runs of live schedules that started at or after `sinceMs`, ordinary schedules (unacknowledged only) and heartbeats apart.
+   * `theirs`: only those of these schedules, asked for when there is a failure at all.
+   */
+  async failures(sinceMs: number, maxAgeMs = 0, theirs?: () => Promise<ReadonlySet<string>>): Promise<{ runs: number; heartbeats: number }> {
     const base = await this.recent(maxAgeMs);
     const counts = { runs: 0, heartbeats: 0 };
-    for (const row of base.rows) {
-      if (row.source !== "schedule" || row.status !== "failed" || (parseTime(row.startedAt) || parseTime(row.scheduledFor)) < sinceMs) continue;
+    const failed = base.rows.filter(row => row.source === "schedule" && row.status === "failed" && (parseTime(row.startedAt) || parseTime(row.scheduledFor)) >= sinceMs);
+    const only = theirs && failed.length ? await theirs() : null;
+    for (const row of failed) {
+      if (only && !only.has(row.scheduleId)) continue;
       if (row.kind === "heartbeat") counts.heartbeats++;
       else if (!this.acknowledged(row)) counts.runs++;
     }
@@ -983,8 +988,8 @@ export class ScheduleRecorder {
 export interface ScheduleModule {
   /** Record soon (2 s debounce). Call it when an Agent's turn starts or ends; Agents no live schedule points at cost nothing. */
   nudge(agentId?: string): void;
-  /** Failed runs of ordinary schedules (heartbeats apart) that started at or after `sinceMs`. */
-  failuresSince(sinceMs: number): Promise<number>;
+  /** Failed runs of ordinary schedules (heartbeats apart) that started at or after `sinceMs`; `theirs`: only of these schedules. */
+  failuresSince(sinceMs: number, theirs?: () => Promise<ReadonlySet<string>>): Promise<number>;
   /** Failed heartbeat runs that started at or after `sinceMs`. */
   heartbeatFailuresSince(sinceMs: number): Promise<number>;
   /** Plugin stop / reload: stops the recorder, then saves pending ledger changes. */
@@ -1007,7 +1012,7 @@ export function registerSchedules(server: PluginServerContext, dependencies: { d
   recorder.start();
   return {
     nudge: agentId => recorder.nudge(agentId),
-    failuresSince: async sinceMs => (await index.failures(sinceMs, maxAge())).runs,
+    failuresSince: async (sinceMs, theirs) => (await index.failures(sinceMs, maxAge(), theirs)).runs,
     heartbeatFailuresSince: async sinceMs => (await index.failures(sinceMs, maxAge())).heartbeats,
     async close() { await recorder.close(); await index.close(); },
   };

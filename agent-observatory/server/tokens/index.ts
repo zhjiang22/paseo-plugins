@@ -32,8 +32,11 @@ export function registerTokens(server: PluginServerContext, deps: { directory: S
   // Not waited for, so it can outlive the call that asked; it reads the provider config only, which stays on the server.
   const discover = (paseo: PaseoApi) => { void store.discover(own ?? paseo); };
   server.handle(getTokens, (input, { paseo }) => { deps.zones?.note(input.timeZone); discover(paseo); return store.read(input, paseo); });
-  server.handle(getTokenLive, (input, { paseo }) => {
-    deps.zones?.note(input.timeZone); void deps.directory.refresh(paseo); discover(paseo);
+  server.handle(getTokenLive, async (input, { paseo }) => {
+    deps.zones?.note(input.timeZone); discover(paseo);
+    const walk = deps.directory.refresh(paseo);
+    // Where a call's client closes with it, the walk it started has to end first: cut short, no one gets another for a minute.
+    if (own) await walk;
     return buildTokenLive(store.data, input, Date.now(), deps.directory);
   });
   return { source: new LocalTokenCallSource(store.ingester, store.initialized, { sources: digestTokenSources() }), discover, close: () => store.close() };

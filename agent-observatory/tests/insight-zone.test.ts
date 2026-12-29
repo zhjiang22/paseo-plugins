@@ -133,7 +133,8 @@ test("background suggestions use the zone a device reported last; without one th
 test("registerInsights passes the clock through: the overview's zone and a manual suggestion's", async () => {
   const handlers = new Map<string, (input: unknown, context: { paseo: PaseoApi }) => Promise<unknown>>();
   const server = { handle: (contract: { name: string }, handler: never) => { handlers.set(contract.name, handler); }, on: () => () => {} };
-  const remove = registerInsights(server as never, { zone: () => "America/New_York" });
+  const directory = await mkdtemp(join(tmpdir(), "insight-zone-registration-"));
+  const remove = registerInsights(server as never, { directory, zone: () => "America/New_York" });
   try {
     // The registered manager runs on the real clock: send the offset US/Pacific has right now, as a device there would.
     const offset = Math.round(deviceZone("US/Pacific", null, Date.now())!.offsetAt(Date.now()) / 60_000);
@@ -143,5 +144,8 @@ test("registerInsights passes the clock through: the overview's zone and a manua
     assert.ok(startInsightSuggestions.input.safeParse({ days: 7 }).success, "older clients still send no clock");
     const queued = await handlers.get(startInsightSuggestions.name)!(startInsightSuggestions.input.parse({ days: 7 }), { paseo }) as SuggestionJob;
     assert.equal(queued.window.timeZone, "America/New_York", "a client without a clock falls back to the zone reported last");
-  } finally { await remove(); }
+  } finally {
+    try { await remove(); }
+    finally { await rm(directory, { recursive: true, force: true }); }
+  }
 });

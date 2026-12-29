@@ -1,7 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "../server/paseo-types";
 
-type Handler = (input: never, context: { paseo: PaseoApi }) => unknown;
+type Handler = (input: never, context: { paseo: PaseoApi; account?: { permissions: readonly string[] } }) => unknown;
 type Api = Record<string, unknown>;
 
 /**
@@ -39,11 +39,12 @@ export function pluginHost(own?: PaseoApi) {
     handle: (contract: { name: string }, handler: Handler) => { handlers.set(contract.name, handler); },
     on: (name: string, handler: Handler) => { hooks.set(name, [...(hooks.get(name) ?? []), handler]); return () => {}; } } as unknown as PluginServerContext;
   /** One RPC of an app whose user reaches the daemon as `api`; `used`: what the handler asked of that client. */
-  const call = async <T = unknown>(contract: { name: string }, input: unknown, api: object, options: { hidden?: readonly string[]; used?: string[] } = {}): Promise<T> => {
+  const call = async <T = unknown>(contract: { name: string }, input: unknown, api: object, options: { hidden?: readonly string[]; used?: string[]; permissions?: readonly string[] } = {}): Promise<T> => {
     const handler = handlers.get(contract.name)!;
     if (!own) return await handler(input as never, { paseo: api as PaseoApi }) as T;
     const caller = callerClient(api, options.hidden);
-    try { return await handler(input as never, { paseo: caller.paseo }) as T; }
+    const account = { permissions: options.permissions ?? ["daemon.manage", "workspace.read", "workspace.write"] };
+    try { return await handler(input as never, { paseo: caller.paseo, account }) as T; }
     finally { caller.close(); options.used?.push(...caller.used); }
   };
   return { server, hooks, call };

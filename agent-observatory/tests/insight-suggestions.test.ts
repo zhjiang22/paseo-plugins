@@ -376,3 +376,18 @@ test("suggestion storage recovers valid entries and preserves malformed original
     assert.equal(await readFile(join(directory, "insight-suggestions.json.backup"), "utf8"), "{broken again");
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+
+test("caller-scoped context keeps closed actions only when every cited report is verifiable", () => {
+  const reports = [job("a"), job("b", -day)];
+  const evidence = { R1: evidenceOf("a", null), R2: evidenceOf("b", null) };
+  const action = suggestions().actions[0];
+  const history: SuggestionJob[] = [{ ...suggestionJob("h", -day, { evidence, report: { ...suggestions(), actions: [
+    { ...action, id: "known", title: "可核准", evidence: ["R1"] },
+    { ...action, id: "unknown", title: "引用不可核", evidence: ["R1", "R99"] },
+    { ...action, id: "outside", title: "来源不可见", evidence: ["R2"] },
+  ] }, feedback: { known: { status: "done", updatedAt: at(-60_000) }, unknown: { status: "done", updatedAt: at(-120_000) }, outside: { status: "dismissed", updatedAt: at(-180_000) } } }) }];
+  const value = collectSuggestionContext(reports, 7, now, null, history, { history: new Set(["a"]) });
+  assert.deepEqual(value.earlier.map(item => item.title), ["可核准"]);
+  assert.deepEqual(value.earlier[0]!.evidence, ["R1"]);
+});

@@ -2496,7 +2496,9 @@
     "m062": "The analysis task does not exist or is outside the retention window",
     "m063": "Analysis canceled",
     "m064": "Plugin closed. Analysis canceled",
-    "m065": "Plugin closed. Suggestions canceled"
+    "m065": "Plugin closed. Suggestions canceled",
+    "m066": "No usable workspace was found among the report sessions for suggestions. Choose another runner in \"Analysis settings\"",
+    "m067": "This account cannot start insights: it needs workspace.write and daemon.manage"
   },
   "serverPreferences": {
     "m001": "Saved preferences could not be read. A backup of the damaged file will be kept on the next save.",

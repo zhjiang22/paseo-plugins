@@ -238,7 +238,9 @@ export class InsightManager {
     await this.ready; await this.refreshBinary();
     const relevant = this.jobs.filter(job => !agentId || job.agentId === agentId);
     const due = [...this.autoDue].filter(([id]) => !agentId || id === agentId);
-    const content = { settings: this.settings, runnerLabel: await this.runnerLabel(), jobs: relevant.map(job => summarizeInsight(this.decorate(job))), persistenceError: this.storage.error ?? this.suggestionStorage.error, available: await this.available(),
+    // Together, so that a poll asks the daemon once even while its answer fails and is not kept.
+    const [runnerLabel, available] = await Promise.all([this.runnerLabel(), this.available()]);
+    const content = { settings: this.settings, runnerLabel, jobs: relevant.map(job => summarizeInsight(this.decorate(job))), persistenceError: this.storage.error ?? this.suggestionStorage.error, available,
       activeCount: relevant.filter(job => ACTIVE.has(job.status)).length, nextScheduledAt: due.length ? new Date(Math.min(...due.map(([, at]) => at))).toISOString() : null };
     // A content revision (a 48-bit integer): turn activity of Agents without reports and other
     // scopes no longer resend the list, while any visible change still does.

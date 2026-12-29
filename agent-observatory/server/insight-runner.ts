@@ -113,10 +113,15 @@ export class InsightRunnerRegistry {
   constructor(private readonly paseo: PaseoApi, options: InsightRunnerRegistryOptions = {}) {
     this.now = options.now ?? Date.now; this.cacheMs = Math.max(60_000, options.cacheMs ?? 60_000); this.findBinary = options.findBinary ?? findGrokBinary;
   }
+  /**
+   * Kept for a minute once read. A failed or timed-out read is dropped as it fails: everyone waiting for it gets the error, the next
+   * call reads again (#86: every job runs on one client, so a kept failure failed all of them for that minute). While a read is
+   * under way it is the only one, so a daemon that does not answer is asked at most once per 12 s.
+   */
   private catalog(): Promise<Catalog> {
     const textKey = `${translator().language}:${translator().hash}`;
     if (!this.catalogCache || this.catalogCache.textKey !== textKey || this.now() - this.catalogCache.at >= this.cacheMs) {
-      const promise = catalogRequest(Promise.all([this.paseo.config.get(), this.providerSnapshot()])).then(([{ config }, snapshot]) => {
+      const promise: Promise<Catalog> = catalogRequest(Promise.all([this.paseo.config.get(), this.providerSnapshot()])).then(([{ config }, snapshot]) => {
         const entries = snapshot.entries.length ? snapshot.entries : (snapshot.compactSnapshot?.entries ?? []);
         return { profiles: (config.agentProfiles ?? []).filter(profile => validId(profile.id, 200)), entries: entries.filter(entry => validId(entry.provider, 120)).map(entry => {
           const compact = snapshot.compactSnapshot?.entries.find(candidate => candidate.provider === entry.provider);
@@ -126,7 +131,11 @@ export class InsightRunnerRegistry {
             status: entry.status, error: entry.error ? safeError(entry.error) : null, modes: entry.modes ?? compact?.modes ?? [], models: normalizeModels(full, snapshot),
             extends: validId((config.providers?.[entry.provider] as { extends?: unknown } | undefined)?.extends as string | undefined, 120) ?? null };
         }) };
-      }).catch(error => { throw new Error(t("serverInsightRunner.m011", { value1: safeError(error) })); });
+      }).catch(error => {
+        // Only this read: a change of language may have started a newer one meanwhile.
+        if (this.catalogCache?.promise === promise) this.catalogCache = null;
+        throw new Error(t("serverInsightRunner.m011", { value1: safeError(error) }));
+      });
       this.catalogCache = { at: this.now(), promise, textKey };
     }
     return this.catalogCache.promise;

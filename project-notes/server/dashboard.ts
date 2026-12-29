@@ -20,13 +20,15 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, message: string)
 /**
  * Paseo project list shared by every RPC. `project.update` events invalidate it immediately;
  * the TTL covers events missed while the plugin session reconnects.
+ * `shared: false` keeps and shares nothing: from Paseo 0.23 each RPC has the caller's own client, which lists only the projects
+ * that caller may see, and a subscription on it ends with the RPC without a word. A list costs the host a few milliseconds.
  */
 export class ProjectDirectory {
   private value: { at: number; projects: PaseoProject[] } | null = null;
   private pending: Promise<PaseoProject[]> | null = null;
   private generation = 0;
   private unsubscribe: (() => void) | null = null;
-  constructor(private readonly options: { ttlMs?: number; timeoutMs?: number; now?: () => number } = {}) {}
+  constructor(private readonly options: { ttlMs?: number; timeoutMs?: number; now?: () => number; shared?: boolean } = {}) {}
   private watch(paseo: Paseo) {
     if (this.unsubscribe) return;
     try { this.unsubscribe = paseo.projects.subscribe(() => this.invalidate()); }
@@ -35,19 +37,23 @@ export class ProjectDirectory {
   invalidate() { this.generation++; this.value = null; this.pending = null; }
   /** `fresh` bypasses the cache (launch validation). A failed refresh falls back to the last list. */
   list(paseo: Paseo, fresh = false): Promise<PaseoProject[]> {
+    if (this.options.shared === false) return this.read(paseo);
     this.watch(paseo);
     const now = this.options.now ?? Date.now;
     if (!fresh && this.value && now() - this.value.at < (this.options.ttlMs ?? 30_000)) return Promise.resolve(this.value.projects);
     if (!fresh && this.pending) return this.pending;
     const generation = this.generation, stale = this.value;
-    const task = withTimeout(paseo.projects.list(), this.options.timeoutMs ?? 8_000, t("serverStore.projectsTimeout"))
-      .then(result => {
-        if (generation === this.generation) this.value = { at: now(), projects: result.projects };
-        return result.projects;
+    const task = this.read(paseo)
+      .then(projects => {
+        if (generation === this.generation) this.value = { at: now(), projects };
+        return projects;
       }, error => { if (stale && !fresh) return stale.projects; throw error; })
       .finally(() => { if (this.pending === task) this.pending = null; });
     if (!fresh) this.pending = task;
     return task;
+  }
+  private async read(paseo: Paseo): Promise<PaseoProject[]> {
+    return (await withTimeout(paseo.projects.list(), this.options.timeoutMs ?? 8_000, t("serverStore.projectsTimeout"))).projects;
   }
   stop() { this.unsubscribe?.(); this.unsubscribe = () => {}; }
 }

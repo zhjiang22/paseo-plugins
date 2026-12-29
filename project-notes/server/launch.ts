@@ -196,7 +196,12 @@ export class LaunchService {
     return { workspace: null, complete: false };
   }
 
-  async start(raw: LaunchInput, paseo: Paseo): Promise<LaunchReceipt> {
+  /**
+   * `lasting`: the client the launch goes on with after this call has answered (server/own-client.ts). From Paseo 0.23 that is the
+   * plugin's own, as `paseo` is the caller's and closes with the answer. What the launch builds on is still read with the caller's
+   * client, before the answer, so it can neither use nor name what the caller may not see.
+   */
+  async start(raw: LaunchInput, paseo: Paseo, lasting: Paseo = paseo): Promise<LaunchReceipt> {
     const input = launchInputSchema.parse(raw);
     const ongoing = this.accepting.get(input.launchId);
     if (ongoing) {
@@ -205,14 +210,14 @@ export class LaunchService {
       if (!stored || stored.inputHash !== this.hash(input)) throw new Error(t("serverLaunch.idReused"));
       return this.receipt(stored, true);
     }
-    const operation = this.accept(input, paseo);
+    const operation = this.accept(input, paseo, lasting);
     this.accepting.set(input.launchId, operation);
     try { return await operation; }
     finally { if (this.accepting.get(input.launchId) === operation) this.accepting.delete(input.launchId); }
   }
   private hash(input: LaunchInput) { return createHash("sha256").update(JSON.stringify(input)).digest("hex"); }
 
-  private async accept(input: LaunchInput, paseo: Paseo): Promise<LaunchReceipt> {
+  private async accept(input: LaunchInput, paseo: Paseo, lasting: Paseo): Promise<LaunchReceipt> {
     this.checkAlive();
     const existing = await this.read(input.launchId);
     if (existing) {
@@ -221,10 +226,20 @@ export class LaunchService {
     }
     const record: Journal = { launchId: input.launchId, inputHash: this.hash(input), projectId: input.projectId, isolation: input.isolation, itemId: input.itemId, sourceProjectId: input.sourceProjectId, createdAt: new Date().toISOString(), stage: "prepared", workspaceId: null, agentId: null, error: null };
     await this.save(record);
-    const run = Promise.resolve().then(() => this.run(record, input, paseo));
+    const prepared = lasting === paseo ? this.validate(input, paseo) : this.validateForCaller(input, paseo);
+    const run = this.run(record, input, prepared, lasting);
     this.active.set(input.launchId, { record, done: run });
     void run.finally(() => { if (this.active.get(input.launchId)?.done === run) this.active.delete(input.launchId); });
+    if (lasting !== paseo) await prepared.catch(() => run);
     return this.receipt(record);
+  }
+
+  /** `validate` for a caller whose limits the lasting client does not have: they have to be allowed to work in the project's folder. */
+  private async validateForCaller(input: LaunchInput, paseo: Paseo): Promise<Prepared> {
+    const prepared = await this.validate(input, paseo);
+    // The host refuses any request that names a folder outside the caller's limits, a new workspace's too. This one changes nothing.
+    await withTimeout(paseo.terminals.list({ cwd: prepared.project.path }), 5_000, t("serverLaunch.optionsTimeout"));
+    return prepared;
   }
 
   private async validate(input: LaunchInput, paseo: Paseo): Promise<Prepared> {
@@ -254,9 +269,9 @@ export class LaunchService {
     return prepared;
   }
 
-  private async run(record: Journal, input: LaunchInput, paseo: Paseo): Promise<void> {
+  private async run(record: Journal, input: LaunchInput, validated: Promise<Prepared>, paseo: Paseo): Promise<void> {
     try {
-      const prepared = await this.validate(input, paseo);
+      const prepared = await validated;
       this.checkAlive(); record.stage = "creating_workspace"; await this.save(record); this.checkAlive();
       const suffix = launchSuffix(input.launchId);
       // Daemon-side idempotency (0.9): replaying this launch can never create a second workspace or agent.

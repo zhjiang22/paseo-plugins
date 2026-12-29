@@ -1,0 +1,21 @@
+{
+  "id": "opencode-multi-usage",
+  "name": "OpenCode Multi Usage",
+  "description": "Manage multiple OpenCode Go API keys and show each account's quota in Paseo Usage. Includes a settings page and an illustrated guide.",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/screenshot-accounts-light.png",
+    "assets/screenshot-guide-quickstart-light.png",
+    "assets/screenshot-guide-usage-light.png",
+    "assets/screenshot-guide-dedupe-light.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.22.4"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "OpenCode 多账号用量",
+      "description": "在 Paseo Usage 里分别显示多个 OpenCode Go API Key 的额度，并提供账号设置页和图文使用教程。"
+    }
+  }
+}

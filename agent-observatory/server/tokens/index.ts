@@ -1,6 +1,7 @@
 import type { PaseoApi } from "../paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { StatsDirectory } from "../stats-directory";
+import { ownClient } from "../own-client";
 import { digestSchema } from "../../shared/digest";
 import { getTokenLive, getTokens, type TokenSource } from "../../shared/tokens";
 import { TokenStore, type TokenStoreOptions } from "./store";
@@ -27,11 +28,13 @@ export const digestTokenSources = (): ReadonlySet<TokenSource> => new Set(digest
  * and clock for tests.
  */
 export function registerTokens(server: PluginServerContext, deps: { directory: StatsDirectory; zones?: { note(zone: unknown): void }; store?: Omit<TokenStoreOptions, "agents"> }): TokenModule {
-  const store = new TokenStore({ ...deps.store, agents: deps.directory });
-  server.handle(getTokens, (input, { paseo }) => { deps.zones?.note(input.timeZone); void store.discover(paseo); return store.read(input, paseo); });
+  const store = new TokenStore({ ...deps.store, agents: deps.directory }), own = ownClient(server);
+  // Not waited for, so it can outlive the call that asked; it reads the provider config only, which stays on the server.
+  const discover = (paseo: PaseoApi) => { void store.discover(own ?? paseo); };
+  server.handle(getTokens, (input, { paseo }) => { deps.zones?.note(input.timeZone); discover(paseo); return store.read(input, paseo); });
   server.handle(getTokenLive, (input, { paseo }) => {
-    deps.zones?.note(input.timeZone); void deps.directory.refresh(paseo); void store.discover(paseo);
+    deps.zones?.note(input.timeZone); void deps.directory.refresh(paseo); discover(paseo);
     return buildTokenLive(store.data, input, Date.now(), deps.directory);
   });
-  return { source: new LocalTokenCallSource(store.ingester, store.initialized, { sources: digestTokenSources() }), discover: paseo => { void store.discover(paseo); }, close: () => store.close() };
+  return { source: new LocalTokenCallSource(store.ingester, store.initialized, { sources: digestTokenSources() }), discover, close: () => store.close() };
 }

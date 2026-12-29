@@ -7,6 +7,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { PaseoApi } from "./paseo-types";
 import type { ProviderBridge } from "./provider-subagents";
+import { ownClient } from "./own-client";
 import { LEGACY_RESUME_NAME, LEGACY_RESUME_PROMPT, PENDING_RESUME, RESUME_BUSY_RETRY_MS, RESUME_LEDGER_LIMIT, RESUME_MISSED_GRACE_MS, RESUME_MISSED_RETRY_MS, RESUME_PROMPT, RESUME_WINDOW_MS, RESUME_WINDOW_TEXT, cancelResume, getResumes,
   resumeCadenceSchema, resumeCron, resumeEntrySchema, resumeName, sameMinute, scheduleResume, type CancelResumeResult, type ResumeCadence, type ResumeEntry,
   type ResumeReason, type ResumesResponse, type ResumeStatus, type ScheduleResumeResult } from "../shared/resume";
@@ -1082,9 +1083,11 @@ export interface RegisterResumeOptions extends ResumeLedgerOptions {
 export function registerResume(server: PluginServerContext, bridge: Bridge, options: RegisterResumeOptions = {}): { ledger: ResumeLedger; close(): Promise<void> } {
   const ledger = new ResumeLedger(bridge, options);
   const bases = providerBasesReader({ home: options.home });
-  server.handle(scheduleResume, (input, { paseo }) => { if (input.timeZone) options.noteZone?.(input.timeZone); return ledger.schedule(paseo, input); });
-  server.handle(getResumes, (input, { paseo }) => { ledger.notePaseo(paseo); return ledger.read(input); });
-  server.handle(cancelResume, (input, { paseo }) => ledger.cancel(paseo, input));
+  // The checks run long after a call: they read with the plugin's own client where it has one, not with the caller's, closed by then.
+  const own = ownClient(server), checking = <T>(call: Promise<T>): Promise<T> => { if (own) ledger.notePaseo(own); return call; };
+  server.handle(scheduleResume, (input, { paseo }) => { if (input.timeZone) options.noteZone?.(input.timeZone); return checking(ledger.schedule(paseo, input)); });
+  server.handle(getResumes, (input, { paseo }) => { ledger.notePaseo(own ?? paseo); return ledger.read(input); });
+  server.handle(cancelResume, (input, { paseo }) => checking(ledger.cancel(paseo, input)));
   server.handle(getProviderBases, async () => ({ bases: await bases() }));
   const removers = [
     server.on("agent.turn_started", ({ agent }, { paseo }) => { ledger.notePaseo(paseo); void ledger.noteTurn(agent.id).catch(() => {}); }),

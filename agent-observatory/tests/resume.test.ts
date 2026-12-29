@@ -11,6 +11,7 @@ import { LEDGER_MAX_BYTES, ResumeLedger, TIDY_HARD_LIMIT, TIDY_LIMIT, createResu
 import { DigestService } from "../server/digest";
 import { TokenIngester } from "../server/tokens/ingester";
 import { LocalTokenCallSource } from "../server/tokens/source";
+import { pluginHost } from "./caller-host";
 
 const MINUTE = 60_000, HOUR = 3_600_000;
 const iso = (at: number) => new Date(at).toISOString();
@@ -1153,6 +1154,24 @@ test("registerResume handles the schedule, list, cancel and provider-base RPCs; 
     assert.deepEqual(removed.sort(), ["agent.turn_ended", "agent.turn_started"]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test("the checks after a page's read use the plugin's own client: a busy wake is tried again, not left 未能确认 (Paseo 0.23)", async () => withLedger(async (host, _ledger, directory) => {
+  const { server, call } = pluginHost(host.paseo), planned = Date.parse("2026-10-11T12:02:00Z");
+  const { ledger, close } = registerResume(server, host.bridge, { directory: join(directory, "own"), home: directory, now: () => host.now, timers: false, log: () => {}, logs: host.logs });
+  const schedule = { name: "observatory.resume.schedule" }, list = { name: "observatory.resume.list" };
+  try {
+    assert.equal((await call<{ status: string }>(schedule, { agentId: B, at: iso(planned) }, host.paseo, { hidden: [B] })).status, "failed", "not for an Agent the caller may not read");
+    for (const [id, read] of [[A, true], [C, false]] as const) {
+      host.now = now0;
+      assert.equal((await call<{ status: string }>(schedule, { agentId: id, at: iso(planned) }, host.paseo)).status, "scheduled");
+      if (read) await call(list, {}, host.paseo);
+      const entry = await entryOf(ledger, id);
+      host.now = Date.parse(entry.wakeAt); host.fire(entry.scheduleId!, "failed", `Agent ${id} already has an active run`);
+      await ledger.check();
+      assert.deepEqual([(await entryOf(ledger, id)).status, (await entryOf(ledger, id)).reason], ["retrying", "busy"], read ? "after a read" : "after the schedule call");
+    }
+  } finally { await close(); }
+}));
 
 test("the stop card shows a waiting resume whatever stop it was for, a finished one only with its own stop", () => {
   const entry = (patch: Partial<ResumeEntry>): ResumeEntry => ({ agentId: A, scheduleId: "s", stopAt: "2026-10-11T03:59:00.000Z", plannedAt: "2026-10-11T12:02:00.000Z", wakeAt: "2026-10-11T12:02:00.000Z",

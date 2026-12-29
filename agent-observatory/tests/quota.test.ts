@@ -7,7 +7,8 @@ import type { PaseoApi } from "../server/paseo-types";
 import { CONFIRM_DROP_MS, GAP_MS, historyPoints, quotaAccountKey, quotaErrorKind, quotaForecast, QuotaRecorder, registerQuota, RETAIN_MS,
   windowInstances, type QuotaPoint, type QuotaSample } from "../server/quota";
 import { getQuota, maskAccount, mergeQuota, QUOTA_FRESH_MS, quotaAccountCurrent, quotaChipSummary, quotaForecastText, quotaResponseSchema, quotaSnapshotSchema, quotaSourceName, quotaTone, quotaWhen, quotaWindowDuration, quotaWindowLabel,
-  quotaWindowReset, tightestQuota, type QuotaSnapshot, type QuotaWindow } from "../shared/quota";
+  quotaWindowReset, tightestQuota, type QuotaResponse, type QuotaSnapshot, type QuotaWindow } from "../shared/quota";
+import { pluginHost } from "./caller-host";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const T0 = Date.parse("2026-10-05T16:00:00.000Z");
@@ -274,6 +275,24 @@ test("registerQuota answers the RPC and registers no agent hooks (opus-F41)", as
     const result = quotaResponseSchema.parse(await handlers.get(getQuota.name)!({}, { paseo }));
     assert.equal(result.mode, "full"); assert.equal(calls, 1);
   } finally { await remove(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("the sampler between two page reads asks with the plugin's own client, not with the page's closed one (Paseo 0.23)", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "observatory-quota-own-"));
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: T0 });
+  let calls = 0;
+  const usage = fakePaseo(async () => { calls++; return reply(Date.now(), [{ windows: [weekly(10 + calls, T0 + 3 * DAY)] }]); }), host = pluginHost(usage);
+  const remove = registerQuota(host.server, { directory, log: () => {} });
+  const settle = async () => { for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve)); };
+  try {
+    const first = host.call<QuotaResponse>(getQuota, {}, usage);
+    for (let turn = 0; calls < 1 && turn < 1000; turn++) await settle();
+    await first; await settle();
+    for (let minute = 0; minute < 10; minute++) { t.mock.timers.tick(MIN); await settle(); }
+    assert.equal(calls, 2);
+    const next = await host.call<QuotaResponse>(getQuota, {}, usage);
+    assert.deepEqual(next.mode === "full" && [next.error, next.accounts[0]!.windows[0]!.usedPct], [null, 12]);
+  } finally { t.mock.timers.reset(); await remove(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test("the sampler runs only while pages read: never before, every 10 minutes after, stopping 30 minutes after the last read (opus-F41)", async t => {

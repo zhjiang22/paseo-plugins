@@ -11,6 +11,7 @@ import { bindTranslator, createTranslator, type Catalog } from "../shared/i18n";
 import zh from "../shared/locales/zh-CN.json";
 import { t } from "../shared/text";
 import { normalizeTimelinePage } from "../shared/timeline";
+import { pluginHost } from "./caller-host";
 import { followRestore, RESTORE_POLL_MS, RESTORE_STILL_RUNNING, restoreFailureText, type RestoreFlow, type RestoreSessionResult } from "../shared/history";
 
 function restoreFixture(options: { active?: boolean; missingPersistence?: boolean; workspaceActive?: boolean; workspaceRecoverable?: boolean; race?: boolean } = {}) {
@@ -208,6 +209,22 @@ test("the plugin answers observatory.history.restore at once and observatory.his
     assert.ok(sent.every(entry => entry.endsWith(":120000")), "each host step may still take two minutes");
     assert.equal(await handlers.get("observatory.history.restore.status")!({ jobId: "unknown" }, { paseo: f.paseo }), null);
   } finally { close(); gate.resolve(); }
+});
+
+test("a slow restore goes on with the plugin's own client once the RPC, and the caller's client with it, is over (Paseo 0.23)", async () => {
+  const f = restoreFixture(), slow = slowTransport(f.transport, "workspace.recovery.restore.request"), host = pluginHost(f.paseo);
+  const close = registerHistory(host.server, { request: (message, type) => slow.transport.request(message, type) }, { quickMs: 5, rememberOrigin: async origin => origin });
+  const restore = { name: "observatory.history.restore" }, status = { name: "observatory.history.restore.status" };
+  try {
+    // Not for someone who may not read the session: nothing is asked of the host.
+    assert.equal((await host.call<RestoreSessionResult>(restore, { agentId: "agent-a" }, f.paseo, { hidden: ["agent-a"] })).status, "failed");
+    assert.deepEqual(slow.sent, []);
+    let view = await host.call<RestoreSessionResult>(restore, { agentId: "agent-a" }, f.paseo);
+    assert.equal(view.status, "pending");
+    slow.gate.resolve();
+    for (let index = 0; index < 200 && view.status === "pending"; index++) { await new Promise(resolve => setTimeout(resolve, 2)); view = await host.call<RestoreSessionResult>(status, { jobId: view.jobId }, f.paseo); }
+    assert.deepEqual([view.status, view.workspaceRestored], ["restored", true]);
+  } finally { slow.gate.resolve(); close(); }
 });
 
 /** The client side, with the RPCs and the wait as fakes: `wait` resolves at once, so the test runs in milliseconds. */

@@ -13,6 +13,7 @@ import { ledgerInput, outgoingMessage, type AgentState } from "../client/send-ch
 import { TelemetryStore } from "../server/telemetry";
 import { BUILTIN_SEND } from "../shared/steer";
 import { ledgerHost } from "./ledger-host";
+import { pluginHost } from "./caller-host";
 
 type Handler = (input: unknown, call: { paseo: unknown }) => unknown;
 /** A host context that keeps what is registered on it. */
@@ -83,6 +84,26 @@ test("the five calls drive the ledger: a queued message is listed, goes out once
   } finally { ledger.stop(); await ledger.settled(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("a scheduled message goes out on the plugin's own client: the caller's is closed long before its time (Paseo 0.23)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "observatory-send-ledger-")), agents = daemon(), app = daemon(), host = pluginHost(agents.paseo as never);
+  agents.idle(); app.idle();
+  const ledger = createSendLedger({ file: join(root, "plugin-data", "agent-observatory", "deferred-send.json"), capabilities: () => ({ steerable: [], slashSteerable: [], bases: {} }) });
+  const { enqueue, list, cancel } = observatoryDeferred, message = { agentId: "a", text: "早上好", source: "定时发送" };
+  try {
+    registerSendLedger(host.server, ledger);
+    // Someone whose own client may not read the Agent queues nothing for it.
+    await assert.rejects(host.call(enqueue, { ...message, messageId: "message-0001", notBefore: Date.now() + 60_000 }, app.paseo, { hidden: ["a"] }), /outside session scope/);
+    assert.deepEqual(await host.call(list, { agentId: "a" }, app.paseo), []);
+    const due = Date.now() + 150;
+    assert.equal((await host.call<{ state: string }>(enqueue, { ...message, messageId: "message-0002", notBefore: due }, app.paseo)).state, "queued");
+    await new Promise(resolve => setTimeout(resolve, due - Date.now() + 20));
+    await ledger.flush();
+    assert.deepEqual(agents.sent.map(({ text }) => text), ["早上好"]); assert.deepEqual(app.sent, []);
+    assert.equal((await host.call<Array<{ state: string }>>(list, { agentId: "a" }, app.paseo))[0]?.state, "sent");
+    await host.call(cancel, { messageId: "message-0002" }, app.paseo);
+  } finally { ledger.stop(); await ledger.settled(); await rm(root, { recursive: true, force: true }); }
+});
+
 // The entry wires the ledger in; loading it would start every store, so its wiring is read from the source.
 test("the server entry hands every RPC the ledger, tells it when a turn ends or an approval is answered, and stops it on unload", () => {
   const server = readFileSync(join(__dirname, "..", "index.server.ts"), "utf8");
@@ -91,7 +112,9 @@ test("the server entry hands every RPC the ledger, tells it when a turn ends or 
   assert.ok(server.indexOf("const telemetry = new TelemetryStore();") < server.indexOf("const deferred = createSendLedger("), "the telemetry exists before the ledger");
   assert.equal(server.split("new TelemetryStore(").length, 2, "one telemetry store");
   // Every call and every hook hands the daemon API over: the ledger's deliveries, scheduled ones too, need one (2.17).
-  assert.match(server, /const handover = \{ use\(paseo: PaseoApi \| null \| undefined\) \{\s+deferred\.use\(paseo\);/);
+  assert.match(server, /const handover = \{ use\(paseo: PaseoApi \| null \| undefined\) \{\s+deferred\.use\(own \?\? paseo\);/);
+  // Paseo 0.23 closes a call's client when the handler returns: the ledger is handed the plugin's own.
+  assert.match(server, /const own = ownClient\(host\);/);
   // The label sync waits for a handle after it is turned on or after a reload: the first one starts its pass.
   assert.match(server, /if \(first\) onFirstDaemon\(\);/);
   assert.match(server, /onFirstDaemon = \(\) => labels\.poke\(\);/);

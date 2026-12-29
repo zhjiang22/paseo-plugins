@@ -7,6 +7,7 @@ import { readSendCapabilities } from "./steerable-providers";
 import { telemetryDirectory } from "./telemetry";
 import { observatoryDeferred } from "../shared/steer";
 import type { PaseoApi } from "./paseo-types";
+import { ownClient } from "./own-client";
 
 type LedgerOptions = ConstructorParameters<typeof DeferredSend>[0];
 /**
@@ -70,10 +71,14 @@ export function handingOver(host: PluginServerContext, ledger: { use(paseo: Pase
 
 /** `observatory.deferred.send / enqueue / list / cancel / resume`, answered by the ledger. */
 export function registerSendLedger(server: Pick<PluginServerContext, "handle">, ledger: DeferredSend): void {
-  server.handle(observatoryDeferred.send, (input, { paseo }) => ledger.send(input, paseo));
-  server.handle(observatoryDeferred.enqueue, (input, { paseo }) => ledger.enqueue(input, paseo));
+  const own = ownClient(server);
+  // The call itself runs on the caller's client, which so has to be able to read the Agent, and the ledger remembers it for later
+  // deliveries. That client is closed by then where the plugin has its own: the ledger gets that one back at once.
+  const delivering = <T>(call: Promise<T>): Promise<T> => { ledger.use(own); return call; };
+  server.handle(observatoryDeferred.send, (input, { paseo }) => delivering(ledger.send(input, paseo)));
+  server.handle(observatoryDeferred.enqueue, (input, { paseo }) => delivering(ledger.enqueue(input, paseo)));
   server.handle(observatoryDeferred.list, input => ledger.list(input));
   server.handle(observatoryDeferred.cancel, ({ messageId }) => ledger.cancel(messageId));
   // 立即发送 a scheduled message (`now`), or 仍然发送 a held one (its time, if any, kept).
-  server.handle(observatoryDeferred.resume, ({ messageId, now }, { paseo }) => ledger.resume(messageId, paseo, { now }));
+  server.handle(observatoryDeferred.resume, ({ messageId, now }, { paseo }) => delivering(ledger.resume(messageId, paseo, { now })));
 }

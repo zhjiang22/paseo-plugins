@@ -11,6 +11,8 @@ import { buildTokenSnapshot } from "../server/tokens/snapshot";
 import { registerTokens } from "../server/tokens";
 import { TokenStore } from "../server/tokens/store";
 import { iso, type LedgerCall } from "../server/tokens/types";
+import { pluginHost } from "./caller-host";
+import { deferred } from "./insight-wait";
 
 // Days and hours follow the device's zone, whatever zone this process runs in. US/Pacific is a permanent link to the US
 // Pacific rules (PDT −7, PST −8; 2026-11-01 02:00 PDT → 01:00 PST, 2027-03-14 02:00 PST → 03:00 PDT), America/New_York
@@ -149,6 +151,18 @@ test("the store's revision follows the applied zone and its local today", async 
     if (next.mode !== "full") throw new Error("full expected");
     assert.equal(next.to, "2026-11-02");
   } finally { await store.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("the search for providers' log folders, which no call waits for, reads the config with the plugin's own client (Paseo 0.23)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tokens-own-")), read = deferred();
+  const api = { agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) }, config: { get: async () => { read.resolve(); throw new Error("not in this test"); } } };
+  const host = pluginHost(api as never), used: string[] = [];
+  const module = registerTokens(host.server, { directory: new StatsDirectory(), store: { directory: join(root, "data"), roots: [], poll: false } });
+  try {
+    await host.call(getTokenLive, getTokenLive.input.parse({ windowMinutes: 30, utcOffsetMinutes: 0, detail: "agents" }), api, { used });
+    await read.promise;
+    assert.equal(used.includes("config.get"), false);
+  } finally { await module.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("the Token RPCs tell the device zone to the plugin and answer in it", async () => {

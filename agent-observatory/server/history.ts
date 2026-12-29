@@ -2,6 +2,7 @@ import { onTextChange } from "../shared/i18n";
 import { t } from "../shared/text";
 import { randomUUID } from "node:crypto";
 import type { PaseoApi } from "./paseo-types";
+import { ownClient } from "./own-client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { getSessionEvidence, restoreFailureText, restoreSession, restoreSessionStatus, type RestoreOutcome, type RestoreSessionResult } from "../shared/history";
 import { object, string } from "../shared/timeline";
@@ -26,15 +27,15 @@ const hostText = (error: unknown) => error instanceof Error ? error.message : St
  * unlike PaseoApi.handle.refresh(), which is only a snapshot read. No prompt is
  * sent, no agent is created, and sibling archived agents are left archived.
  */
-export async function restoreArchivedSession(paseo: PaseoApi, agentId: string, transport: HistoryTransport, rememberOrigin?: typeof rememberArchiveReadOrigin, progress: RestoreProgress = {}): Promise<RestoreOutcome> {
+export async function restoreArchivedSession(caller: PaseoApi, agentId: string, transport: HistoryTransport, rememberOrigin?: typeof rememberArchiveReadOrigin, progress: RestoreProgress = {}, own?: PaseoApi): Promise<RestoreOutcome> {
   let result: RestoreOutcome = { status: "failed", agentId, workspaceId: null, workspaceRestored: false,
     workspaceAction: null, message: t("serverHistory.m006") };
   // A step that changes something waits for the previous one and never starts once the plugin is shutting down.
   const step = (message: string) => { if (progress.signal?.aborted) throw new Error(CANCELED); progress.onStep?.(message); };
   try {
     step(t("serverHistory.m007"));
-    const handle = paseo.agents.ref(agentId);
-    const initial = await handle.refresh();
+    // The caller has to be able to read the session; a slow restore outlives the RPC, and the caller's client with it.
+    const initial = await caller.agents.ref(agentId).refresh(), paseo = own ?? caller, handle = paseo.agents.ref(agentId);
     if (!initial?.agent) return { ...result, status: "needs_native", message: t("serverHistory.m008") };
     const agent = initial.agent;
     result.workspaceId = agent.workspaceId ?? null;
@@ -126,8 +127,8 @@ export class RestoreJobs {
 export function registerHistory(server: PluginServerContext, bridge: Pick<ProviderBridge, "request">, { rememberOrigin = rememberArchiveReadOrigin, ...options }: HistoryOptions = {}): () => void {
   // Restoring a workspace can take a while; these requests wait up to two minutes, so the restore runs as a job the client reads.
   const transport: HistoryTransport = { request: (message, responseType) => bridge.request(message, responseType, 120_000) };
-  const restores = new RestoreJobs(options);
-  server.handle(restoreSession, ({ agentId }, { paseo }) => restores.start(agentId, progress => restoreArchivedSession(paseo, agentId, transport, rememberOrigin, progress)));
+  const restores = new RestoreJobs(options), own = ownClient(server);
+  server.handle(restoreSession, ({ agentId }, { paseo }) => restores.start(agentId, progress => restoreArchivedSession(paseo, agentId, transport, rememberOrigin, progress, own)));
   server.handle(restoreSessionStatus, ({ jobId }) => restores.status(jobId));
   server.handle(getSessionEvidence, async ({ agentId }, { paseo }) => {
     const trajectory = await fetchTrajectory(paseo, agentId, { limit: 300, maxCharacters: 80000 });

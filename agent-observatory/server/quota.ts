@@ -8,6 +8,7 @@ import { DAY_MS, getQuota, HOUR_MS, knownSources, maskAccount, plain, QUOTA_FRES
   type QuotaResponse, type QuotaSnapshot, type QuotaWindow } from "../shared/quota";
 import { ensurePrivateDirectory, resolvePaseoHome } from "./paseo-home";
 import type { PaseoApi } from "./paseo-types";
+import { ownClient } from "./own-client";
 import { contentRevision } from "./revision";
 
 /**
@@ -534,6 +535,7 @@ export class QuotaRecorder {
  */
 export function registerQuota(server: PluginServerContext, options: QuotaRecorderOptions = {}): () => Promise<void> {
   const recorder = new QuotaRecorder(options);
-  server.handle(getQuota, (input, { paseo }) => recorder.request(paseo, input.revision));
+  const own = ownClient(server);
+  server.handle(getQuota, (input, { paseo }) => recorder.request(own ?? paseo, input.revision));
   return () => recorder.close();
 }

@@ -74,6 +74,25 @@ test("a host session close fails in-flight requests at once and holds new ones u
   assert.deepEqual((await queued).subagents, ["ok"]);
   bridge.dispose();
 });
+test("the end of an RPC caller's session on the shared channel is not the plugin's own (Paseo 0.23)", async () => {
+  let handler: (message: unknown) => void = () => {};
+  const sent: Array<{ data: string }> = [];
+  const bridge = createProviderSubagentBridge({ send(message) { sent.push(message as { data: string }); }, listen(listener) { handler = listener; return () => {}; } }, 10_000);
+  const answer = (index: number, subagents: string[], scope: object = {}) => handler({ type: "paseo_frame", isBinary: false, ...scope,
+    data: JSON.stringify({ type: "session", message: { type: "answer", payload: { requestId: JSON.parse(sent[index].data).message.requestId, subagents } } }) });
+  const inFlight = bridge.request({ type: "read" }, "answer");
+  handler({ type: "paseo_close", callScopeId: "call-1" });
+  const next = bridge.request({ type: "read" }, "answer");
+  assert.equal(sent.length, 2, "not held back either");
+  answer(0, ["first"]); answer(1, ["second"]);
+  assert.deepEqual([(await inFlight).subagents, (await next).subagents], [["first"], ["second"]]);
+  // While the plugin's own session is closed, a caller's frame does not mean it is back.
+  handler({ type: "paseo_close" });
+  const held = bridge.request({ type: "read" }, "answer");
+  handler({ type: "paseo_frame", isBinary: false, callScopeId: "call-2", data: "{}" });
+  assert.equal(sent.length, 2);
+  bridge.dispose(); await assert.rejects(held);
+});
 test("frames without an observatory request id are never parsed", () => {
   let handler: (message: unknown) => void = () => {};
   createProviderSubagentBridge({ send() {}, listen(listener) { handler = listener; return () => {}; } });

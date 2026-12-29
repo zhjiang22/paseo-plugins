@@ -149,20 +149,6 @@ export const getInsightSuggestions = defineRpc({
 export const startInsightSuggestions = defineRpc({
   name: "observatory.insights.suggest", input: z.object({ days, runner: insightRunnerSchema.optional(), utcOffsetMinutes: offsetMinutes.optional(), timeZone: statsTimeZoneSchema.optional() }), output: suggestionJobSchema,
 });
-/**
- * Paseo 0.23: a manual suggestion is started in two steps so the caller-scoped Paseo survives until the queued job ends.
- * `prepareInsightSuggestions` (a plain RPC) issues a one-shot ticket bound to the calling account; the subscription only
- * consumes that ticket and reattaches to its job on reconnect, never creating a task by itself.
- */
-export const prepareInsightSuggestions = defineRpc({
-  name: "observatory.insights.suggest-prepare",
-  input: z.object({ requestId: z.string().min(1).max(128), days, runner: insightRunnerSchema.optional(), utcOffsetMinutes: offsetMinutes.optional(), timeZone: statsTimeZoneSchema.optional() }),
-  output: z.object({ requestId: z.string().min(1).max(128), expiresAt: z.string(), live: z.boolean() }),
-});
-export const insightSuggestionTicketSchema = z.object({ requestId: z.string().min(1).max(128) });
-/** Not built with defineSubscription: the package builds against Paseo 0.11.1, which has no subscription helper. */
-export const startInsightSuggestionRequest = { name: "observatory.insights.suggest-live", input: insightSuggestionTicketSchema, event: suggestionJobSchema };
-
 export const cancelInsightSuggestions = defineRpc({
   name: "observatory.insights.suggest-cancel", input: z.object({ jobId: z.string().min(1).max(128) }), output: suggestionJobSchema,
 });

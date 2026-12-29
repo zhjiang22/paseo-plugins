@@ -2496,9 +2496,7 @@
     "m062": "The analysis task does not exist or is outside the retention window",
     "m063": "Analysis canceled",
     "m064": "Plugin closed. Analysis canceled",
-    "m065": "Plugin closed. Suggestions canceled",
-    "m066": "The suggestion request does not exist or has expired. Start it again.",
-    "m067": "The suggestion request has expired. Start it again."
+    "m065": "Plugin closed. Suggestions canceled"
   },
   "serverPreferences": {
     "m001": "Saved preferences could not be read. A backup of the damaged file will be kept on the next save.",

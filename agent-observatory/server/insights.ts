@@ -17,7 +17,8 @@ import { AUTO_RUNNER_LABEL, BUILTIN_INSIGHT_RUNNER, InsightRunnerRegistry, NO_RU
 import { isInsightAgent, isKnownInsightAgent, markInsightAgent } from "./insight-runner-lifecycle";
 import { turnRead } from "./lifecycle-hub";
 import { hookTimeline, isTurnStart, turnTimeline } from "./turn-timeline";
-import { getInsightOverview, getInsightSuggestions, startInsightSuggestions, prepareInsightSuggestions, startInsightSuggestionRequest, cancelInsightSuggestions, setActionFeedback,
+import { ownClient } from "./own-client";
+import { getInsightOverview, getInsightSuggestions, startInsightSuggestions, cancelInsightSuggestions, setActionFeedback,
   suggestionReportSchema, type OverviewDays, type SuggestionJob, type ActionFeedback } from "../shared/insight-overview";
 import { buildInsightOverview, getSuggestionTiming, reportTime, summarizeSuggestion } from "./insight-overview";
 import { collectSuggestionContext, buildSuggestionPrompt, parseSuggestionText, suggestionZone, windowClock, SUGGESTION_SYSTEM_PROMPT, type SuggestionClock } from "./insight-suggestions";
@@ -26,10 +27,12 @@ import { SuggestionStorage, retainSuggestionJobs } from "./insight-suggestions-s
 const ACTIVE = new Set<InsightJob["status"]>(["queued", "collecting", "analyzing"]);
 const defaults: InsightSettings = { autoEnabled: false, minTurns: 3, minTools: 3, cooldownHours: 6, runner: { kind: "auto" } };
 type ReportQueueEntry = { kind: "report"; id: string; paseo: PaseoApi; question?: string; mode: "full" | "incremental"; runner?: InsightRunner };
-/** `clock`: whose days the window is cut in, fixed when the job is queued (the client's, else the devices' last zone). */
-type SuggestionQueueEntry = { kind: "suggestion"; id: string; paseo: PaseoApi; runner?: InsightRunner; clock: SuggestionClock | null };
+/**
+ * `clock`: whose days the window is cut in, fixed when the job is queued (the client's, else the devices' last zone).
+ * `source`: the report whose session the helper runs beside, when the caller's client was asked for it; else the newest at run time.
+ */
+type SuggestionQueueEntry = { kind: "suggestion"; id: string; paseo: PaseoApi; runner?: InsightRunner; clock: SuggestionClock | null; source?: InsightJob };
 type QueueEntry = ReportQueueEntry | SuggestionQueueEntry;
-type SuggestionTicket = { requestId: string; owner: string; live: boolean; days: OverviewDays; runner?: InsightRunner; clock: SuggestionClock | null; expiresAt: string; jobId?: string; owned?: boolean; creating?: Promise<string> };
 export interface InsightManagerOptions {
   directory?: string; now?: () => number; findBinary?: typeof findGrokBinary; run?: typeof runGrokAnalysis; fetch?: typeof fetchTrajectory;
   /**
@@ -37,6 +40,8 @@ export interface InsightManagerOptions {
    * automatic suggestions in the background (grok-F3). Null or absent: UTC days, which the job then says.
    */
   zone?: () => string | null;
+  /** The plugin's own client (own-client.ts), which every job runs on; absent on hosts before Paseo 0.23. */
+  own?: PaseoApi;
   /** Called after every change to a job or the settings, lazy turn counters included. Tests wait on it instead of polling. */
   onChange?: () => void;
 }
@@ -60,6 +65,7 @@ export class InsightManager {
   private readonly fetch: typeof fetchTrajectory;
   private readonly findBinary: typeof findGrokBinary;
   private readonly zone: () => string | null;
+  private readonly own: PaseoApi | undefined;
   private readonly onChange: (() => void) | undefined;
   private binary: string | null = null;
   private ready: Promise<void>;
@@ -67,10 +73,6 @@ export class InsightManager {
   private saveLazy = false;
   private processing: Promise<void> | null = null;
   private current: { id: string; abort: AbortController } | null = null;
-  private currentSuggestion: SuggestionQueueEntry | null = null;
-  private readonly suggestionWaiters = new Map<string, Set<() => void>>();
-  private readonly suggestionFinishing = new Map<string, Promise<void>>();
-  private readonly tickets = new Map<string, SuggestionTicket>();
   private readonly executions = new Set<Promise<unknown>>();
   private closed = false;
   private initialized = false;
@@ -79,7 +81,7 @@ export class InsightManager {
     this.storage = new InsightStorage(options.directory ?? telemetryDirectory());
     this.suggestionStorage = new SuggestionStorage(options.directory ?? telemetryDirectory()); this.now = options.now ?? Date.now;
     this.run = options.run ?? runGrokAnalysis; this.fetch = options.fetch ?? fetchTrajectory; this.findBinary = options.findBinary ?? findGrokBinary;
-    this.zone = options.zone ?? (() => null); this.onChange = options.onChange;
+    this.zone = options.zone ?? (() => null); this.own = options.own; this.onChange = options.onChange;
     this.ready = this.initialize();
   }
   private async initialize() {
@@ -93,7 +95,8 @@ export class InsightManager {
     for (const event of this.deferredLifecycle) event.started ? this.turnStarted(event.id) : this.turnEnded(event.id);
     this.deferredLifecycle = []; await this.persist();
   }
-  attach(paseo: PaseoApi) {
+  attach(caller: PaseoApi) {
+    const paseo = this.own ?? caller;
     this.lastPaseo = paseo;
     // PluginServerContext exposes its PaseoApi on the first RPC/hook, not at contribution startup.
     this.cleanup ??= this.ready.then(() => cleanupInsightAgents(paseo, new Set(this.current ? [this.current.id] : []))).then(result => {
@@ -101,6 +104,16 @@ export class InsightManager {
     }, error => {
       console.error(t("serverInsights.m005"), redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 500));
     });
+  }
+  /**
+   * The client a job runs on: the plugin's own where the host has one, as the caller's is closed before the job starts. The caller's
+   * is asked for the session the job works on first (refused: the host's reason, none: `missing`), so nobody has a session analysed
+   * that they cannot read themselves.
+   */
+  private async jobClient(caller: PaseoApi, agentId: string | undefined, missing: string): Promise<PaseoApi> {
+    if (!this.own || caller === this.own) return caller;
+    if (agentId && !(await caller.agents.ref(agentId).refresh())?.agent) throw new Error(missing);
+    return this.own;
   }
   private registry(paseo: PaseoApi) {
     let registry = this.registries.get(paseo);
@@ -221,6 +234,7 @@ export class InsightManager {
   }
   async start(paseo: PaseoApi, agentId: string, trigger: "manual" | "auto" = "manual", question?: string, mode: "full" | "incremental" = "incremental", runner?: InsightRunner): Promise<InsightJob> {
     await this.ready;
+    paseo = await this.jobClient(paseo, agentId, t("serverTrajectory.m004"));
     if (this.closed) throw new Error(t("serverInsights.m014"));
     if (trigger === "auto" && !this.settings.autoEnabled) throw new Error(t("serverInsights.m015"));
     this.attach(paseo);
@@ -338,86 +352,7 @@ export class InsightManager {
   }
   private updateSuggestion(id: string, patch: Partial<SuggestionJob>) {
     const index = this.suggestionJobs.findIndex(job => job.id === id); if (index < 0) return;
-    this.suggestionJobs[index] = { ...this.suggestionJobs[index], ...patch, updatedAt: this.iso() }; this.changed(); this.notifySuggestion(id);
-  }
-  private notifySuggestion(id: string) {
-    const job = this.suggestionJobs.find(item => item.id === id);
-    if (!job || ACTIVE.has(job.status) || this.suggestionFinishing.has(id)) return; // waiters only see settled terminal state
-    const waiters = this.suggestionWaiters.get(id); if (!waiters) return;
-    this.suggestionWaiters.delete(id); for (const wake of waiters) wake();
-  }
-  /**
-   * Resolves only once the suggestion job reaches a terminal state (or when `signal` aborts). Progress updates do not
-   * resolve it, and every abort listener is removed when waiting ends.
-   */
-  async waitForSuggestion(jobId: string, signal?: AbortSignal): Promise<SuggestionJob | null> {
-    await this.ready;
-    const read = () => this.suggestionJobs.find(job => job.id === jobId);
-    const terminal = (job: SuggestionJob | undefined) => !job || (!ACTIVE.has(job.status) && !this.suggestionFinishing.has(jobId));
-    while (!terminal(read()) && !signal?.aborted) {
-      await new Promise<void>(resolve => {
-        const wake = () => {
-          signal?.removeEventListener("abort", wake);
-          const waiters = this.suggestionWaiters.get(jobId);
-          if (waiters) { waiters.delete(wake); if (!waiters.size) this.suggestionWaiters.delete(jobId); }
-          resolve();
-        };
-        const waiters = this.suggestionWaiters.get(jobId) ?? new Set<() => void>();
-        waiters.add(wake); this.suggestionWaiters.set(jobId, waiters);
-        signal?.addEventListener("abort", wake, { once: true });
-        if (terminal(read()) || signal?.aborted) wake();
-      });
-    }
-    const job = read(); return job ? structuredClone(job) : null;
-  }
-  private ticketKey(owner: string, requestId: string) { return `${owner}\u0000${requestId}`; }
-  private pruneTickets() {
-    if (this.tickets.size <= 200) return;
-    for (const [key, ticket] of this.tickets) if (this.tickets.size > 200) this.tickets.delete(key);
-  }
-  /**
-   * Issues a one-shot ticket for the calling account. Reusing the same requestId from the same account is idempotent;
-   * another account gets its own ticket. The subscription consumes it once and reattaches to the same job afterwards.
-   */
-  prepareSuggestionTicket(owner: string, requestId: string, days: OverviewDays, runner: InsightRunner | undefined, clock: SuggestionClock | undefined, live: boolean): { requestId: string; expiresAt: string; live: boolean } {
-    const key = this.ticketKey(owner, requestId), now = this.now();
-    let ticket = this.tickets.get(key);
-    if (!ticket || (Date.parse(ticket.expiresAt) <= now && ticket.jobId === undefined)) {
-      ticket = { requestId, owner, live, days, runner, clock: this.clockFor(clock), expiresAt: new Date(now + 120_000).toISOString(), jobId: undefined, creating: undefined };
-      this.tickets.set(key, ticket); this.pruneTickets();
-    }
-    return { requestId, expiresAt: ticket.expiresAt, live: ticket.live };
-  }
-  /**
-   * Consumes a prepared ticket with this subscription's caller-scoped Paseo. Re-subscribing reattaches to its job and
-   * never creates another one; unknown, foreign or expired tickets reject so the subscription closes with an error.
-   */
-  async claimSuggestionTicket(paseo: PaseoApi, owner: string, requestId: string): Promise<SuggestionJob> {
-    const key = this.ticketKey(owner, requestId), ticket = this.tickets.get(key);
-    if (!ticket) throw new Error(t("serverInsights.m066"));
-    if (Date.parse(ticket.expiresAt) <= this.now() && ticket.jobId === undefined) { this.tickets.delete(key); throw new Error(t("serverInsights.m067")); }
-    if (!ticket.jobId) {
-      ticket.creating ??= (async () => {
-        const outcome: { created?: boolean } = {};
-        // A same-window automatic job already in the queue is only followed read-only: no trigger promotion, no runner
-        // or clock replacement and no queue reordering until that job actually starts.
-        const job = await this.suggest(paseo, ticket!.days, ticket!.runner, "manual", ticket!.clock ?? undefined, true, outcome, false);
-        ticket!.jobId = job.id; ticket!.owned = outcome.created === true; ticket!.creating = undefined; return job.id;
-      })();
-      try { await ticket.creating; }
-      catch (error) { ticket.creating = undefined; throw error; }
-    }
-    const jobId = ticket.jobId;
-    const job = this.suggestionJobs.find(item => item.id === jobId);
-    if (!job) throw new Error(t("serverInsights.m066"));
-    // A reconnect's caller-scoped Paseo replaces only the scope that created this ticket's own job. A job that was
-    // already active for the same window belongs to another caller: follow it without rebinding its entry.paseo.
-    if (ticket.owned) {
-      const running = this.currentSuggestion?.id === job.id ? this.currentSuggestion : null;
-      const entry = running ?? this.queue.find(item => item.kind === "suggestion" && item.id === job.id);
-      if (entry?.kind === "suggestion") entry.paseo = paseo;
-    }
-    return structuredClone(job);
+    this.suggestionJobs[index] = { ...this.suggestionJobs[index], ...patch, updatedAt: this.iso() }; this.changed();
   }
   async suggestions(jobId?: string) {
     await this.ready;
@@ -429,18 +364,21 @@ export class InsightManager {
    * Queues a suggestion set over `days` local days. `clock` is the requesting client's (manual); automatic jobs, and
    * clients that send none, use the zone a client reported last, else UTC days (grok-F3).
    */
-  async suggest(paseo: PaseoApi, days: OverviewDays, runner?: InsightRunner, trigger: "manual" | "auto" = "manual", clock?: SuggestionClock, coalesce = true, outcome?: { created?: boolean }, promoteExisting = true): Promise<SuggestionJob> {
+  async suggest(paseo: PaseoApi, days: OverviewDays, runner?: InsightRunner, trigger: "manual" | "auto" = "manual", clock?: SuggestionClock): Promise<SuggestionJob> {
     await this.ready;
+    const chosen = runner ?? this.settings.runner, grok = chosen.kind === "grok" || (chosen.kind === "auto" && !!this.binary);
+    // Grok reads the stored reports alone; a Paseo helper runs beside the newest report's session, which the caller must be able to read.
+    const source = this.own && paseo !== this.own && !grok ? collectSuggestionContext(this.jobs, days, this.now(), this.clockFor(clock)).parentJob ?? undefined : undefined;
+    paseo = await this.jobClient(paseo, source?.agentId, t("serverInsights.m049"));
     if (this.closed) throw new Error(t("serverInsights.m040"));
     if (trigger === "auto" && !this.settings.autoEnabled) throw new Error(t("serverInsights.m041"));
     this.attach(paseo);
-    const existing = coalesce ? this.suggestionJobs.find(job => ACTIVE.has(job.status) && job.window.days === days) : undefined;
+    const existing = this.suggestionJobs.find(job => ACTIVE.has(job.status) && job.window.days === days);
     if (existing) {
-      if (outcome) outcome.created = false;
-      if (promoteExisting && trigger === "manual" && existing.trigger === "auto" && existing.status === "queued") {
+      if (trigger === "manual" && existing.trigger === "auto" && existing.status === "queued") {
         this.updateSuggestion(existing.id, { trigger: "manual", stage: t("serverInsights.m042") });
         const entry = this.queue.find(entry => entry.id === existing.id);
-        if (entry?.kind === "suggestion") { this.queue = this.queue.filter(item => item !== entry); entry.runner = runner; if (clock) entry.clock = this.clockFor(clock); this.enqueue(entry, "manual"); }
+        if (entry?.kind === "suggestion") { this.queue = this.queue.filter(item => item !== entry); entry.runner = runner; entry.source = source; if (clock) entry.clock = this.clockFor(clock); this.enqueue(entry, "manual"); }
       }
       return structuredClone(this.suggestionJobs.find(job => job.id === existing.id)!);
     }
@@ -451,18 +389,13 @@ export class InsightManager {
       runner: selection.kind === "grok" ? grokPlan(selection).info : { ...BUILTIN_INSIGHT_RUNNER, kind: selection.kind, label: selection.kind === "auto" ? AUTO_RUNNER_LABEL : t("serverInsights.m045"),
         provider: selection.kind === "provider" ? selection.provider : null, model: null, thinkingOptionId: null },
       usage: null, error: null, report: null, basis: [] };
-    this.suggestionJobs.unshift(job); this.enqueue({ kind: "suggestion", id: job.id, paseo, runner, clock: resolved }, trigger); this.changed(); this.kick();
-    if (outcome) outcome.created = true;
+    this.suggestionJobs.unshift(job); this.enqueue({ kind: "suggestion", id: job.id, paseo, runner, clock: resolved, source }, trigger); this.changed(); this.kick();
     return structuredClone(job);
   }
   private async runSuggestion(entry: SuggestionQueueEntry) {
     const job = this.suggestionJobs.find(job => job.id === entry.id); if (!job || job.status === "canceled") return;
     const selection = structuredClone(entry.runner ?? this.settings.runner);
-    const abort = new AbortController(); this.current = { id: job.id, abort }; this.currentSuggestion = entry;
-    let finish!: () => void;
-    const finishing = new Promise<void>(resolve => { finish = resolve; });
-    this.suggestionFinishing.set(job.id, finishing);
-    const lateCleanups: Promise<void>[] = [];
+    const abort = new AbortController(); this.current = { id: job.id, abort };
     try {
       this.updateSuggestion(job.id, { status: "collecting", stage: t("serverInsights.m046") });
       // Earlier sets' actions the user marked done or dismissed go into the prompt, so it does not suggest them again (#66).
@@ -474,7 +407,7 @@ export class InsightManager {
       this.updateSuggestion(job.id, { runner: plan.info, status: "analyzing", stage: t("serverInsights.m047", { value1: plan.info.label }) });
       let parsed: ReturnType<typeof parseSuggestionText>;
       if (plan.info.kind !== "grok") {
-        const source = context.parentJob!;
+        const source = entry.source ?? context.parentJob!;
         let parent;
         try { parent = (await abortable(entry.paseo.agents.ref(source.agentId).refresh(), abort.signal))?.agent; }
         catch (error) { if (abort.signal.aborted) throw error; throw new Error(t("serverInsights.m048")); }
@@ -484,8 +417,7 @@ export class InsightManager {
           jobId: job.id, title: t("serverInsights.m050", { value1: job.window.days }), prompt: buildSuggestionPrompt(context),
           systemPrompt: SUGGESTION_SYSTEM_PROMPT, schema: suggestionReportSchema, parse: text => parseSuggestionText(text, context.references),
           signal: abort.signal, now: this.now, onSession: runner => { markInsightAgent(runner.sessionAgentId!); this.updateSuggestion(job.id, { runner }); },
-          onRetry: () => this.updateSuggestion(job.id, { stage: t("serverInsights.m051") }),
-          onLateCleanup: cleanup => { lateCleanups.push(cleanup); } });
+          onRetry: () => this.updateSuggestion(job.id, { stage: t("serverInsights.m051") }) });
         parsed = { ...result.value, usage: result.usage };
       } else {
         await this.refreshBinary(); if (!this.binary) throw new Error(t("serverInsights.m052"));
@@ -511,14 +443,7 @@ export class InsightManager {
       this.updateSuggestion(job.id, { status: "completed", stage: t("serverInsights.m056"), report: parsed.report, evidence: parsed.evidence, usage: parsed.usage, error: null });
     } catch (error) {
       if (!abort.signal.aborted && !this.closed) this.updateSuggestion(job.id, { status: "failed", stage: t("serverInsights.m057"), error: redactSecrets(error instanceof Error ? error.message : t("serverInsights.m058")).slice(0, 2000) });
-    } finally {
-      // Keep the subscription's caller-scoped Paseo alive through the executor's cleanup (including a helper created
-      // after cancellation) before the terminal event can release it. Each cleanup is already bounded.
-      for (const cleanup of lateCleanups) await Promise.race([cleanup.catch(() => {}), new Promise<void>(resolve => { const timer = setTimeout(resolve, 5_000); timer.unref(); })]);
-      if (this.current?.id === job.id) this.current = null; if (this.currentSuggestion?.id === job.id) this.currentSuggestion = null;
-      try { await this.persist(); }
-      finally { this.suggestionFinishing.delete(job.id); finish(); this.notifySuggestion(job.id); }
-    }
+    } finally { if (this.current?.id === job.id) this.current = null; await this.persist(); }
   }
   async cancelSuggestion(jobId: string): Promise<SuggestionJob> {
     await this.ready; const job = this.suggestionJobs.find(job => job.id === jobId); if (!job) throw new Error(t("serverInsights.m059"));
@@ -562,7 +487,7 @@ export class InsightManager {
     await this.ready; this.closed = true; for (const timer of this.autoTimers.values()) clearTimeout(timer); this.autoTimers.clear(); this.autoDue.clear();
     this.jobs = this.jobs.map(job => ACTIVE.has(job.status) ? { ...job, status: "canceled", stage: t("serverInsights.m064"), updatedAt: this.iso() } : job);
     this.suggestionJobs = this.suggestionJobs.map(job => ACTIVE.has(job.status) ? { ...job, status: "canceled", stage: t("serverInsights.m065"), updatedAt: this.iso() } : job);
-    this.queue = []; this.current?.abort.abort(); this.currentSuggestion = null; for (const id of [...this.suggestionWaiters.keys()]) this.notifySuggestion(id); this.tickets.clear(); if (this.saveTimer) clearTimeout(this.saveTimer); this.saveTimer = null;
+    this.queue = []; this.current?.abort.abort(); if (this.saveTimer) clearTimeout(this.saveTimer); this.saveTimer = null;
     await this.processing;
     if (this.executions.size) {
       let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -593,8 +518,8 @@ async function deeperCounts(paseo: PaseoApi, agentId: string, minTurns: number, 
  * `options.zone`: the zone a client reported last (index.server.ts passes `() => zones.device()`), for the day windows
  * of suggestions queued without a client's clock (grok-F3). Without it those windows are UTC days and say so.
  */
-export function registerInsights(server: PluginServerContext, options: { zone?: () => string | null; directory?: string; run?: typeof runGrokAnalysis; fetch?: typeof fetchTrajectory; findBinary?: typeof findGrokBinary; now?: () => number } = {}): () => Promise<void> {
-  const manager = new InsightManager({ zone: options.zone, directory: options.directory, run: options.run, fetch: options.fetch, findBinary: options.findBinary, now: options.now });
+export function registerInsights(server: PluginServerContext, options: Omit<InsightManagerOptions, "own"> = {}): () => Promise<void> {
+  const manager = new InsightManager({ ...options, own: ownClient(server) });
   server.handle(getInsightState, ({ agentId }, { paseo }) => { manager.attach(paseo); return manager.state(agentId); });
   server.handle(listInsightJobs, ({ agentId, revision }, { paseo }) => { manager.attach(paseo); return manager.list(agentId, revision); });
   server.handle(listInsightRunners, (_, { paseo }) => manager.runners(paseo));
@@ -602,22 +527,6 @@ export function registerInsights(server: PluginServerContext, options: { zone?: 
   server.handle(getInsightOverview, ({ days, utcOffsetMinutes, timeZone, revision }, { paseo }) => manager.overview(paseo, days, utcOffsetMinutes, revision, timeZone));
   server.handle(getInsightSuggestions, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.suggestions(jobId); });
   server.handle(startInsightSuggestions, ({ days, runner, timeZone, utcOffsetMinutes }, { paseo }) => manager.suggest(paseo, days, runner, "manual", { timeZone, utcOffsetMinutes }));
-  // Paseo 0.23: the RPC only issues a ticket; the subscription keeps the caller-scoped context.paseo alive while the
-  // queued job runs and reattaches on reconnect. Older hosts have no server.paseo and no client.subscribe: they keep
-  // the plain RPC, so the subscription is not registered there (old hosts would dispatch it as an RPC).
-  const liveServer = server as unknown as { paseo?: unknown; handle: (contract: unknown, handler: (input: any, context: any) => unknown) => void };
-  server.handle(prepareInsightSuggestions, (input, context) => {
-    const account = (context as unknown as { account?: { id?: string } }).account;
-    return manager.prepareSuggestionTicket(account?.id ?? "local", input.requestId, input.days, input.runner, { timeZone: input.timeZone, utcOffsetMinutes: input.utcOffsetMinutes }, !!liveServer.paseo);
-  });
-  if (liveServer.paseo) liveServer.handle(startInsightSuggestionRequest, async (input: { requestId: string }, context: any) => {
-    const account = (context as unknown as { account?: { id?: string } }).account;
-    const job = await manager.claimSuggestionTicket(context.paseo, account?.id ?? "local", input.requestId);
-    await context.push(structuredClone(job));
-    const done = await manager.waitForSuggestion(job.id, context.signal);
-    if (done && !context.signal.aborted && (done.status !== job.status || done.updatedAt !== job.updatedAt))
-      await context.push(structuredClone(done));
-  });
   server.handle(cancelInsightSuggestions, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.cancelSuggestion(jobId); });
   server.handle(setActionFeedback, ({ jobId, actionId, status }, { paseo }) => { manager.attach(paseo); return manager.actionFeedback(jobId, actionId, status); });
   server.handle(getInsightReport, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.report(jobId); });

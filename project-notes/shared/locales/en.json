@@ -600,6 +600,10 @@
     "validationIssue": "{field}: {message}",
     "projectReference": "{id} ({path})"
   },
+  "serverAccess": {
+    "cannotMessage": "This account cannot send messages to agents: it needs workspace.write",
+    "cannotLaunch": "This account cannot launch agents: it needs workspace.manage and workspace.write"
+  },
   "serverQuick": {
     "missing": "This prompt was deleted, is in the trash, or is no longer a prompt, so it cannot be sent with one tap.",
     "sent": "Sent “{title}”",

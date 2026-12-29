@@ -561,6 +561,10 @@
     "validationIssue": "{field}: {message}",
     "projectReference": "{id} ({path})"
   },
+  "serverAccess": {
+    "cannotMessage": "当前账号无法给 Agent 发消息：需要 workspace.write 权限",
+    "cannotLaunch": "当前账号无法启动 Agent：需要 workspace.manage 和 workspace.write 权限"
+  },
   "serverQuick": {
     "missing": "这条提示词已删除、在回收站里，或已不是提示词，不能一键发送。",
     "sent": "已发送「{title}」",

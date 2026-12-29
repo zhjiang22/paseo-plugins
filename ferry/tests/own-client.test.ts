@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { LABEL_CHAIN, ROW_HANDOFF } from "../shared/plugin-id";
 import type { Chain } from "../shared/model";
-import { retryRpc, startRpc, waitRpc, type MoveResult, type StartOutput } from "../shared/rpc";
+import { providersRpc, retryRpc, startRpc, waitRpc, type MoveResult, type StartOutput } from "../shared/rpc";
 import { createChainStore } from "../server/chain-store";
 import { gate, hostOf, type Caller } from "./caller-host";
-import { addAgent, assistant, createFake, createLink, say, scratchDir, user, type FakeLink } from "./harness";
+import { addAgent, assistant, CONFIG, createFake, createLink, say, scratchDir, SNAPSHOT, user, type FakeLink } from "./harness";
 
-// The second connection is the plugin's own on every version: a pretend one, or none (as where Paseo's files are missing).
+// The second connection, which only a host before 0.23 needs: a pretend one, or none (as where Paseo's files are missing).
 let link: FakeLink | null = null;
 vi.mock("../server/daemon-link", async (original) => ({
   ...(await original<typeof import("../server/daemon-link")>()),
@@ -76,7 +76,11 @@ describe("a move that outlasts its RPC", () => {
     slow.set("agents.create", started.promise);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const answer = host.move({ stopRunning: true });
-    await vi.waitFor(() => expect(changes).toHaveLength(1), { timeout: 5000 });
+    // Time stands still but for this: the stopped turn is looked at again after half a second.
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+      expect(changes).toContain("plugin agents.create ws-1");
+    }, { timeout: 5000 });
     await vi.advanceTimersByTimeAsync(20_000);
     const pending = await answer;
     if (pending.status !== "pending") throw new Error(`answered ${JSON.stringify(pending)}`);
@@ -89,14 +93,16 @@ describe("a move that outlasts its RPC", () => {
     expect(fake.creates).toHaveLength(1);
     expect(fake.agents.get(result.agentId)!.sends).toHaveLength(1);
     expect(source.archivedAt).not.toBeNull();
-    expect(changes).toEqual([`plugin agents.create ws-1`, `plugin agents.send ${result.agentId}`, "plugin agents.archive agent-a"]);
+    expect(changes).toEqual([...(scoped ? ["plugin agents.cancel agent-a"] : []), "plugin agents.create ws-1", `plugin agents.send ${result.agentId}`, "plugin agents.archive agent-a"]);
+    // The plugin's client stops the turn itself where it can; no second connection is opened then.
+    expect(link.calls).toEqual(scoped ? [] : ["cancel agent-a", "close"]);
   });
 
   it("asks the caller's client and changes nothing with it", async () => {
     const { move, changes } = start();
     const used: string[] = [];
     resultOf(await move({}, { used }));
-    expect(used).toEqual(["agents.refresh", "workspaces.refresh", "terminals.list"]);
+    expect(used).toEqual(["agents.refresh", "workspaces.refresh", "terminals.list", "agents.list"]);
     expect(changes.filter((change) => !change.startsWith("plugin "))).toEqual([]);
   });
 
@@ -112,6 +118,33 @@ describe("a move that outlasts its RPC", () => {
     expect(second).toEqual(first);
     expect(resultOf(await move({ requestId: "request-same" }))).toEqual(first);
     expect(fake.creates).toHaveLength(1);
+  });
+});
+
+describe("native continuation", () => {
+  it("runs on the plugin's client on Paseo 0.23, the running turn stopped first, where there is no second connection to be had", async () => {
+    const { fake, source, move, changes } = start();
+    source.status = "running";
+    // The pretend host's clock runs in November: an agent it creates now is new, not one that came back.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-11-09T09:00:00Z") });
+    expect(resultOf(await move({ target: "claude-alt", stopRunning: true }))).toMatchObject({ route: "native", agentId: "imported-1", archivedSource: true, warnings: [] });
+    expect(changes).toEqual(["plugin agents.cancel agent-a", "plugin agents.import ws-1", ...["applyConfig", "applyConfig", "applyConfig", "update", "update"].map((name) => `plugin agents.${name} imported-1`), "plugin agents.archive agent-a"]);
+    expect(fake.agents.get("imported-1")).toMatchObject({ workspaceId: "ws-1", cwd: "/work/app", title: "Fix the login bug", model: "vendor/opus-9", currentModeId: "acceptEdits", labels: { [LABEL_CHAIN]: chains()[0]!.id } });
+  });
+
+  it("takes the second connection on an older host", async () => {
+    const { fake, move } = start(false);
+    link = createLink(fake);
+    expect(resultOf(await move({ target: "claude-alt" }))).toMatchObject({ route: "native", agentId: "imported-1" });
+    expect(link.imports).toHaveLength(1);
+    expect(link.calls).toContain("close");
+  });
+
+  it.each(HOSTS)("is offered where %s can import: there without a second connection", async (_name, scoped) => {
+    const { call } = start(scoped);
+    const info = await call(providersRpc, { agentId: "agent-a" });
+    expect(info.native).toEqual(scoped ? { available: true, reason: null } : { available: false, reason: { code: "notes.nativeUnavailableHere" } });
+    expect(info.routes.find((route) => route.provider === "claude-alt")!.kind).toBe(scoped ? "native" : "handoff");
   });
 });
 
@@ -144,11 +177,11 @@ describe("who may move a conversation on Paseo 0.23", () => {
     ["may only read", { permissions: except("workspace.write") }, { code: "errors.lacksPermission", params: { permissions: "workspace.write" } }],
     ["may not read agents", { permissions: except("workspace.read") }, { code: "errors.lacksPermission", params: { permissions: "workspace.read" } }],
     ["may not read the host", { permissions: except("daemon.read") }, { code: "errors.lacksPermission", params: { permissions: "daemon.read" } }],
-  ])("refuses a caller who %s, with the turn still running and nothing written", async (_name, caller, reason) => {
+  ])("refuses a caller who %s, with the turn still running and nothing written or imported", async (_name, caller, reason) => {
     const { fake, source, move, changes } = start();
     link = createLink(fake);
     source.status = "running";
-    expect(await move({ stopRunning: true }, caller)).toEqual({ status: "refused", reason });
+    for (const target of ["codex-team", "claude-alt"]) expect(await move({ target, stopRunning: true }, caller)).toEqual({ status: "refused", reason });
     expect([source.status, link.calls, changes, chains()]).toEqual(["running", [], [], []]);
   });
 
@@ -266,11 +299,7 @@ describe("agents of the conversation the caller cannot see", () => {
   it("do not take over a session they also hold", async () => {
     for (const hidden of [["agent-h", "ws-2", "/work/other"], []]) {
       const { fake, move } = start();
-      link = createLink(fake);
       addAgent(fake, { id: "agent-h", provider: "claude-alt", workspaceId: "ws-2", cwd: "/work/other", persistence: { provider: "claude-alt", sessionId: "agent-a-session" } });
-      const importAgent = link.importAgent;
-      // As the daemon does while an active agent holds the session.
-      link.importAgent = async (input) => ([...fake.agents.values()].some((agent) => agent.provider === input.providerId && agent.persistence?.sessionId === input.providerHandleId) ? Promise.reject(new Error("Provider session is already imported")) : importAgent(input));
       const output = await move({ target: "claude-alt" }, { hidden });
       if (hidden.length) {
         expect(resultOf(output).route).toBe("handoff");
@@ -278,5 +307,37 @@ describe("agents of the conversation the caller cannot see", () => {
       } else expect(resultOf(output)).toMatchObject({ route: "native", agentId: "agent-h", reused: true });
       expect(fake.agents.get("agent-h")!.labels?.[LABEL_CHAIN] === undefined).toBe(hidden.length > 0);
     }
+  });
+
+  it("keep their sessions: none is imported for a caller who never saw it", async () => {
+    for (const hidden of [["agent-a", "ws-2", "/work/other"], []]) {
+      const host = start();
+      const agentId = await elsewhere(host);
+      const output = await host.move({ agentId, target: "claude-alt" }, { hidden });
+      expect(resultOf(output).route).toBe(hidden.length ? "handoff" : "native-switch-back");
+      expect(host.changes.includes("plugin agents.import ws-1")).toBe(!hidden.length);
+      if (hidden.length) expect(JSON.stringify(output)).not.toContain("agent-a");
+    }
+  });
+
+  it("are not brought back by an import on their provider", async () => {
+    for (const hidden of [["agent-a"], []]) {
+      const host = start();
+      const agentId = resultOf(await host.move({ target: "claude-alt" })).agentId;
+      const output = await host.move({ agentId, target: "claude-main" }, { hidden });
+      expect(resultOf(output)).toMatchObject(hidden.length ? { route: "handoff", restored: false } : { route: "native", agentId: "agent-a", restored: true });
+      expect(host.source.archivedAt === null).toBe(!hidden.length);
+      if (hidden.length) expect(JSON.stringify(output)).not.toContain("agent-a");
+    }
+  });
+
+  it("do not keep a session from a caller who had it on an agent of their own", async () => {
+    const host = start();
+    const alt = SNAPSHOT.find((entry) => entry.provider === "claude-alt")!;
+    host.fake.paseo.providers.snapshot = async () => ({ entries: [...SNAPSHOT, { ...alt, provider: "claude-third" }] });
+    host.fake.paseo.config.get = async () => ({ config: { providers: { ...CONFIG, "claude-third": { extends: "claude" } } } });
+    const seen = resultOf(await host.move({ target: "claude-alt" })).agentId;
+    const here = resultOf(await host.move({ agentId: seen, target: "codex-team" })).agentId;
+    expect(resultOf(await host.move({ agentId: here, target: "claude-third" }, { hidden: ["agent-a"] })).route).toBe("native-switch-back");
   });
 });

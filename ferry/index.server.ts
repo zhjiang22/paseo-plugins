@@ -23,8 +23,8 @@ import { DEFAULT_SETTINGS, ferrySettings, settingsSchema, type FerrySettings } f
 
 /**
  * Ferry's daemon side: the chains (files under `$PASEO_HOME/plugin-data/<id>/`), the moves, the history tool and the
- * turn-end watch for deliveries and limit notices. No network requests of its own and no subprocesses; native
- * continuation opens a second local connection to this daemon (see server/daemon-link.ts).
+ * turn-end watch for deliveries and limit notices. No network requests of its own and no subprocesses; before Paseo
+ * 0.23, native continuation and stopping a turn open a second local connection to this daemon (server/daemon-link.ts).
  */
 export default function contribute(server: PluginServerContext) {
   const home = paseoHome();

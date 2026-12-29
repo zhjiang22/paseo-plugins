@@ -157,6 +157,7 @@
     "targetNoModels": "{label} 没有可选的模型。",
     "running": "「{title}」正在运行。要先停掉这一轮，再交给 {label} 吗？",
     "cannotStop": "没能停掉这一轮：{error}",
+    "cannotStopHere": "这台 daemon 上摆渡停不了正在运行的一轮，请先自己停掉，再换 Agent。",
     "stillRunning": "这一轮停不下来，没有交接。",
     "createFailed": "没能在 {label} 上新开 Agent：{error}。原来的 Agent 没动。",
     "busy": "这个 Agent 正在交接中，请稍等。",

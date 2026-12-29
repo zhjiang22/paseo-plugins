@@ -8,9 +8,9 @@ import { ENVELOPE_TITLE, LABEL_CHAIN, LABEL_FROM_AGENT, LABEL_VISIT, MESSAGE_PRE
 import type { HandoffRow, MovedRow } from "../shared/kinds";
 import type { MoveResult } from "../shared/rpc";
 import type { FerryContext } from "./context";
-import type { DaemonLink } from "./daemon-link";
+import { clientLink, type DaemonLink } from "./daemon-link";
 import { addVisit, deltaItems, lineageOf } from "./history";
-import { envelopeFor, readSource, type Plan } from "./plan";
+import { envelopeFor, makePlan, readSource, type Plan, type PlanInput, type PlanOutcome } from "./plan";
 import { renderRecord } from "./record";
 import type { AgentLike, Note, PaseoLike, TextAttachment } from "./types";
 
@@ -84,19 +84,28 @@ async function save(run: Run): Promise<void> {
   await run.plan.store.write(run.plan.chain);
 }
 
+/** The client's own import and stop where it has them, else the second connection. */
+const openLink = async (paseo: PaseoLike, ctx: FerryContext): Promise<DaemonLink> => clientLink(paseo) ?? ctx.connect();
+
 /**
- * Stops an agent's running turn, waiting up to 20 s for it to end. It runs before the move is planned, so the history
- * includes everything the turn did; nothing has been written when it refuses.
+ * Stops the source's running turn, waiting up to 20 s for it to end. The move is planned after it, so the history
+ * includes everything the turn did, and once before it: no turn is stopped for a move that cannot go on. Nothing has
+ * been written when it refuses.
  */
-export async function stopTurn(paseo: PaseoLike, ctx: FerryContext, agentId: string, onPhase: (phase: Phase) => void): Promise<{ stopped: boolean } | { refused: Note }> {
+export async function stopTurn(paseo: PaseoLike, ctx: FerryContext, input: PlanInput, onPhase: (phase: Phase) => void): Promise<{ stopped: boolean } | { refusal: Exclude<PlanOutcome, { status: "ok" }> }> {
+  const { agentId } = input;
+  const refused = (reason: Note) => ({ refusal: { status: "refused" as const, reason } });
   const source = await readSource(paseo, ctx, agentId).catch(() => null);
   if (source?.status !== "running") return { stopped: false };
   onPhase("stopping");
+  const possible = await makePlan(paseo, ctx, input, { dry: true });
+  if (possible.status !== "ok") return { refusal: possible };
+  if (!clientLink(paseo) && !(await ctx.canConnect().catch(() => false))) return refused({ code: "errors.cannotStopHere" });
   let link: DaemonLink;
   try {
-    link = await ctx.connect();
+    link = await openLink(paseo, ctx);
   } catch (error) {
-    return { refused: { code: "errors.cannotStop", params: { error: errorText(error) } } };
+    return refused({ code: "errors.cannotStop", params: { error: errorText(error) } });
   }
   try {
     await link.cancelAgent(agentId);
@@ -105,9 +114,9 @@ export async function stopTurn(paseo: PaseoLike, ctx: FerryContext, agentId: str
       await ctx.sleep(500);
       current = await readSource(paseo, ctx, agentId).catch(() => current);
     }
-    return current?.status === "running" ? { refused: { code: "errors.stillRunning" } } : { stopped: true };
+    return current?.status === "running" ? refused({ code: "errors.stillRunning" }) : { stopped: true };
   } catch (error) {
-    return { refused: { code: "errors.cannotStop", params: { error: errorText(error) } } };
+    return refused({ code: "errors.cannotStop", params: { error: errorText(error) } });
   } finally {
     await link.close().catch(() => undefined);
   }
@@ -413,7 +422,7 @@ async function native(run: Run): Promise<MoveOutcome> {
   let link: DaemonLink;
   let moved: { agent: AgentLike; restored: boolean; reused: boolean };
   try {
-    link = await ctx.connect();
+    link = await openLink(paseo, ctx);
   } catch (error) {
     return fallBack(run, visit, "notes.nativeUnavailable", error);
   }
@@ -463,7 +472,7 @@ async function nativeSwitchBack(run: Run): Promise<MoveOutcome> {
   let link: DaemonLink;
   let moved: { agent: AgentLike; restored: boolean; reused: boolean };
   try {
-    link = await ctx.connect();
+    link = await openLink(paseo, ctx);
   } catch (error) {
     return fallBack(run, visit, "notes.nativeUnavailable", error);
   }

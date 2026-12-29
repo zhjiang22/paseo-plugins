@@ -119,12 +119,32 @@ describe("handoff to a new agent", () => {
     expect(fake.agents.get(output.result.agentId)!.sends[0]!.attachments![0]!.text).toContain("Stopped halfway through the migration.");
   });
 
-  it("writes nothing when a running turn cannot be stopped", async () => {
+  it.each([
+    ["nobody", { status: "refused", reason: { code: "errors.unknownTarget" } }],
+    ["claude", { status: "refused", reason: { code: "errors.targetDisabled" } }],
+    ["claude-main", { status: "refused", reason: { code: "errors.sameProvider" } }],
+    [undefined, { status: "choose", reason: { code: "errors.chooseTarget" } }],
+  ])("leaves a running turn alone when the move to %s cannot go on", async (target, answer) => {
+    const fake = createFake();
+    const link = createLink(fake);
+    const ctx = createContext(fake, { link });
+    const source = conversation(fake);
+    source.status = "running";
+    expect(await run(fake, ctx, { agentId: "agent-a", ...(target ? { target } : {}), stopRunning: true })).toMatchObject(answer);
+    expect([source.status, link.calls, readdirSync(ctx.dir)]).toEqual(["running", [], []]);
+  });
+
+  it.each([
+    ["the daemon offers no way in", false, { code: "errors.cannotStopHere" }],
+    ["the connection fails", true, { code: "errors.cannotStop", params: { error: "no link" } }],
+  ])("writes nothing when a running turn cannot be stopped because %s", async (_name, offered, reason) => {
     const fake = createFake();
     const ctx = createContext(fake);
-    conversation(fake).status = "running";
-    expect(await run(fake, ctx, { agentId: "agent-a", target: "codex-team", stopRunning: true })).toMatchObject({ status: "refused", reason: { code: "errors.cannotStop" } });
-    expect(readdirSync(ctx.dir)).toEqual([]);
+    ctx.canConnect = async () => offered;
+    const source = conversation(fake);
+    source.status = "running";
+    expect(await run(fake, ctx, { agentId: "agent-a", target: "codex-team", stopRunning: true })).toEqual({ status: "refused", reason });
+    expect([source.status, readdirSync(ctx.dir)]).toEqual(["running", []]);
   });
 
   it("reads a mode its provider no longer reports as careful, so the target never gets its default unasked", async () => {

@@ -268,7 +268,7 @@ export interface FakeLink extends DaemonLink {
   failImport: { value: boolean };
 }
 
-/** The second connection: an import shares the source session's rows (it is the same session file). */
+/** The daemon's import, stop and agent settings, as either way to them ends up there: an import shares the source session's rows (it is the same session file). */
 export function createLink(fake: Fake): FakeLink {
   const imports: ImportAgentRequest[] = [];
   const calls: string[] = [];
@@ -281,6 +281,7 @@ export function createLink(fake: Fake): FakeLink {
       if (failImport.value) throw new Error("import refused");
       imports.push(input);
       const existing = [...fake.agents.values()].find((agent) => agent.provider === input.providerId && agent.persistence?.sessionId === input.providerHandleId);
+      if (existing && !existing.archivedAt) throw new Error("Provider session is already imported");
       if (existing) {
         existing.archivedAt = null;
         return { ...existing, rows: undefined } as unknown as AgentLike;
@@ -291,6 +292,7 @@ export function createLink(fake: Fake): FakeLink {
         provider: input.providerId,
         workspaceId: input.workspaceId ?? null,
         cwd: input.cwd,
+        title: "named after its first message",
         labels: input.labels ?? {},
         persistence: { provider: input.providerId, sessionId: input.providerHandleId },
         // The same session: the provider replays its history (a new epoch, the attachment joined to the message).

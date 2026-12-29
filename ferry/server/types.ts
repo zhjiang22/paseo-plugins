@@ -2,6 +2,7 @@
 // a feature, not a crash. The real `paseo` handed to plugin handlers satisfies these.
 
 import type { SnapshotEntryLike, ProviderConfigLike } from "../shared/families";
+import type { ImportAgentRequest } from "./daemon-link";
 import type { TimelinePaseo } from "./timeline-reader";
 
 export interface AgentLike {
@@ -50,6 +51,10 @@ export interface AgentRefLike {
   archive(): Promise<unknown>;
   send(text: string, options?: { messageId?: string; attachments?: TextAttachment[] }): Promise<unknown>;
   timeline: ReturnType<TimelinePaseo["agents"]["ref"]>["timeline"] & { append(item: PluginRow): Promise<unknown> };
+  /** These three, and `import`, from Paseo 0.23. */
+  cancel?(): Promise<unknown>;
+  applyConfig?(patch: { model?: string | null; modeId?: string; thinkingOptionId?: string | null }): Promise<unknown>;
+  update?(patch: { title?: string; labels?: Record<string, string> }): Promise<unknown>;
 }
 
 export interface CreateOptions {
@@ -67,6 +72,7 @@ export interface PaseoLike {
   agents: {
     ref(id: string): AgentRefLike;
     create(options: CreateOptions & { cwd: string }): Promise<{ id: string }>;
+    import?(options: ImportAgentRequest): Promise<{ current(): AgentLike | null; refresh(): Promise<{ agent: AgentLike } | null> }>;
     list(options: AgentListOptions): Promise<{ entries: readonly { agent: AgentLike }[]; pageInfo?: { nextCursor: string | null; hasMore: boolean } | null }>;
   };
   workspaces: { ref(id: string): { agents: { create(options: CreateOptions): Promise<{ id: string }> } } };

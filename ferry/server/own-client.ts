@@ -8,6 +8,7 @@
 
 import { LABEL_CHAIN } from "../shared/plugin-id";
 import type { FerryContext } from "./context";
+import type { ImportAgentRequest } from "./daemon-link";
 import { activeAgents } from "./move";
 import { nativeAvailable } from "./plan";
 import type { AgentRefLike, Note, PaseoLike } from "./types";
@@ -79,14 +80,15 @@ const checked = (checks: () => Promise<Granted>) =>
     refused(unreadable("Paseo did not answer in time")),
   );
 
-/** The plugin's client without the agents in `hidden`, and with lists cut to `listed`. */
-function without(own: PaseoLike, hidden: ReadonlySet<string>, listed: ReadonlySet<string>): PaseoLike {
+/** The plugin's client without the agents in `hidden`, with lists cut to `listed` and imports to those `mayImport` lets through. */
+function without(own: PaseoLike, hidden: ReadonlySet<string>, listed: ReadonlySet<string>, mayImport: (request: ImportAgentRequest) => boolean): PaseoLike {
   const refuse = () => Promise.reject(new Error("outside session scope"));
-  const nothing: AgentRefLike = { refresh: refuse, archive: refuse, send: refuse, timeline: { refetch: refuse, append: refuse } };
+  const nothing: AgentRefLike = { refresh: refuse, archive: refuse, send: refuse, timeline: { refetch: refuse, append: refuse }, cancel: refuse, applyConfig: refuse, update: refuse };
   return {
     agents: {
       ref: (id) => (hidden.has(id) ? nothing : own.agents.ref(id)),
       create: (options) => own.agents.create(options),
+      ...(own.agents.import ? { import: (request) => (mayImport(request) ? own.agents.import!(request) : refuse()) } : {}),
       async list(options) {
         const page = await own.agents.list(options);
         return { ...page, entries: page.entries.filter(({ agent }) => listed.has(agent.id)) };
@@ -99,9 +101,10 @@ function without(own: PaseoLike, hidden: ReadonlySet<string>, listed: ReadonlySe
 }
 
 /**
- * The client a move from `agentId` runs on for this caller. They need the permissions its requests need, their own client
- * has to read the source, and they have to be allowed to start an agent where the new one goes. Earlier agents of the
- * conversation they cannot see, and agents elsewhere that hold its session, take no part and are not named.
+ * The client a move from `agentId` runs on for this caller. They need the permissions its requests need (a stop and an
+ * import need none besides), their own client has to read the source, and they have to be allowed to start an agent
+ * where the new one goes. Earlier agents of the conversation they cannot see, and agents elsewhere that hold its
+ * session, take no part and are not named.
  */
 export async function movingClient(own: PaseoLike | undefined, context: { paseo: unknown }, ctx: FerryContext, agentId: string): Promise<Granted> {
   const caller = context.paseo as CallerPaseo;
@@ -132,11 +135,19 @@ export async function movingClient(own: PaseoLike | undefined, context: { paseo:
     // Only native continuation looks for an agent that is not in the chain.
     const listed = new Set<string>();
     const list = async () => {
-      if (!(await ctx.settings()).native || !(await nativeAvailable(ctx))) return;
+      if (!(await ctx.settings()).native || !(await nativeAvailable(own, ctx))) return;
       for await (const agent of activeAgents(caller)) listed.add(agent.id);
     };
     await Promise.all([within(LIST_MS, list().catch(() => undefined), undefined), ...earlier]);
-    return ok(without(own, hidden, listed));
+    // The host does not ask whose session an import names. One that only hidden agents held would bring over what was
+    // said there, and on a hidden agent's own provider the import would bring back that agent.
+    const mayImport = ({ providerId, providerHandleId: session }: ImportAgentRequest) => {
+      const holders = chain?.visits.filter((visit) => visit.sessionId === session) ?? [];
+      const theirs = holders.filter((visit) => hidden.has(visit.agentId));
+      const seen = session === source.persistence?.sessionId || theirs.length < holders.length;
+      return seen && !theirs.some((visit) => visit.provider === providerId);
+    };
+    return ok(without(own, hidden, listed, mayImport));
   });
 }
 

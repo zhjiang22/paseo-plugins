@@ -11,7 +11,7 @@ export interface FerryContext {
   settings(): Promise<FerrySettings>;
   daemonEnv: Readonly<Record<string, string | undefined>>;
   userHome: string;
-  /** The second connection (native continuation, stopping a turn); throws when Paseo's internals are not there. */
+  /** The second connection, for a client without its own import and stop; throws when Paseo's internals are not there. */
   connect(): Promise<DaemonLink>;
   /** Whether `connect` can work at all, without connecting (files present, client found). Cached by the caller. */
   canConnect(): Promise<boolean>;

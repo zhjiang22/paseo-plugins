@@ -163,6 +163,7 @@
     "targetNoModels": "{label} offers no models.",
     "running": "“{title}” is running. Stop the turn and continue on {label}?",
     "cannotStop": "Could not stop the turn: {error}",
+    "cannotStopHere": "Ferry cannot stop a turn on this daemon. Stop it yourself, then move the conversation.",
     "stillRunning": "The turn did not stop, so nothing was handed over.",
     "createFailed": "Could not start an agent on {label}: {error}. The current agent is untouched.",
     "busy": "A move from this agent is already under way.",

@@ -10,7 +10,7 @@
 //   ferry retry <chain> <delivery>           send a handoff that did not get through again
 //
 // <agent> is an agent id, a unique id prefix, or an exact title. The daemon is found the way the paseo CLI finds it:
-// $PASEO_HOME (default ~/.paseo), its paseo.pid and local-credential.
+// $PASEO_HOME (default ~/.paseo), its paseo.pid and the owner socket named there (before Paseo 0.22: local-credential).
 
 import { randomUUID } from "node:crypto";
 import { access, readFile, realpath } from "node:fs/promises";
@@ -66,18 +66,43 @@ export function paseoHome(env = process.env) {
   return resolve(home === "~" ? homedir() : home.startsWith("~/") ? join(homedir(), home.slice(2)) : home);
 }
 
+const readRecord = (path) => readFile(path, "utf8").then(JSON.parse).catch(() => null);
+
+function isRunning(pid) {
+  try {
+    return typeof pid === "number" && process.kill(pid, 0);
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+/** Where the paseo CLI connects and what it signs in with; server/daemon-link.ts has the same and says why. */
+export async function readDaemonAddress(home) {
+  const file = join(home, "paseo.pid");
+  const lock = await readRecord(file);
+  if (!lock) throw new Error(`Cannot read the daemon's address (${file}). Is the daemon running?`);
+  if (typeof lock.listen !== "string" || !lock.listen) throw new Error(`${file} has no listen address.`);
+  if (typeof lock.ownerEndpoint === "string" && lock.ownerEndpoint) return { endpoint: lock.ownerEndpoint };
+  const worker = await readRecord(join(home, "worker-owner-endpoint.json"));
+  if (worker && typeof worker.ownerEndpoint === "string" && worker.supervisorPid === lock.pid && worker.serverId === lock.serverId && isRunning(worker.pid)) {
+    return { endpoint: worker.ownerEndpoint };
+  }
+  const token = (await readFile(join(home, "local-credential"), "utf8").catch(() => "")).trim();
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error(`The daemon offers no local sign-in: ${file} names no owner socket, and there is no usable local credential.`);
+  return { endpoint: lock.listen, token };
+}
+
 export async function connect() {
-  const home = paseoHome();
-  const { listen } = JSON.parse(await readFile(join(home, "paseo.pid"), "utf8"));
-  const token = (await readFile(join(home, "local-credential"), "utf8")).trim();
+  const { endpoint, token } = await readDaemonAddress(paseoHome());
   const entry = await clientEntry();
   const { createHostClient } = await import(pathToFileURL(entry.node).href);
   const { createPaseoApi } = await import(pathToFileURL(entry.root).href);
-  const client = createHostClient(listen, {
+  const client = createHostClient(endpoint, {
     clientId: `${PLUGIN_ID}-cli`,
     clientType: "cli",
     appVersion: await version(entry.node),
-    localCredential: () => token,
+    // Clients take the credential under the second name from Paseo 0.22; `paseo` may be newer or older than the daemon.
+    ...(token ? { localCredential: () => token, legacyLocalCredential: token } : {}),
     connectTimeoutMs: 15_000,
     reconnect: { enabled: false },
   });

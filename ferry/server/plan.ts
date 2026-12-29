@@ -13,6 +13,7 @@ import { decideRoute, type RouteDecision } from "../shared/strategy";
 import { t } from "../shared/text";
 import type { ChainStore } from "./chain-store";
 import type { FerryContext } from "./context";
+import { clientLink } from "./daemon-link";
 import { deltaItems, lineageOf, settle } from "./history";
 import { overlayStore } from "./overlay";
 import { loadProviders, type Providers } from "./providers";
@@ -91,8 +92,9 @@ async function agentExists(paseo: PaseoLike, agentId: string): Promise<boolean> 
 }
 
 const nativeChecks = new WeakMap<object, { at: number; ok: boolean }>();
-/** Whether the second connection can work; cached for a minute per context. */
-export async function nativeAvailable(ctx: Pick<FerryContext, "canConnect" | "now">): Promise<boolean> {
+/** Whether a session can be imported: with the client's own call, else over the second connection (cached for a minute per context). */
+export async function nativeAvailable(paseo: PaseoLike, ctx: Pick<FerryContext, "canConnect" | "now">): Promise<boolean> {
+  if (clientLink(paseo)) return true;
   const now = ctx.now().getTime();
   const cached = nativeChecks.get(ctx);
   if (cached && now - cached.at < 60_000) return cached.ok;
@@ -191,7 +193,7 @@ export async function makePlan(paseo: PaseoLike, ctx: FerryContext, input: PlanI
   const chain = settled.chain;
 
   // The route.
-  const nativeOk = settings.native && (await nativeAvailable(ctx));
+  const nativeOk = settings.native && (await nativeAvailable(paseo, ctx));
   const sessionFile = nativeOk && sessionId && sourceProvider?.storeKey ? await ctx.findSessionFile(sourceProvider.storeKey, sessionId).then((file) => (file === undefined ? undefined : !!file)) : false;
   // Earlier agents on the target that still exist (one may have been deleted since).
   const alive = new Set<string>();

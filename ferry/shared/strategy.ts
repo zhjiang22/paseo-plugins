@@ -38,7 +38,7 @@ export function decideRoute(input: {
   source: RouteSource;
   target: ProviderInfo;
   chain: Chain | null;
-  /** Native continuation allowed: the setting is on and the second connection works. */
+  /** Native continuation allowed: the setting is on and sessions can be imported here. */
   native: boolean;
   /** Start a new agent whatever else is possible. */
   fresh: boolean;

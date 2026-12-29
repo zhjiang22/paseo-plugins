@@ -38,7 +38,7 @@ const summary = (provider: ProviderInfo, home: string) => ({
 export async function describe(paseo: PaseoLike, ctx: FerryContext, agentId?: string): Promise<ProvidersInfo> {
   const settings = await ctx.settings();
   const providers = await loadProviders(paseo, settings, ctx);
-  const nativeOk = settings.native && (await nativeAvailable(ctx));
+  const nativeOk = settings.native && (await nativeAvailable(paseo, ctx));
   const native = { available: nativeOk, reason: nativeOk ? null : { code: settings.native ? "notes.nativeUnavailableHere" : "notes.nativeOff" } };
   const base = { providers: providers.list.map((provider) => summary(provider, ctx.userHome)), native };
   if (!agentId) return { ...base, agent: null, routes: [], partner: null };
@@ -129,8 +129,8 @@ export async function start(paseo: PaseoLike, ctx: FerryContext, operations: Ope
     // From the stop to the end of the move nothing else writes a chain: a delivery retry or a turn's bookkeeping waits,
     // and a second move plans on what this one leaves.
     ctx.store.withLock(input.agentId, async (): Promise<StartOutput> => {
-      const stop = input.stopRunning ? await stopTurn(paseo, ctx, input.agentId, phase) : { stopped: false };
-      if ("refused" in stop) return { status: "refused", reason: stop.refused };
+      const stop = input.stopRunning ? await stopTurn(paseo, ctx, input, phase) : { stopped: false };
+      if ("refusal" in stop) return stop.refusal;
       const outcome = await makePlan(paseo, ctx, input, { dry: false });
       if (outcome.status !== "ok") return outcome;
       if (stop.stopped) outcome.plan.notes.push({ code: "notes.stopped" });

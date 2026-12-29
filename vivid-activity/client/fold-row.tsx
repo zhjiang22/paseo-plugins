@@ -15,7 +15,7 @@ import type { FoldItemData } from "../shared/timeline";
 import { looks, type LookKey, type RowStatus } from "../shared/vivid-model";
 import { usePalette, useStrength } from "./activity";
 import { STRENGTH_OPACITY } from "../shared/settings";
-import { densityMetrics, useDensity, useFoldRow } from "./density";
+import { useFoldRow, useRowMetrics, type WorkRowProps } from "./density";
 import { foldRuntime } from "./fold-runtime";
 import { aria, compactNumber, hue, isDarkTheme, withAlpha, type Hue } from "./kit";
 import { Breathe, Flash, Pop, useChangeCount } from "./motion";
@@ -139,12 +139,12 @@ function FoldChangeList({ agentId, theme, data, lineHeight, indent }: { agentId:
  * 本地补丁：折叠摘要行。已结束的段：「12 步 · 思考 2 · 命令 5 · 读取 3 · 编辑 2 … 失败 1 · 1 分 20 秒 ✓ ›」；
  * 运行中的段：「前面 7 步 …」。点一下展开整段（Paseo 重新投影，被折叠的行回来），再点收起；选择在本次会话里记住。
  */
-export function FoldRow({ agentId, item, theme, layout, timestamp }: PluginTimelineItemProps<FoldItemData>) {
+export function FoldRow({ agentId, item, theme, layout, timestamp, openScreen }: WorkRowProps<FoldItemData>) {
   useI18n();
   const data = item.data;
   useFoldRow(agentId, undefined, undefined, timestamp);
   const palette = usePalette(theme);
-  const metrics = densityMetrics(useDensity(), layout.compact, layout.platform !== "web");
+  const metrics = useRowMetrics(layout, openScreen);
   const done = data.mode === "done";
   const status: RowStatus = data.failed > 0 ? "failed" : data.canceled > 0 && data.canceled === data.steps ? "canceled" : "completed";
   const tone = !done ? "blue" : status === "failed" ? "red" : status === "canceled" ? "muted" : "green";
@@ -175,7 +175,7 @@ export function FoldRow({ agentId, item, theme, layout, timestamp }: PluginTimel
     }),
     [metrics.lineHeight, theme],
   );
-  const card: ViewStyle = { marginHorizontal: 0, marginTop: metrics.marginTop, marginBottom: metrics.marginBottom };
+  const card: ViewStyle = { marginTop: metrics.marginTop, marginBottom: metrics.marginBottom };
   const row: ViewStyle = {
     flexDirection: "row",
     alignItems: "center",

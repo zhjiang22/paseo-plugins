@@ -123,6 +123,7 @@ beforeAll(async () => {
     `export { FoldChanges } from ${JSON.stringify(path.join(here, "fold-changes.tsx"))};`,
     `export { ChangeStat, TurnTokens } from ${JSON.stringify(path.join(here, "fold-row.tsx"))};`,
     `export { FoldRow } from ${JSON.stringify(path.join(here, "fold-row.tsx"))};`,
+    `export { TurnTimeRow } from ${JSON.stringify(path.join(here, "turn-time.tsx"))};`,
     `export { DiffBlock } from ${JSON.stringify(path.join(here, "activity-details.tsx"))};`,
     `export { PreviewPanel } from ${JSON.stringify(path.join(here, "settings-preview-rows.tsx"))};`,
     `export { DisplaySettings } from ${JSON.stringify(path.join(here, "settings.tsx"))};`,
@@ -301,6 +302,57 @@ describe("the pinned question on the phone apps (grok-B2)", () => {
     const body = all.find((node) => node.type === "Text" && textOf(node) === "把 README 翻成英文");
     expect(body?.props).toMatchObject({ selectable: true });
     expect(body?.props.numberOfLines).toBeUndefined();
+  });
+});
+
+describe("each row brings the margins for the gap its app leaves (issue #82)", () => {
+  const full = { colors: { ...theme.colors, accentForeground: "#ffffff", statusSuccess: "#3fb950", statusWarning: "#d29922", statusDanger: "#f85149" } };
+  const tool = (status: string) => ui.createToolCallData({ type: "tool_call", callId: `call-${status}`, name: "bash", status, error: null, detail: { type: "shell", command: "npm test" } });
+  const fold = { segment: "1", mode: "done", expanded: false, steps: 3, hidden: 3, counts: [["shell", 3]], failed: 0, canceled: 0, durationMs: 1000, endedAt: null };
+  // Paseo 0.23 passes `openScreen` to every timeline row; 0.22 and earlier do not.
+  const APPS = [["Paseo 0.22", {}, { compact: -6, standard: -3 }], ["Paseo 0.23", { openScreen() {} }, { compact: 2, standard: 5 }]] as const;
+
+  function margins(type: unknown, data: unknown, density: string, app: object, platform = "web"): unknown[] {
+    (globalThis as { __vividSettings?: unknown }).__vividSettings = { status: "ready", values: { ...ui.activitySettings.schema.parse({}), density } };
+    try {
+      const [root] = render({ type, props: { agentId: `agent-gap-${platform}`, item: { data }, theme: full, timestamp: new Date(1_000), layout: { compact: platform !== "web", platform }, ...app } });
+      const style = flatten((root as HostNode).props.style);
+      return [style.marginTop, style.marginBottom];
+    } finally {
+      (globalThis as { __vividSettings?: unknown }).__vividSettings = undefined;
+    }
+  }
+
+  for (const [name, app, expected] of APPS) for (const density of ["compact", "standard"] as const) for (const platform of ["web", "ios", "android"]) {
+    it(`${name}, ${density}, ${platform}: tool, thought and summary rows`, () => {
+      const margin = expected[density];
+      expect(margins(ui.ColorfulToolCall, tool("completed"), density, app, platform)).toEqual([margin, margin]);
+      expect(margins(ui.ColorfulReasoning, ui.createReasoningData({ type: "reasoning", text: "Looking." }, "complete"), density, app, platform)).toEqual([margin, margin]);
+      expect(margins(ui.FoldRow, fold, density, app, platform)).toEqual([margin, margin]);
+    });
+
+    it(`${name}, ${density}, ${platform}: the turn-time row is appended, so it stays on the 16px gap`, () => {
+      const margin = density === "compact" ? -6 : -3;
+      expect(margins(ui.TurnTimeRow, { at: 1_000, turnId: "turn", outcome: "completed" }, density, app, platform)).toEqual([margin, margin]);
+    });
+  }
+
+  it("gives the running last row of a phone app the visual gap the app leaves out", () => {
+    expect(margins(ui.ColorfulToolCall, tool("running"), "compact", {}, "ios")).toEqual([10, -6]);
+    expect(margins(ui.ColorfulToolCall, tool("running"), "compact", { openScreen() {} }, "ios")).toEqual([2, 2]);
+  });
+
+  it("starts the pinned question inside its row: 2px below the edge, or below the part a negative margin pulls up", () => {
+    const top = (density: string, hostGap: number) => {
+      const metrics = ui.densityMetrics(density, true, true, hostGap);
+      const [strip] = render({ type: ui.PinnedPromptView, props: { title: "本轮提问", text: "把 README 翻成英文", truncated: false, theme, mode: "vivid", metrics } }).flatMap(nodesOf).filter((node) => flatten(node.props.style).borderLeftWidth === 3);
+      return { strip: flatten(strip!.props.style).marginTop as number, row: metrics.marginTop as number };
+    };
+    for (const density of ["compact", "standard"]) {
+      const old = top(density, 16);
+      expect(old.row + old.strip).toBe(2);
+      expect(top(density, 0).strip).toBe(2);
+    }
   });
 });
 

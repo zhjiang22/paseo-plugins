@@ -164,9 +164,9 @@ export function PinnedPromptView({ title, text: raw, truncated, theme, mode, met
     const lineHeight = metrics.lineHeight + 3;
     return {
       strip: {
-        // First thing in the row, which pulls itself up by its negative top margin into the gap above it (a native list
-        // cell clips there): start below that.
-        marginTop: 2 - metrics.marginTop,
+        // First thing in the row. Where the row pulls itself up by a negative top margin into the gap above it (a native
+        // list cell clips there), start below that.
+        marginTop: 2 - Math.min(0, metrics.marginTop),
         marginBottom: 4,
         borderRadius: 10,
         borderLeftWidth: 3,

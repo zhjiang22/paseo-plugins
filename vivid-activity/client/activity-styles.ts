@@ -20,7 +20,6 @@ export function buildActivityStyles(
 ) {
   return typeset({
       card: {
-        marginHorizontal: 0,
         marginTop: metrics.marginTop,
         marginBottom: metrics.marginBottom,
       } satisfies ViewStyle,

@@ -223,6 +223,8 @@ export interface PaseoStructuredRunOptions<T> {
   paseo: PaseoApi; plan: InsightRunnerPlan; parent: InsightRunnerParent; jobId: string; prompt: string; systemPrompt: string;
   schema: z.ZodType; parse: (text: string) => T; signal: AbortSignal; title?: string;
   onSession?: (runner: InsightRunnerInfo) => void | Promise<void>; onRetry?: () => void | Promise<void>; onCleanupError?: (error: Error) => void;
+  /** Receives the bounded cleanup of a helper whose creation resolves after cancellation/timeout. */
+  onLateCleanup?: (cleanup: Promise<void>) => void;
   now?: () => number; timeoutMs?: number; timers?: InsightRunnerTimers;
 }
 export interface PaseoStructuredResult<T> { value: T; usage: InsightJob["usage"]; runner: InsightRunnerInfo }
@@ -335,8 +337,10 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
         if (!parent.id || !parent.cwd) throw new Error(WORKSPACE_ERROR);
         creation = paseo.agents.create({ ...common, cwd: parent.cwd, parent: parent.id });
       }
-      // Creation may complete after cancellation. The resulting handle still belongs to us.
-      void creation.then(async created => { if (terminated && !handle) await archive(created); }).catch(() => {});
+      // Creation may complete after cancellation. The resulting handle still belongs to us; expose that cleanup so a
+      // caller holding a scoped Paseo (a subscription) can keep it alive until the helper is archived.
+      const lateCleanup = creation.then(async created => { if (terminated && !handle) await archive(created); }).catch(() => {});
+      options.onLateCleanup?.(lateCleanup);
       return guarded(creation);
     };
     try { handle = await start(request, structured ? paseoOutputSchema(options.schema) : undefined); }

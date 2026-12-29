@@ -1,8 +1,9 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { cancelInsightSuggestions, getInsightOverview, getInsightSuggestions, mergeOverview, setActionFeedback, startInsightSuggestions,
+import { cancelInsightSuggestions, getInsightOverview, getInsightSuggestions, mergeOverview, prepareInsightSuggestions, setActionFeedback, startInsightSuggestions,
   type ActionFeedback, type OverviewDays, type OverviewState, type SuggestionJob } from "../shared/insight-overview";
 import { listInsightModels, listInsightRunners, updateInsightSettings, type InsightRunner } from "../shared/insights";
+import { startLiveSuggestion, startPreparedOrLegacySuggestion, useLiveSuggest } from "./insight-live";
 import { useForeground } from "./use-foreground";
 import { localTimeZone, localUtcOffset } from "./use-stats";
 
@@ -39,16 +40,48 @@ export function useInsightSuggestions(jobId: string | undefined, enabled: boolea
     queryFn: () => read(jobId ? { jobId } : {}) });
 }
 
-export function useSuggestionActions() {
-  const start = useRpc(startInsightSuggestions), cancel = useRpc(cancelInsightSuggestions), feedback = useRpc(setActionFeedback), cache = useQueryClient();
+/** Starts one manual suggestion through the host subscription; the requestId is the reconnect idempotency key. */
+function startLive(input: { requestId: string; days: OverviewDays; runner?: InsightRunner }, subscribe: NonNullable<ReturnType<typeof useLiveSuggest>>, cache: ReturnType<typeof useQueryClient>, clock: { utcOffsetMinutes: number; timeZone?: string }): Promise<SuggestionJob> {
   const refresh = () => { void cache.invalidateQueries({ queryKey: [...insightsQueryPrefix, "overview"] }); void cache.invalidateQueries({ queryKey: [...insightsQueryPrefix, "suggestions"] }); };
   const store = (job: SuggestionJob) => {
     cache.setQueryData([...insightsQueryPrefix, "suggestions", job.id], (old: { history: unknown[] } | undefined) => ({ history: old?.history ?? [], job }));
     refresh();
   };
+  return new Promise<SuggestionJob>((resolve, reject) => {
+    startLiveSuggestion({
+      input: { ...input, ...clock }, subscribe,
+      onUpdate: store,
+      onDone: job => { store(job); resolve(job); },
+      onError: reject,
+    });
+  });
+}
+export function useSuggestionActions() {
+  const start = useRpc(startInsightSuggestions), prepare = useRpc(prepareInsightSuggestions), cancel = useRpc(cancelInsightSuggestions), feedback = useRpc(setActionFeedback), cache = useQueryClient();
+  const live = useLiveSuggest();
+  const refresh = () => { void cache.invalidateQueries({ queryKey: [...insightsQueryPrefix, "overview"] }); void cache.invalidateQueries({ queryKey: [...insightsQueryPrefix, "suggestions"] }); };
+  const store = (job: SuggestionJob) => {
+    cache.setQueryData([...insightsQueryPrefix, "suggestions", job.id], (old: { history: unknown[] } | undefined) => ({ history: old?.history ?? [], job }));
+    refresh();
+  };
+  const suggest = useMutation({
+    // Paseo 0.23: prepare issues a one-shot ticket bound to this account, then the subscription keeps the caller-scoped
+    // context.paseo alive while the queued job runs. Older hosts answer `live: false` or lack the prepare RPC, and keep
+    // the plain RPC. Reconnect reuses the ticket and never starts a second run.
+    mutationFn: async (input: { days: OverviewDays; runner?: InsightRunner }) => {
+      if (!live) return start({ ...input, ...deviceClock() });
+      const clock = deviceClock();
+      const requestId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      return startPreparedOrLegacySuggestion(
+        () => prepare({ requestId, ...input, ...clock }),
+        () => start({ ...input, ...clock }),
+        prepared => startLive({ requestId: prepared, ...input }, live, cache, clock),
+      );
+    },
+    onSuccess: refresh,
+  });
   return {
-    // The window's days are the device's local days, like the overview the user is looking at.
-    suggest: useMutation({ mutationFn: (input: { days: OverviewDays; runner?: InsightRunner }) => start({ ...input, ...deviceClock() }), onSuccess: refresh }),
+    suggest,
     cancel: useMutation({ mutationFn: (jobId: string) => cancel({ jobId }), onSuccess: refresh }),
     feedback: useMutation({ mutationFn: (input: { jobId: string; actionId: string; status: ActionFeedback["status"] }) => feedback(input), onSuccess: store }),
   };

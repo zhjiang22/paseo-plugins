@@ -93,7 +93,11 @@ test("a scheduled message goes out on the plugin's own client: the caller's is c
     registerSendLedger(host.server, ledger);
     // Someone whose own client may not read the Agent queues nothing for it.
     await assert.rejects(host.call(enqueue, { ...message, messageId: "message-0001", notBefore: Date.now() + 60_000 }, app.paseo, { hidden: ["a"] }), /outside session scope/);
-    assert.deepEqual(await host.call(list, { agentId: "a" }, app.paseo), []);
+    // Nor does someone who may read Agents but not message them: the host would not ask later, when the plugin's own client sends.
+    const { send, resume } = observatoryDeferred, reader = { permissions: ["daemon.manage", "workspace.read"] };
+    for (const [contract, input] of [[enqueue, { ...message, messageId: "message-0001" }], [send, { ...message, messageId: "message-0001", what: "消息", consent: null }], [resume, { messageId: "message-0001" }]] as const)
+      await assert.rejects(host.call(contract, input, app.paseo, reader), /workspace\.write/, contract.name);
+    assert.deepEqual(await host.call(list, { agentId: "a" }, app.paseo, reader), []);
     const due = Date.now() + 150;
     assert.equal((await host.call<{ state: string }>(enqueue, { ...message, messageId: "message-0002", notBefore: due }, app.paseo)).state, "queued");
     await new Promise(resolve => setTimeout(resolve, due - Date.now() + 20));

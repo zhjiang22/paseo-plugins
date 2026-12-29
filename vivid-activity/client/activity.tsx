@@ -19,7 +19,7 @@ import { formatDuration } from "../shared/timing";
 import { isLatestTaskUpdate, resolveExpansion, resolveTaskUpdateExpansion, toolCallItemDataSchema, type ReasoningItemData, type TaskUpdateExpansionOverride, type ToolCallItemData, } from "../shared/timeline";
 import { useActivityDetails } from "./activity-lazy";
 import { usePendingPermissions } from "./attention";
-import { densityMetrics, useDensity, useFoldRow, type DensityMetrics } from "./density";
+import { useFoldRow, useRowMetrics, type DensityMetrics, type WorkRowProps } from "./density";
 import { useTypography } from "./typography";
 import { buildActivityStyles } from "./activity-styles";
 import { foldRuntime } from "./fold-runtime";
@@ -501,10 +501,11 @@ export function ColorfulReasoning({
   theme,
   timestamp,
   layout,
-}: PluginTimelineItemProps<ReasoningItemData>) {
+  openScreen,
+}: WorkRowProps<ReasoningItemData>) {
   useI18n();
   const palette = usePalette(theme);
-  const metrics = densityMetrics(useDensity(), layout.compact, layout.platform !== "web");
+  const metrics = useRowMetrics(layout, openScreen);
   const styles = useActivityStyles(theme, palette, metrics);
   const isStreaming = item.data.phase === "streaming";
   // 0.5.0: a streaming row's key changes with every chunk; the finished text's key is the one the index will know.
@@ -590,11 +591,12 @@ export function ColorfulToolCall({
   theme,
   timestamp,
   layout,
-}: PluginTimelineItemProps<ToolCallItemData>) {
+  openScreen,
+}: WorkRowProps<ToolCallItemData>) {
   useI18n();
   const { DetailBody } = useActivityDetails();
   const palette = usePalette(theme);
-  const metrics = densityMetrics(useDensity(), layout.compact, layout.platform !== "web");
+  const metrics = useRowMetrics(layout, openScreen);
   const styles = useActivityStyles(theme, palette, metrics);
   const isRunning = item.data.status === "running";
 

@@ -60,8 +60,8 @@ const expansionSettingsSchema = z.object(
 );
 
 /**
- * 本地补丁：行密度。紧凑 = 行更矮、上下留白更少，并用负外边距抵掉 Paseo 给每条插件行加的 16px 间距（行间只剩 4px）；
- * 标准 = 0.3.0-local.1 的行高和间距。
+ * 本地补丁：行密度。紧凑 = 行更矮、上下留白更少，行间 4px；标准 = 0.3.0-local.1 的行高和间距，行间 10px
+ * （Paseo 自己的行距随版本不同，见 shared/density.ts）。
  */
 export const densitySchema = z.enum(["compact", "standard"]);
 export type Density = z.output<typeof densitySchema>;

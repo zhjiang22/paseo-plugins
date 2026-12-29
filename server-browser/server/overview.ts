@@ -5,6 +5,7 @@ import type { PluginHandlerContext } from '@getpaseo/plugin/server';
 import type { BrowserManager } from './browser-manager';
 import type { BrowserOverviewItem, BrowserSession, BrowserWorkspace } from '../shared/browser';
 import { BrowserAgentDirectory, listBrowserWorkspaces, type PaseoWorkspace } from './service';
+import type { Caller } from './caller-access';
 import { contentRevision } from './revision';
 
 type Paseo = PluginHandlerContext['paseo'];
@@ -24,6 +25,11 @@ export function overviewSession(session:BrowserSession):BrowserSession {
 /** observedAt changes on every read; the revision covers everything a client renders. */
 export function overviewRevision(items:readonly BrowserOverviewItem[]):string {
   return contentRevision(items.map(({observedAt:_observedAt,...item})=>item));
+}
+/** The overview is read once for everyone, with every workspace; a caller gets the rows of theirs. */
+export function overviewFor(caller:Caller,overview:Overview):Overview {
+  const items=overview.items.filter(item=>caller.sees(item.workspace.id));
+  return items.length===overview.items.length?overview:{...overview,items,revision:overviewRevision(items)};
 }
 async function bounded<T>(operation:Promise<T>,timeoutMs:number):Promise<T>{
   let timer:ReturnType<typeof setTimeout>|undefined;

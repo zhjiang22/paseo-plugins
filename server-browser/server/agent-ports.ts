@@ -4,13 +4,14 @@ import { t } from '../shared/text';
 import type { BrowserAgentPort, BrowserPortsReply } from '../shared/browser';
 import { isBlockedHost } from './navigation';
 import { PortScanner, connectHost, programName, scopeOf, type OwnedSocket, type PortScan } from './proc-ports';
+import type { Caller } from './caller-access';
 import type { PaseoWorkspace } from './service';
 
 type Paseo = PluginHandlerContext['paseo'];
 type AgentStatus = BrowserAgentPort['agentStatus'];
 interface AgentRecord { title: string | null; status: AgentStatus; workspaceId: string | null }
 /** What the panel may open for a listed port: the server builds the address, the client only names the port. */
-interface PortTarget { url: string; openable: boolean }
+interface PortTarget { url: string; openable: boolean; workspaceId: string | null }
 
 /** One scan serves every viewer for this long (a phone and a computer polling at once cost one pass over /proc). */
 export const PORT_SCAN_TTL_MS = 2_500;
@@ -69,6 +70,11 @@ export function listenTarget(sockets: readonly Pick<OwnedSocket, 'address'>[]): 
   return { scope, address: scope === 'address' ? other! : via, host: connectHost(via) };
 }
 
+/** Whether a port belongs to an Agent in a workspace of the caller's. */
+const listed = (caller: Caller, port: { workspaceId: string | null }) => port.workspaceId !== null && caller.sees(port.workspaceId);
+/** Other ports are for callers from whom nothing is hidden; when that cannot be told, they stay out. */
+const seesAll = (caller: Caller) => caller.seesAll().catch(() => false);
+
 export interface AgentPortOptions {
   scanner?: Pick<PortScanner, 'scan'>;
   now?: () => number;
@@ -80,7 +86,9 @@ export type PortsResult = BrowserPortsReply & { revision: string };
  * Ports Agents opened, for the services sheet. Scans happen only when a viewer asks (the sheet is open and the app in
  * front) and are shared for PORT_SCAN_TTL_MS. A port is listed only when its process carries the id of an Agent this
  * daemon knows (archived ones included): processes of other daemons' Agents and the user's own servers stay out.
- * Agent records come from fetch_agent, which never loads an unloaded Agent.
+ * Agent records come from fetch_agent, which never loads an unloaded Agent. Scans, records and targets are shared, so they are read
+ * with a client that sees every Agent; a caller gets, and opens, the ports of Agents in their own workspaces. Ports of an Agent in no
+ * open workspace are for callers from whom nothing is hidden.
  */
 export class AgentPortService {
   private readonly scanner: Pick<PortScanner, 'scan'>;
@@ -103,7 +111,7 @@ export class AgentPortService {
     if (agentId) this.agents.delete(agentId); else this.agents.clear();
   }
 
-  async list(paseo: Paseo, workspaceId: string): Promise<PortsResult> {
+  async list(paseo: Paseo, workspaceId: string, caller: Caller): Promise<PortsResult> {
     let scan: PortScan;
     try { scan = await this.scan(); } catch {
       // A failed scan never fails the panel: the group says so and the next poll tries again.
@@ -118,7 +126,7 @@ export class AgentPortService {
     const byId = new Map(directory.map((workspace) => [workspace.id, workspace]));
     const byPort = new Map<number, OwnedSocket[]>();
     for (const socket of scan.sockets) byPort.set(socket.port, [...(byPort.get(socket.port) ?? []), socket]);
-    const rows: BrowserAgentPort[] = [], targets = new Map<number, PortTarget>();
+    const found: BrowserAgentPort[] = [], targets = new Map<number, PortTarget>();
     let uncertain = false;
     for (const [port, sockets] of byPort) {
       // Rows only for Agents this daemon knows; an Agent that could not be looked up waits for the next scan.
@@ -128,17 +136,19 @@ export class AgentPortService {
       const target = listenTarget(known.filter((socket) => socket.owner.agentId === owner.agentId));
       const workspace = agent.workspaceId ? byId.get(agent.workspaceId) ?? null : workspaceForDirectory(owner.agentCwd, directory);
       const openable = !isBlockedHost(target.host);
-      targets.set(port, { url: `http://${target.host}:${port}/`, openable });
-      rows.push({
+      const owning = agent.workspaceId ?? workspace?.id ?? null;
+      targets.set(port, { url: `http://${target.host}:${port}/`, openable, workspaceId: owning });
+      found.push({
         port, scope: target.scope, ...(target.scope === 'address' ? { address: target.address.slice(0, 64) } : {}), process: programName(owner.name),
         agentId: owner.agentId, agentTitle: agent.title, agentStatus: agent.status,
-        workspaceId: agent.workspaceId ?? workspace?.id ?? null,
+        workspaceId: owning,
         workspaceTitle: clean(workspace ? workspace.title ?? workspace.name ?? null : null, 200),
         projectTitle: clean(workspace?.projectDisplayName, 200), openable,
       });
     }
     this.targets = { at: this.now(), ports: targets };
-    rows.sort((a, b) => a.port - b.port);
+    const all = found.every((row) => listed(caller, row)) || await seesAll(caller);
+    const rows = found.filter((row) => all || listed(caller, row)).sort((a, b) => a.port - b.port);
     const mine = rows.filter((row) => row.workspaceId === workspaceId), others = rows.filter((row) => row.workspaceId !== workspaceId);
     const body = {
       supported: true, items: mine.slice(0, MAX_PORT_ROWS), others: others.slice(0, MAX_PORT_ROWS),
@@ -149,12 +159,12 @@ export class AgentPortService {
 
   /**
    * The address to open for a listed port. Only ports of the latest listing open (the client names a port, never an
-   * address); a listing older than TARGET_TTL_MS is refreshed first.
+   * address); a listing older than TARGET_TTL_MS is refreshed first. One the caller may not hear about counts as not listed.
    */
-  async target(paseo: Paseo, workspaceId: string, port: number): Promise<string> {
-    if (!this.targets.ports.has(port) || this.now() - this.targets.at > TARGET_TTL_MS) await this.list(paseo, workspaceId);
+  async target(paseo: Paseo, workspaceId: string, port: number, caller: Caller): Promise<string> {
+    if (!this.targets.ports.has(port) || this.now() - this.targets.at > TARGET_TTL_MS) await this.list(paseo, workspaceId, caller);
     const target = this.targets.ports.get(port);
-    if (!target) throw new Error(t('serverError.portNotListed', { port }));
+    if (!target || !listed(caller, target) && !await seesAll(caller)) throw new Error(t('serverError.portNotListed', { port }));
     if (!target.openable) throw new Error(t('serverError.portNotOpenable', { port }));
     return target.url;
   }

@@ -33,6 +33,7 @@ import { registerResume } from "./server/resume";
 import { getSteerableProviders, steerableReply } from "./shared/steer";
 import { answeringGuard, createSendLedger, handingOver, registerSendLedger } from "./server/send-ledger";
 import { ownClient } from "./server/own-client";
+import { CallerAccess } from "./server/caller-access";
 import { readSendCapabilities } from "./server/steerable-providers";
 import { resolvePaseoHome } from "./server/paseo-home";
 import { createInterruptGrace } from "./server/interrupts";
@@ -64,13 +65,13 @@ export default function contribute(host: PluginServerContext) {
   // The ledger every message to an Agent goes through (server/send-ledger.ts); every RPC below hands it the daemon API. A quick
   // reply carries the turn it answers, checked against what the plugin observed right before it goes out (codex-obs-attn-R3).
   const deferred = createSendLedger({ guard: answeringGuard(telemetry) });
-  // The daemon API from the latest call or hook: the ledger's deliveries (scheduled ones too) and the label sync run without one.
-  // The deliveries take the plugin's own client where it has one: a call's is closed by the time a message goes out.
-  let daemon: PaseoApi | null = null, onFirstDaemon = () => {};
+  // The daemon API for what runs without a call: the ledger's deliveries (scheduled ones too) and the label sync. The plugin's own
+  // client where it has one, as a call's is closed by then; on older hosts the one of the latest call or hook.
   const own = ownClient(host);
+  let daemon: PaseoApi | null = own ?? null, onFirstDaemon = () => {};
   const handover = { use(paseo: PaseoApi | null | undefined) {
     deferred.use(own ?? paseo);
-    if (!paseo) return;
+    if (own || !paseo) return;
     const first = !daemon;
     daemon = paseo;
     // The label sync waited for a handle since it was turned on (or since a reload): it runs now rather than at the next minute.
@@ -88,12 +89,14 @@ export default function contribute(host: PluginServerContext) {
   registerClientChunks(server);
   // One bridge to the host session for every raw request (subagents, restore, clear attention, schedules).
   const bridge = createProcessBridge();
+  // What the own client's index and subagent stream answer is cut to the sessions each caller can see (Paseo 0.23 can limit one).
+  const access = new CallerAccess(host);
   const directory = new StatsDirectory();
   // The devices' time zone (clients report it with their reads): a limit notice without a zone, a background analysis's day
   // window and the token days are read in it, not in the daemon's (grok-F2).
   const zones = new DeviceZone();
   // Provider subagents that keep working after their parent's turn ended (后台执行中).
-  const background = registerBackground(server, { directory, bridge });
+  const background = registerBackground(server, { directory, bridge, access });
   const stats = new StatsStore({ telemetry, agents: directory, background: background.tracker });
   const tokens = registerTokens(server, { directory, zones });
   // Droid has no token counts in its own transcripts: every droid-native turn with usage is kept here, for the Token page.
@@ -137,12 +140,12 @@ export default function contribute(host: PluginServerContext) {
     telemetry: () => telemetry.snapshot(), background: () => background.tracker.snapshot(), isLive: id => background.tracker.isLive(id),
     receipts: () => readState.store.snapshot(), preferences: () => preferences.store.attentionInputs(),
     // The sidebar's 定时运行 row shows failed runs of the last 24 hours.
-    scheduleFailures: sinceMs => schedules.failuresSince(sinceMs),
+    scheduleFailures: (sinceMs, viewer) => schedules.failuresSince(sinceMs, viewer && (() => viewer.schedules())),
     // The badge polls most often: its reads carry the device's zone.
     noteZone: zone => zones.note(zone),
     // While the chime is on, the summary carries its events (shared/alerts.ts).
     alerts: () => alerts,
-  });
+  }, {}, access);
   // 同步到侧栏标签: the same 需要处理 rules, written into the host's own workspace labels over the plugin's session.
   const labels = new SidebarLabels({
     host: () => daemon ? bridgeLabelHost(bridge, daemon) : null,
@@ -155,7 +158,7 @@ export default function contribute(host: PluginServerContext) {
   });
   const stopLabelWatch = attention.onChange(() => labels.poke());
   onFirstDaemon = () => labels.poke();
-  registerSidebarLabels(server, labels);
+  registerSidebarLabels(server, labels, access);
   const applyAlerts = (next: AlertSettings) => { alerts = next; attention.keep(next.sidebarLabels); labels.configure({ labels: next.sidebarLabels, pin: next.sidebarPin }); };
   const stopAlertWatch = alertStore.subscribe(state => { if (state.status === "ready") applyAlerts(state.values); });
   void alertStore.read().then(state => applyAlerts(state.status === "ready" ? state.values : defaultAlertSettings)).catch(() => applyAlerts(defaultAlertSettings));
@@ -250,8 +253,14 @@ export default function contribute(host: PluginServerContext) {
   });
   // 「等这一轮结束再发」 and sending now (`observatory.deferred.*`).
   registerSendLedger(server, deferred);
-  server.handle(getStats, (input, { paseo }) => { zones.note(input.timeZone); void background.tracker.attach(paseo); tokens.discover(paseo); return stats.read(input, paseo); });
-  server.handle(getTelemetry, (input, { paseo }) => { void background.tracker.attach(paseo); tokens.discover(paseo); void replyCheck.refresh(paseo); return telemetry.read(input); });
+  server.handle(getStats, (input, { paseo }) => { zones.note(input.timeZone); void background.tracker.attach(own ?? paseo); tokens.discover(paseo); return stats.read(input, paseo); });
+  server.handle(getTelemetry, (input, { paseo }) => {
+    void background.tracker.attach(own ?? paseo); tokens.discover(paseo);
+    // Not where a call has a client of its own (Paseo 0.23): closed by then, it reads no reply and cuts the shared directory walk
+    // short, which leaves statistics empty for a minute. The plugin's own client would show every caller all of what it finds.
+    if (!own) void replyCheck.refresh(paseo);
+    return telemetry.read(input);
+  });
   // 已答复 / 待回复: take an Agent off 待回复 without sending it anything, or put it back.
   server.handle(setReplyAnswered, async ({ agentId, replyAt, answered }) => {
     const result = await telemetry.setReplyAnswered(agentId, replyAt, answered);

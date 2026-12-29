@@ -13,6 +13,8 @@ import { normalizeTimelinePage, object, projectTimelineRows, string, type Timeli
 import { redactSecrets } from "./insight-analysis";
 import { activitySignature, detectLoop, shortHash, stuckLimit, toolStepOf, type LiveIssue, type ToolStep } from "../shared/live-issue";
 import { contentRevision } from "./revision";
+import { ownClient } from "./own-client";
+import { CallerAccess, type Viewer } from "./caller-access";
 
 /** What the summary is computed from; the same inputs (and rules) the page uses. */
 export interface AttentionSources {
@@ -22,8 +24,8 @@ export interface AttentionSources {
   isLive(agentId: string): boolean;
   receipts(): Promise<{ receipts: ReadReceipt[]; archiveOrigins: ArchiveReadOrigin[] }>;
   preferences(): Promise<{ snoozes: CompletionSnooze[]; settings: ObservatorySettings }>;
-  /** Failed scheduled runs since an instant (定时运行 row); null when unknown. */
-  scheduleFailures?(sinceMs: number): Promise<number | null>;
+  /** Failed scheduled runs since an instant (定时运行 row), of the schedules `viewer` can see; null when unknown. */
+  scheduleFailures?(sinceMs: number, viewer?: Viewer): Promise<number | null>;
   /** The device's IANA zone a badge read reported (server/device-zone.ts `DeviceZone.note`), already shaped like a zone name. */
   noteZone?(zone: string): void;
   /** 提醒 settings (shared/alerts.ts): while the chime is on, the summary carries its events. */
@@ -82,6 +84,9 @@ export function todoOf(items: readonly TimelineItem[], at: string): AgentTodo | 
  * todo progress (opus-B12), the host's attention notes (opus-B11) and the sentence each latest reply's 快捷回复 answer (P2-1).
  * It keeps its own directory observation while someone reads it and lets go after `idleMs` without a read, so a host nobody
  * looks at carries no observation.
+ *
+ * One index answers every caller. From Paseo 0.23 it observes with the plugin's own client, which sees every session, so a read for
+ * a caller (`viewer`) counts and lists only the sessions that caller can see (server/caller-access.ts).
  */
 export class AttentionIndex {
   private readonly now: () => number;
@@ -197,24 +202,31 @@ export class AttentionIndex {
     return true;
   }
 
-  /** The page's records, enriched exactly as the page does it (lifecycle, background, receipts, notes, todos). */
-  private async records(): Promise<{ agents: AgentRecord[]; truncated: boolean; ready: boolean; failed: boolean }> {
+  /**
+   * The page's records, enriched exactly as the page does it (lifecycle, background, receipts, notes, todos). `agents` are the ones
+   * `viewer` can see, enriched from those alone like its own page: a hidden subagent does not hold its parent back. `everything`
+   * is for what the index itself watches.
+   */
+  private async records(viewer?: Viewer): Promise<{ agents: AgentRecord[]; everything: AgentRecord[]; truncated: boolean; ready: boolean; failed: boolean }> {
     const directory = this.directory?.getSnapshot();
-    if (!directory) return { agents: [], truncated: false, ready: false, failed: false };
-    const [telemetry, receipts] = await Promise.all([this.sources.telemetry(), this.sources.receipts()]);
-    const byReceipt = new Map(receipts.receipts.map(receipt => [receipt.agentId, receipt])), byOrigin = new Map(receipts.archiveOrigins.map(origin => [origin.agentId, origin]));
+    if (!directory) return { agents: [], everything: [], truncated: false, ready: false, failed: false };
     const visible = directory.agents.filter(agent => !agent.archivedAt && agent.labels["observatory.role"] !== "insight");
-    const enriched = enrichAgents(visible, telemetry, { agents: this.sources.background() })
-      .map(agent => applyReadReceipt(applyArchiveReadOrigin(agent, byOrigin.get(agent.id)), byReceipt.get(agent.id)));
-    // Ready once a read went through; a failed one (even after that) is reported, so no stale or partial number is shown.
-    return { agents: applyLiveExtras(enriched, this.extras()), truncated: directory.truncated, ready: directory.lastSyncedAt !== null, failed: directory.error !== null };
+    const [telemetry, receipts, theirs] = await Promise.all([this.sources.telemetry(), this.sources.receipts(), viewer?.sessions(visible.map(agent => agent.id)).catch(() => null)]);
+    const byReceipt = new Map(receipts.receipts.map(receipt => [receipt.agentId, receipt])), byOrigin = new Map(receipts.archiveOrigins.map(origin => [origin.agentId, origin]));
+    const background = this.sources.background(), extras = this.extras();
+    const enrich = (agents: AgentRecord[]) => applyLiveExtras(enrichAgents(agents, telemetry, { agents: background })
+      .map(agent => applyReadReceipt(applyArchiveReadOrigin(agent, byOrigin.get(agent.id)), byReceipt.get(agent.id))), extras);
+    const everything = enrich(visible), agents = !viewer || theirs?.size === visible.length ? everything : enrich(visible.filter(agent => theirs?.has(agent.id)));
+    // Ready once a read went through; a failed one (even after that) is reported, so no stale or partial number is shown. So is a
+    // caller whose own client could not be asked (`theirs` null): it is told of no session.
+    return { agents, everything, truncated: directory.truncated, ready: directory.lastSyncedAt !== null, failed: directory.error !== null || theirs === null };
   }
 
   /** Everything that needs you, by the page's rules, waiting longest first within each rank. */
-  private async waiting(): Promise<{ waiting: Waiting[]; truncated: boolean; ready: boolean; failed: boolean }> {
-    const [{ agents, truncated, ready, failed }, { snoozes, settings }] = await Promise.all([this.records(), this.sources.preferences()]);
+  private async waiting(viewer?: Viewer): Promise<{ waiting: Waiting[]; truncated: boolean; ready: boolean; failed: boolean }> {
+    const [{ agents, everything, truncated, ready, failed }, { snoozes, settings }] = await Promise.all([this.records(viewer), this.sources.preferences()]);
     // The badge's reads keep running turns watched (原地打转 / 可能卡住), not only an open page's.
-    void this.readTodos(agents);
+    void this.readTodos(everything);
     const now = this.now();
     const waiting = agents.filter(agent => needsAttention(agent, isCompletionSnoozed(agent, snoozes, now), { childCompletions: settings.childCompletions }))
       .map(agent => { const phase = attentionPhase(agent) ?? "unread" as const; return { agent, phase, rank: phaseRank[phase], since: waitingSince(agent, phase) }; })
@@ -222,10 +234,10 @@ export class AttentionIndex {
     return { waiting, truncated, ready, failed };
   }
 
-  async summary(): Promise<AttentionSummary> {
-    const { waiting, truncated, ready, failed } = await this.waiting(), now = this.now();
+  async summary(viewer?: Viewer): Promise<AttentionSummary> {
+    const { waiting, truncated, ready, failed } = await this.waiting(viewer), now = this.now();
     // Todo progress is read for the page's live extras only; the badge does not need it.
-    const scheduleFailures = this.sources.scheduleFailures ? await this.sources.scheduleFailures(now - 86_400_000).catch(() => null) : null;
+    const scheduleFailures = this.sources.scheduleFailures ? await this.sources.scheduleFailures(now - 86_400_000, viewer).catch(() => null) : null;
     const alerts = this.sources.alerts?.();
     return { count: waiting.length, truncated, blocking: waiting.filter(item => item.rank === 0).length, loud: waiting.filter(item => loudPhases.has(item.phase)).length,
       entries: waiting.slice(0, 8).map(item => entryOf(item.agent, item.phase)), scheduleFailures, ready, failed, chime: alerts?.chime ? chimeEvents(waiting, alerts) : null };
@@ -249,8 +261,8 @@ export class AttentionIndex {
   /** Told whenever the observed directory changes (debounce it: a running Agent reports often). */
   onChange(listener: () => void): () => void { this.changeListeners.add(listener); return () => { this.changeListeners.delete(listener); }; }
 
-  async read(input: { revision?: string } = {}): Promise<AttentionResponse> {
-    const summary = await this.summary(), revision = contentRevision(summary);
+  async read(input: { revision?: string } = {}, viewer?: Viewer): Promise<AttentionResponse> {
+    const summary = await this.summary(viewer), revision = contentRevision(summary);
     return input.revision === revision ? { mode: "unchanged", unchanged: true, revision } : { ...summary, mode: "full", unchanged: false, revision };
   }
 
@@ -263,10 +275,10 @@ export class AttentionIndex {
         issue: issue ? { ...issue, seen: this.seenIssues.get(agentId) === issue.key } : null };
     });
   }
-  async readExtras(input: { revision?: string } = {}): Promise<LiveExtrasResponse> {
-    const records = await this.records();
-    void this.readTodos(records.agents);
-    const agents = this.extras(), revision = contentRevision(agents);
+  async readExtras(input: { revision?: string } = {}, viewer?: Viewer): Promise<LiveExtrasResponse> {
+    void this.readTodos((await this.records()).everything);
+    const known = this.extras(), theirs = await viewer?.sessions(known.map(extra => extra.agentId));
+    const agents = theirs ? known.filter(extra => theirs.has(extra.agentId)) : known, revision = contentRevision(agents);
     return input.revision === revision ? { mode: "unchanged", unchanged: true, revision } : { mode: "full", unchanged: false, revision, agents };
   }
 
@@ -347,14 +359,19 @@ export class AttentionIndex {
   close(): void { this.closed = true; this.release(true); this.notes.clear(); this.todos.clear(); this.asks.clear(); this.issues.clear(); this.activity.clear(); this.seenIssues.clear(); this.changeListeners.clear(); }
 }
 
-export function registerAttention(server: PluginServerContext, sources: AttentionSources, options: AttentionOptions = {}) {
-  const index = new AttentionIndex(sources, options);
+export function registerAttention(server: PluginServerContext, sources: AttentionSources, options: AttentionOptions = {}, access = new CallerAccess(server)) {
+  const index = new AttentionIndex(sources, options), own = ownClient(server);
   const ready = async (paseo: PaseoApi) => {
-    // The first read waits briefly for the directory; later reads answer from it at once.
-    await Promise.race([index.attach(paseo).catch(() => {}), new Promise<void>(resolve => { const timer = setTimeout(resolve, 4_000); timer.unref?.(); })]);
+    // The index outlives the call, whose client does not where the plugin has its own: a closed client's observation stops without
+    // a word. The first read waits briefly for the directory; later reads answer from it at once.
+    await Promise.race([index.attach(own ?? paseo).catch(() => {}), new Promise<void>(resolve => { const timer = setTimeout(resolve, 4_000); timer.unref?.(); })]);
   };
-  server.handle(getAttention, async (input, { paseo }) => { if (input.timeZone) sources.noteZone?.(input.timeZone); await ready(paseo); return index.read(input); });
-  server.handle(getLiveExtras, async (input, { paseo }) => { await ready(paseo); return index.readExtras(input); });
-  server.handle(seeLiveIssue, async (input, { paseo }) => { await ready(paseo); return { ok: index.seeIssue(input.agentId, input.key) }; });
+  server.handle(getAttention, async (input, context) => { if (input.timeZone) sources.noteZone?.(input.timeZone); await ready(context.paseo); return index.read(input, access.of(context)); });
+  server.handle(getLiveExtras, async (input, context) => { await ready(context.paseo); return index.readExtras(input, access.of(context)); });
+  server.handle(seeLiveIssue, async (input, context) => {
+    await ready(context.paseo);
+    const theirs = await access.of(context)?.sessions([input.agentId]);
+    return { ok: (!theirs || theirs.has(input.agentId)) && index.seeIssue(input.agentId, input.key) };
+  });
   return index;
 }

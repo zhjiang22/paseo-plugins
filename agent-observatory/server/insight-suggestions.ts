@@ -69,47 +69,16 @@ export function windowClock(zone: StatsZone | null, now: number): Pick<Suggestio
  * The actions of earlier completed sets that the user marked done or dismissed by `now`, most recently closed first; one
  * per scope and title. Text is cut to its share of the prompt; `sources` are what each cited, to map onto this prompt's refs.
  */
-function closedActions(history: readonly SuggestionJob[], now: number, verified?: ReadonlySet<string>) {
+function closedActions(history: readonly SuggestionJob[], now: number) {
   const closed = history.flatMap(job => job.status === "completed" && job.report ? job.report.actions.flatMap(action => {
     const feedback = job.feedback?.[action.id], at = Date.parse(feedback?.updatedAt ?? "");
     if (!feedback || (feedback.status !== "done" && feedback.status !== "dismissed") || !Number.isFinite(at) || at > now) return [];
-    const sources = action.evidence.flatMap(ref => Object.prototype.hasOwnProperty.call(job.evidence ?? {}, ref) ? [job.evidence![ref]] : []);
-    // A caller-scoped prompt keeps an earlier action only when every report it cites was checked through the caller.
-    if (verified && (!action.evidence.length || !action.evidence.every(ref => Object.prototype.hasOwnProperty.call(job.evidence ?? {}, ref))
-      || sources.some(source => !verified.has(source.jobId)))) return [];
-    return [{ action, status: feedback.status, at, sources }];
+    return [{ action, status: feedback.status, at, sources: action.evidence.flatMap(ref => Object.prototype.hasOwnProperty.call(job.evidence ?? {}, ref) ? [job.evidence![ref]] : []) }];
   }) : []).sort((a, b) => b.at - a.at || a.action.title.localeCompare(b.action.title));
   const seen = new Set<string>();
   return closed.filter(item => { const key = `${item.action.scope}\n${item.action.title.trim()}`; if (seen.has(key)) return false; seen.add(key); return true; })
     .slice(0, MAX_EARLIER_ACTIONS).map(({ action, status, at, sources }) => ({ title: safeText(action.title, 160), why: safeText(action.why, 300), scope: action.scope,
       projects: action.projects.slice(0, 6).map(name => safeText(name, 160)), status, at: new Date(at).toISOString(), sources }));
-}
-
-/** The reports that take part in a suggestion window's statistics before truncation, newest first. */
-export function suggestionWindowReportJobs(jobs: readonly InsightJob[], days: OverviewDays, now: number, clock?: SuggestionClock | null): InsightJob[] {
-  const zone = suggestionZone(clock, now);
-  const from = zone ? localDayStart(statsLocalDay(now, zone) - (days - 1), zone) : Math.floor(now / DAY) * DAY - (days - 1) * DAY;
-  const latest = new Map<string, InsightJob>();
-  for (const job of jobs) {
-    const at = Date.parse(reportTime(job));
-    if (job.status !== "completed" || !job.report || !Number.isFinite(at) || at < from || at > now || job.id.length > 128 || job.agentId.length > 256) continue;
-    if (!latest.has(job.id) || stamp(reportTime(latest.get(job.id)!)) < at) latest.set(job.id, job);
-  }
-  return [...latest.values()].sort((a, b) => stamp(reportTime(b)) - stamp(reportTime(a)) || a.id.localeCompare(b.id));
-}
-
-/** Report job ids cited by closed actions of earlier suggestion sets, before dedup or truncation. */
-export function suggestionHistoryJobIds(history: readonly SuggestionJob[], now: number): string[] {
-  const ids = new Set<string>();
-  for (const job of history) {
-    if (job.status !== "completed" || !job.report) continue;
-    for (const action of job.report.actions) {
-      const feedback = job.feedback?.[action.id], at = Date.parse(feedback?.updatedAt ?? "");
-      if (!feedback || (feedback.status !== "done" && feedback.status !== "dismissed") || !Number.isFinite(at) || at > now) continue;
-      for (const ref of action.evidence) { const source = job.evidence?.[ref]; if (source) ids.add(source.jobId); }
-    }
-  }
-  return [...ids];
 }
 
 /**
@@ -119,11 +88,16 @@ export function suggestionHistoryJobIds(history: readonly SuggestionJob[], now: 
  * A report is in it by when it was written (reportTime), not by when its feedback last changed (#66). `history`: the
  * suggestion jobs so far, whose closed actions the prompt lists as `earlier`.
  */
-export function collectSuggestionContext(jobs: readonly InsightJob[], days: OverviewDays, now: number, clock?: SuggestionClock | null, history: readonly SuggestionJob[] = [],
-  filter?: { reports?: ReadonlySet<string>; history?: ReadonlySet<string> }): SuggestionContext {
+export function collectSuggestionContext(jobs: readonly InsightJob[], days: OverviewDays, now: number, clock?: SuggestionClock | null, history: readonly SuggestionJob[] = []): SuggestionContext {
   const zone = suggestionZone(clock, now);
   const from = zone ? localDayStart(statsLocalDay(now, zone) - (days - 1), zone) : Math.floor(now / DAY) * DAY - (days - 1) * DAY;
-  const newest = suggestionWindowReportJobs(jobs, days, now, clock).filter(job => !filter?.reports || filter.reports.has(job.id));
+  const latest = new Map<string, InsightJob>();
+  for (const job of jobs) {
+    const at = Date.parse(reportTime(job));
+    if (job.status !== "completed" || !job.report || !Number.isFinite(at) || at < from || at > now || job.id.length > 128 || job.agentId.length > 256) continue;
+    if (!latest.has(job.id) || stamp(reportTime(latest.get(job.id)!)) < at) latest.set(job.id, job);
+  }
+  const newest = [...latest.values()].sort((a, b) => stamp(reportTime(b)) - stamp(reportTime(a)) || a.id.localeCompare(b.id));
   const categories = FINDING_CATEGORIES.map(category => ({ category, high: 0, medium: 0, low: 0, open: 0, resolved: 0, falsePositive: 0 }));
   const projects = new Map<string, { name: string; reports: number; openFindings: number; highOpen: number; resolved: number }>();
   for (const job of newest) {
@@ -144,7 +118,7 @@ export function collectSuggestionContext(jobs: readonly InsightJob[], days: Over
   const priority = (job: InsightJob) => Number(job.report!.findings.some(finding => finding.severity !== "low" && statusOf(job, finding.id) === "open"));
   const candidates = [...newest].sort((a, b) => priority(b) - priority(a) || stamp(reportTime(b)) - stamp(reportTime(a)) || a.id.localeCompare(b.id)).slice(0, MAX_SUGGESTION_REPORTS);
   // The closed actions take their room first, sized with the longest ref each source can get ("R60#…").
-  const closed = closedActions(history, now, filter?.history);
+  const closed = closedActions(history, now);
   const closedSize = () => serialize(closed.map(({ sources, ...item }) => ({ ...item, evidence: sources.map(source => source.findingId === null ? "R60" : `R60#${source.findingId}`) }))).length;
   while (closed.length && closedSize() > EARLIER_CHARACTERS) closed.pop();
   const budget = DATA_CHARACTERS - (closed.length ? closedSize() + 12 : 0);

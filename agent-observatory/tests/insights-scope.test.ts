@@ -204,70 +204,6 @@ test("a caller cannot have a session analysed that their own client may not read
   } finally { await f.close(); }
 });
 
-test("the Grok CLI needs no session, so suggestions with it ask the caller for none", async () => {
-  const own = daemon(), app = daemon(), host = pluginHost(own.api), used: string[] = [];
-  const f = await insights(host, { findBinary: async () => "/fake/grok", run: async () => JSON.stringify(suggestion) });
-  try {
-    for (const runner of [{ kind: "grok" }, { kind: "auto" }, undefined]) {
-      const asked = await host.call<SuggestionJob>(startInsightSuggestions, { days: 7, runner }, app.api, { used });
-      assert.equal((await f.suggestionEnd(asked.id)).status, "completed");
-    }
-    // No helper is started, but the caller still checks the report sessions its input comes from.
-    assert.deepEqual(own.helpers, []);
-    assert.deepEqual([...new Set(used)], ["agents.ref(old1).refresh", "agents.ref(old2).refresh"]);
-    // Even Grok validates that the caller can read every report session it draws its input from.
-    await assert.rejects(host.call(startInsightSuggestions, { days: 7, runner: { kind: "grok" } }, app.api, { hidden: ["old1"] }), /old1 is outside session scope/);
-  } finally { await f.close(); }
-});
-
-test("a manual request that meets a queued automatic job only follows it on Paseo 0.23", async () => {
-  const own = daemon(), app = daemon(), directory = await kept({ autoEnabled: true, runner: FAKE() });
-  const manager = watchedManager({ directory, now: () => epoch, own: own.api, findBinary: async () => null, fetch: async (_paseo, id) => trajectory(id) });
-  const clock = { timeZone: "Asia/Tokyo" };
-  try {
-    // "a" is being analysed; automatic work, which comes with the plugin's own client from a hook, waits behind it.
-    const running = await manager.start(own.api, "a"); await own.started.promise;
-    const first = await manager.start(own.api, "b", "auto"), set = await manager.suggest(own.api, 30, undefined, "auto");
-    const autoSet = structuredClone((await manager.suggestions(set.id)).job!);
-    const followedSet = await manager.suggest(callerClient(app.api).paseo, 30, FAKE("picked"), "manual", clock);
-    const followedReport = await manager.start(callerClient(app.api).paseo, "b", "manual", "different question", "full", FAKE("picked"));
-    const afterSet = (await manager.suggestions(set.id)).job!;
-    assert.deepEqual([followedSet.id, followedSet.trigger, followedSet.runner.model, followedSet.window], [set.id, "auto", autoSet.runner.model, autoSet.window], "the automatic set keeps its runner and clock");
-    assert.deepEqual([afterSet.id, afterSet.trigger, afterSet.runner.model, afterSet.trigger === "auto" && afterSet.window.timeZone], [set.id, "auto", autoSet.runner.model, autoSet.window.timeZone]);
-    assert.equal(followedReport.id, first.id); assert.equal(followedReport.trigger, "auto");
-    assert.deepEqual((await manager.report(first.id)).job?.trigger, "auto");
-    // The caller is not asked for any session, and no extra job or helper is queued.
-    assert.equal((await manager.suggestions()).history.length, 1);
-    own.gate.resolve();
-    for (const { id } of [running, first]) await reached(manager, async () => (await manager.report(id)).job, "completed");
-    await reached(manager, async () => (await manager.suggestions(set.id)).job, "completed");
-    // The automatic set runs in the queue behind the report it follows, with its own runner, and picks a report workspace in its window.
-    assert.equal(own.helpers.length, 3);
-    assert.deepEqual(own.helpers.slice(0, 2), [{ workspace: "workspace-a", provider: "fake/plain" }, { workspace: "workspace-b", provider: "fake/plain" }]);
-    assert.equal(own.helpers[2].provider, "fake/plain"); assert.ok(["workspace-a", "workspace-b"].includes(own.helpers[2].workspace));
-    assert.deepEqual([own.creates, app.creates], [own.helpers.map(helper => helper.workspace), []]);
-  } finally { own.gate.resolve(); await manager.close(); await rm(directory, { recursive: true, force: true }); }
-});
-
-test("before Paseo 0.23 a manual request still moves a waiting automatic job up with the picked runner", async () => {
-  const app = daemon(), directory = await kept({ autoEnabled: true, runner: FAKE() });
-  const manager = watchedManager({ directory, now: () => epoch, findBinary: async () => null, fetch: async (_paseo, id) => trajectory(id) });
-  try {
-    const running = await manager.start(app.api, "a"); await app.started.promise;
-    const first = await manager.start(app.api, "b", "auto"), report = await manager.start(app.api, "c", "auto"), set = await manager.suggest(app.api, 30, undefined, "auto");
-    const promotedSet = await manager.suggest(app.api, 30, FAKE("picked"));
-    const promotedReport = await manager.start(app.api, "c", "manual", undefined, "full", FAKE("picked"));
-    assert.deepEqual([[promotedSet.id, promotedSet.trigger], [promotedReport.id, promotedReport.trigger]], [[set.id, "manual"], [report.id, "manual"]]);
-    app.gate.resolve();
-    for (const { id } of [running, report, first]) await reached(manager, async () => (await manager.report(id)).job, "completed");
-    await reached(manager, async () => (await manager.suggestions(set.id)).job, "completed");
-    // Before 0.23 the promoted set also picks its report session when it runs: "a" is now the newest report.
-    assert.deepEqual(app.helpers, [{ workspace: "workspace-a", provider: "fake/plain" }, { workspace: "workspace-a", provider: "fake/picked" },
-      { workspace: "workspace-c", provider: "fake/picked" }, { workspace: "workspace-b", provider: "fake/plain" }]);
-    assert.equal((await manager.report(first.id)).job?.trigger, "auto");
-  } finally { app.gate.resolve(); await manager.close(); await rm(directory, { recursive: true, force: true }); }
-});
-
 test("the new start RPCs require the caller's workspace.write and daemon.manage permissions", async () => {
   const own = daemon(), app = daemon(), host = pluginHost(own.api), f = await insights(host);
   own.gate.resolve();
@@ -331,44 +267,6 @@ test("before Paseo 0.23 suggestion source selection tolerates SDK handles withou
   } finally { app.gate.resolve(); await manager.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test("a new manual suggestion creates only one helper when Paseo 0.11 refuses the output schema", async () => {
-  const own = daemon({ refuseSchema: true }), app = daemon({ refuseSchema: true }), host = pluginHost(own.api), f = await insights(host);
-  own.gate.resolve();
-  try {
-    const job = await host.call<SuggestionJob>(startInsightSuggestions, { days: 7, runner: FAKE() }, app.api);
-    const done = await f.suggestionEnd(job.id);
-    assert.equal(done.status, "failed");
-    assert.match(done.error ?? "", /prompt\.output_schema/);
-    assert.deepEqual(own.creates, ["workspace-old1"]);
-    assert.deepEqual(app.creates, []);
-  } finally { await f.close(); }
-});
-
-test("an older host still retries once without the schema when Paseo 0.11 refuses the create", async () => {
-  const app = daemon({ refuseSchema: true }), host = pluginHost(), f = await insights(host);
-  app.gate.resolve();
-  try {
-    const job = await host.call<SuggestionJob>(startInsightSuggestions, { days: 7, runner: FAKE() }, app.api);
-    const done = await f.suggestionEnd(job.id);
-    assert.equal(done.status, "completed", done.error ?? "");
-    assert.deepEqual(app.creates, ["workspace-old1", "workspace-old1"]);
-    assert.equal(app.helpers.length, 1);
-  } finally { await f.close(); }
-});
-
-
-test("even with Grok or auto, a Paseo 0.23 caller must be able to read every report in the window", async () => {
-  const own = daemon(), app = daemon(), host = pluginHost(own.api);
-  const f = await insights(host, { findBinary: async () => "/fake/grok", run: async () => JSON.stringify(suggestion) });
-  try {
-    for (const runner of [{ kind: "grok" }, { kind: "auto" }, undefined]) {
-      await assert.rejects(host.call(startInsightSuggestions, { days: 7, runner }, app.api, { hidden: ["old2"] }), /old2 is outside session scope/);
-    }
-    const ok = await host.call<SuggestionJob>(startInsightSuggestions, { days: 7, runner: { kind: "grok" } }, app.api);
-    assert.equal((await f.suggestionEnd(ok.id)).status, "completed");
-  } finally { await f.close(); }
-});
-
 test("a workspace whose current() snapshot is null is skipped; a handle without refresh or current stays compatible", async () => {
   const unavailable = { noRefresh: true, workspaces: { "workspace-old1": null } };
   const own = daemon(unavailable), app = daemon(unavailable), directory = await kept();
@@ -389,61 +287,83 @@ test("a workspace whose current() snapshot is null is skipped; a handle without 
   } finally { await legacyF.close(); }
 });
 
-test("a queued manual suggestion keeps the runner and report context frozen before the caller closes", async () => {
-  const own = daemon(), app = daemon(), directory = await kept({ autoEnabled: true, runner: FAKE("plain") });
-  const manager = watchedManager({ directory, now: () => epoch, own: own.api, findBinary: async () => null, fetch: async (_paseo, id) => trajectory(id) });
-  try {
-    const running = await manager.start(own.api, "a"); await own.started.promise;
-    const caller = callerClient(app.api);
-    const queued = await manager.suggest(caller.paseo, 7); caller.close();
-    // Changing the default runner while the set waits must not replace what the caller chose.
-    await manager.configure({ runner: FAKE("picked") });
+test("a report session deleted from Paseo is passed over, and the search ends at the first usable workspace", async () => {
+  for (const older of [false, true]) for (const trigger of ["manual", "auto"] as const) {
+    // "old1" has the newest report and is gone; "old3", gone too, has the oldest.
+    const gone = { agents: { old1: null, old3: null } }, own = daemon(gone), directory = await kept({ autoEnabled: true, runner: FAKE() }, [seed("old1", 60), seed("old2", 90), seed("old3", 120)]);
+    const manager = watchedManager({ directory, now: () => epoch, own: older ? undefined : own.api, findBinary: async () => null, fetch: async (_paseo, id) => trajectory(id) });
+    const caller = callerClient(daemon(gone).api);
     own.gate.resolve();
-    await reached(manager, async () => (await manager.report(running.id)).job, "completed");
-    const done = await reached(manager, async () => (await manager.suggestions(queued.id)).job, "completed");
-    assert.equal(done.runner.model, "plain");
-    assert.deepEqual(own.helpers, [{ workspace: "workspace-a", provider: "fake/plain" }, { workspace: "workspace-old1", provider: "fake/plain" }]);
-    assert.match(own.prompts[1], /old1/); assert.match(own.prompts[1], /old2/); assert.doesNotMatch(own.prompts[1], /"a"/);
+    try {
+      const set = await manager.suggest(older || trigger === "auto" ? own.api : caller.paseo, 7, FAKE(), trigger); caller.close();
+      const done = await reached(manager, async () => (await manager.suggestions(set.id)).job, "completed"), name = `${older ? "older host" : "0.23"}, ${trigger}`;
+      assert.deepEqual([done.window.reports, own.creates], [3, ["workspace-old2"]], name);
+      // In the RPC the caller is asked for as much as it takes to find the workspace, and no more.
+      if (caller.used.length) assert.deepEqual([name, caller.used], ["0.23, manual", ["agents.ref(old1).refresh", "agents.ref(old2).refresh", "workspaces.ref(workspace-old2).refresh"]]);
+    } finally { own.gate.resolve(); await manager.close(); await rm(directory, { recursive: true, force: true }); }
+  }
+  // Every session gone: a clear answer, not the generic one.
+  const own = daemon(), host = pluginHost(own.api), f = await insights(host);
+  try { await assert.rejects(host.call(startInsightSuggestions, { days: 7, runner: FAKE() }, daemon({ agents: { old1: null, old2: null } }).api), /所选报告会话中没有可用的工作区/); assert.deepEqual(own.creates, []); }
+  finally { await f.close(); }
+});
+
+test("only the session and workspace a helper runs in are asked of the caller, and none for the Grok CLI", async () => {
+  const own = daemon(), app = daemon(), host = pluginHost(own.api), f = await insights(host), used: string[] = [];
+  own.gate.resolve();
+  try {
+    // Every caller of these RPCs reads all stored reports anyway: one about a session they may not read does not stop them.
+    const asked = await host.call<SuggestionJob>(startInsightSuggestions, { days: 7, runner: FAKE() }, app.api, { hidden: ["old2"], used });
+    assert.equal((await f.suggestionEnd(asked.id)).status, "completed");
+    assert.deepEqual(used, ["agents.ref(old1).refresh", "workspaces.ref(workspace-old1).refresh"]);
+  } finally { await f.close(); }
+  const grok = await insights(host, { findBinary: async () => "/fake/grok", run: async () => JSON.stringify(suggestion) }), none: string[] = [];
+  try {
+    const gone = daemon({ agents: { old1: null, old2: null } });
+    for (const runner of [{ kind: "grok" }, { kind: "auto" }, undefined]) for (const [api, hidden] of [[app.api, ["old1"]], [gone.api, []]] as const) {
+      const asked = await host.call<SuggestionJob>(startInsightSuggestions, { days: 7, runner }, api, { hidden, used: none });
+      assert.equal((await grok.suggestionEnd(asked.id)).status, "completed");
+    }
+    assert.deepEqual(none, []);
+  } finally { await grok.close(); }
+});
+
+for (const older of [false, true]) test(`a manual request that meets a queued automatic job moves it up with everything the user asked for (${older ? "before Paseo 0.23" : "Paseo 0.23"})`, async () => {
+  // "c" was reported on ten hours ago: unasked, its next report only reads what is new since.
+  const old = seed("c", 600), before = { ...old, source: { epoch: "e", endSeq: 5, capturedAt: old.updatedAt, userTurns: 3, lastTurnId: null, observedTurnCounter: 0, observedGeneration: 0 } };
+  const own = daemon(archivedSource), app = daemon(archivedSource), directory = await kept({ autoEnabled: true, runner: FAKE() }, [seed("old1", 60), seed("old2", 90), before]);
+  const manager = watchedManager({ directory, now: () => epoch, own: older ? undefined : own.api, findBinary: async () => null, fetch: async (_paseo, id) => trajectory(id) });
+  /** An RPC: on Paseo 0.23 its client is closed when it returns. */
+  const rpc = async <T>(run: (paseo: PaseoApi) => Promise<T>, hidden: string[] = []): Promise<T> => { if (older) return run(own.api); const caller = callerClient(app.api, hidden); try { return await run(caller.paseo); } finally { caller.close(); } };
+  try {
+    // "a" is being analysed; automatic work, which comes with the plugin's own client from a hook, waits behind it.
+    const running = await manager.start(own.api, "a"); await own.started.promise;
+    const first = await manager.start(own.api, "b", "auto"), report = await manager.start(own.api, "c", "auto"), set = await manager.suggest(own.api, 30, undefined, "auto");
+    const promotedSet = await rpc(paseo => manager.suggest(paseo, 30, FAKE("picked"), "manual", { timeZone: "Asia/Tokyo" }));
+    const promotedReport = await rpc(paseo => manager.start(paseo, "c", "manual", "为什么测试反复失败？", "full", FAKE("picked")));
+    assert.deepEqual([[promotedSet.id, promotedSet.trigger], [promotedReport.id, promotedReport.trigger]], [[set.id, "manual"], [report.id, "manual"]]);
+    // A caller who may not read the session leaves the waiting job as it is.
+    if (!older) await assert.rejects(rpc(paseo => manager.start(paseo, "b", "manual", "?", "full", FAKE("picked")), ["b"]), /b is outside session scope/);
+    own.gate.resolve();
+    for (const { id } of [running, report, first]) await reached(manager, async () => (await manager.report(id)).job, "completed");
+    const doneSet = await reached(manager, async () => (await manager.suggestions(set.id)).job, "completed"), doneReport = (await manager.report(report.id)).job!;
+    // Checked with the caller, "old2" stays the set's source; an older host takes the newest report when the set runs, now "a".
+    assert.deepEqual(own.helpers, [{ workspace: "workspace-a", provider: "fake/plain" }, { workspace: older ? "workspace-a" : "workspace-old2", provider: "fake/picked" },
+      { workspace: "workspace-c", provider: "fake/picked" }, { workspace: "workspace-b", provider: "fake/plain" }]);
+    assert.deepEqual([doneSet.window.timeZone, doneReport.reviewContext?.mode], ["Asia/Tokyo", "full"]);
+    assert.match(own.prompts[2]!, /为什么测试反复失败？/);
+    assert.deepEqual([(await manager.report(first.id)).job?.trigger, app.helpers], ["auto", []]);
   } finally { own.gate.resolve(); await manager.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
-
-test("a Paseo 0.23 manual prompt checks sources cited by closed earlier actions", async () => {
-  const own = daemon(), app = daemon(), directory = await kept({}, [seed("old1", 60), seed("old2", 90), seed("old3", 20000)]);
-  const evidence = { R1: { jobId: "report-old3", findingId: null, agentId: "old3", agentTitle: "old3", projectName: "Project", title: "早先报告", severity: null, category: null } };
-  const prior: SuggestionJob = { id: "earlier", createdAt: at, updatedAt: at, status: "completed", trigger: "manual", stage: "完成",
-    window: { days: 7, from: at, to: at, reports: 2, findings: 0, agents: 0, timeZone: null },
-    runner: { kind: "grok", label: "Grok", provider: null, model: "grok-4.7", thinkingOptionId: "xhigh", modeId: null, sessionAgentId: null },
-    usage: null, error: null, basis: ["report-old3"],
-    report: { ...suggestion, actions: [{ id: "act", title: "沿用旧规则", why: "已经验证有效", steps: ["继续执行"], scope: "workflow", impact: "low", effort: "small", projects: [], evidence: ["R1"], instruction: null, task: null }] },
-    evidence, feedback: { act: { status: "done", updatedAt: at } } };
-  const storage = new SuggestionStorage(directory); await storage.save([prior]); await storage.close();
-  const manager = watchedManager({ directory, now: () => epoch, own: own.api, findBinary: async () => null, fetch: async (_paseo, id) => trajectory(id) });
-  own.gate.resolve();
-  try {
-    await assert.rejects(manager.suggest(callerClient(app.api, ["old3"]).paseo, 7, FAKE()), /old3 is outside session scope/);
-    const job = await manager.suggest(callerClient(app.api).paseo, 7, FAKE());
-    const done = await until(manager, async () => (await manager.suggestions(job.id)).job, current => !["queued", "collecting", "analyzing"].includes(current.status));
-    assert.equal(done.status, "completed", done.error ?? "");
-    const prompt = own.prompts[0]!;
-    assert.match(prompt, /earlier/); assert.match(prompt, /沿用旧规则/);
-  } finally { await manager.close(); await rm(directory, { recursive: true, force: true }); }
-});
-
-
-test("a caller-scoped manual suggestion validates report sources before window truncation and freezes auto selection", async () => {
-  // 30 large reports: the oldest is cut from the prompt by its character budget, yet its session still has to be readable.
-  const large: InsightReport = { ...report, findings: Array.from({ length: 12 }, (_, index) => ({ ...report.findings[0], id: `f${index}`, detail: "细节".repeat(300), recommendation: "建议".repeat(200) })) };
-  const jobs = Array.from({ length: 30 }, (_, index) => ({ ...seed(`r${index}`, 60 + index), report: index === 0 ? report : large }));
-  const own = daemon(), app = daemon(), directory = await kept({ runner: { kind: "auto" } }, jobs);
-  const manager = watchedManager({ directory, now: () => epoch, own: own.api, findBinary: async () => "/fake/grok", run: async () => JSON.stringify(suggestion), fetch: async (_paseo, id) => trajectory(id) });
-  try {
-    await assert.rejects(manager.suggest(callerClient(app.api, ["r29"]).paseo, 7), /r29 is outside session scope/);
-    const queued = await manager.suggest(callerClient(app.api).paseo, 7);
-    // Changing the configured runner while the auto job waits must not alter the runner frozen for it.
-    await manager.configure({ runner: { kind: "provider", provider: "fake", model: null, thinkingOptionId: null } });
-    const done = await until(manager, async () => (await manager.suggestions(queued.id)).job, current => !["queued", "collecting", "analyzing"].includes(current.status));
-    assert.equal(done.status, "completed", done.error ?? "");
-    assert.equal(done.runner.kind, "grok");
-  } finally { await manager.close(); await rm(directory, { recursive: true, force: true }); }
+test("a create refused for its output schema is made once more without it, in the same workspace, on every host", async () => {
+  for (const older of [false, true]) {
+    const own = daemon({ refuseSchema: true }), host = pluginHost(older ? undefined : own.api), f = await insights(host);
+    own.gate.resolve();
+    try {
+      const job = await host.call<SuggestionJob>(startInsightSuggestions, { days: 7, runner: FAKE() }, older ? own.api : daemon().api), done = await f.suggestionEnd(job.id);
+      assert.equal(done.status, "completed", done.error ?? "");
+      assert.deepEqual([own.creates, own.helpers.length], [["workspace-old1", "workspace-old1"], 1], "one helper");
+    } finally { await f.close(); }
+  }
 });

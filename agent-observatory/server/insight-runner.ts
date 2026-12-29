@@ -223,8 +223,6 @@ export interface PaseoStructuredRunOptions<T> {
   paseo: PaseoApi; plan: InsightRunnerPlan; parent: InsightRunnerParent; jobId: string; prompt: string; systemPrompt: string;
   schema: z.ZodType; parse: (text: string) => T; signal: AbortSignal; title?: string;
   onSession?: (runner: InsightRunnerInfo) => void | Promise<void>; onRetry?: () => void | Promise<void>; onCleanupError?: (error: Error) => void;
-  /** Paseo 0.11 itself rejects a create with `outputSchema`: create one plain helper instead. New manual suggestions disable it. */
-  retryCreate?: boolean;
   now?: () => number; timeoutMs?: number; timers?: InsightRunnerTimers;
 }
 export interface PaseoStructuredResult<T> { value: T; usage: InsightJob["usage"]; runner: InsightRunnerInfo }
@@ -344,7 +342,7 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
     try { handle = await start(request, structured ? paseoOutputSchema(options.schema) : undefined); }
     catch (error) {
       // Paseo 0.11 rejects the create request (the helper it registered is left to the startup cleanup): create one without a schema.
-      if (!structured || terminated || options.retryCreate === false || !refusesOutputSchema(error)) throw error;
+      if (!structured || terminated || !refusesOutputSchema(error)) throw error;
       handle = await start(plainJson());
     }
     const runner = { ...plan.info, sessionAgentId: handle.id };

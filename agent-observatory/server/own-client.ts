@@ -9,3 +9,11 @@ import type { PaseoApi } from "./paseo-types";
 export function ownClient(server: object): PaseoApi | undefined {
   return (server as { paseo?: PaseoApi }).paseo;
 }
+
+/**
+ * Whether the account behind an RPC holds `permission` (hosts that give the plugin a client of its own name the account). The host
+ * does not ask when the plugin's own client starts or messages an Agent later, so the RPC that wants it does.
+ */
+export function callerMay(context: object, permission: string): boolean {
+  return !!(context as { account?: { permissions?: readonly string[] } }).account?.permissions?.includes(permission);
+}

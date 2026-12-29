@@ -11,6 +11,7 @@ import { registerHistoryTool } from "./server/history-tool";
 import { createLocaleService } from "./server/i18n-server";
 import { BUILTIN_CATALOGS } from "./server/locales";
 import { createOperations } from "./server/operations";
+import { movingClient, ownClient, retryingClient } from "./server/own-client";
 import { chainOf, describe, forget, preview, retry, sentText, start, wait } from "./server/service";
 import { findSessionFile } from "./server/session-files";
 import { readStoredAgent } from "./server/stored-agent";
@@ -65,13 +66,21 @@ export default function contribute(server: PluginServerContext) {
   };
   const operations = createOperations(() => randomUUID());
   const api = (paseo: unknown) => paseo as PaseoLike;
+  const own = ownClient(server);
 
   registerClientChunks(server);
   server.handle(providersRpc, ({ agentId }, { paseo }) => describe(api(paseo), ctx, agentId));
   server.handle(planRpc, (input, { paseo }) => preview(api(paseo), ctx, input));
-  server.handle(startRpc, (input, { paseo }) => start(api(paseo), ctx, operations, input));
+  // A move and a retry can outlast their RPC; everything else answers with what it read on the caller's client.
+  server.handle(startRpc, async (input, context) => {
+    const client = await movingClient(own, context, ctx, input.agentId);
+    return client.status === "refused" ? client : start(client.paseo, ctx, operations, input);
+  });
   server.handle(waitRpc, (input) => wait(operations, input));
-  server.handle(retryRpc, (input, { paseo }) => retry(api(paseo), ctx, input));
+  server.handle(retryRpc, async (input, context) => {
+    const client = await retryingClient(own, context, ctx, input);
+    return client.status === "refused" ? client : retry(client.paseo, ctx, input);
+  });
   server.handle(chainRpc, ({ agentId }, { paseo }) => chainOf(api(paseo), ctx, agentId));
   server.handle(deliveryRpc, (input) => sentText(ctx, input));
   server.handle(forgetRpc, (input) => forget(ctx, input));

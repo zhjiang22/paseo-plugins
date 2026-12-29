@@ -145,6 +145,9 @@
   "errors": {
     "agentUnreadable": "读不到这个 Agent：{error}",
     "agentMissing": "找不到这个 Agent。",
+    "agentOutside": "当前账号看不到这个 Agent。",
+    "placeOutside": "当前账号不能在这段对话的工作区里新开 Agent。",
+    "lacksPermission": "当前账号不能这样做：缺少 {permissions} 权限。",
     "nothingToMove": "这个 Agent 还没聊过，没有可以交接的对话。",
     "chooseTarget": "选一个要交给的 Provider（也可以在设置里给这个 Provider 配一个搭档）。",
     "unknownTarget": "没有叫「{target}」的 Provider。",

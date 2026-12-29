@@ -133,6 +133,12 @@ bin/ferry.mjs retry <chain> <delivery>
 - Native continuation imports a session through a second connection to the same local daemon, using Paseo's own
   client and the daemon's local credential (Paseo's plugin API has no import or stop call yet); stopping a running
   turn when you ask for it uses the same connection. With native continuation off, Ferry opens it only for that.
+- From Paseo 0.23 an account can be limited. Moving a conversation then takes `daemon.read`, `workspace.read` and
+  `workspace.write`, an agent the account can see and a workspace it may start agents in; retrying a handoff takes the
+  two workspace permissions and an agent it can see. Ferry checks this before it stops or creates anything. The move
+  itself runs on the plugin's own connection, so it finishes however long it takes, also with the app closed. Earlier
+  agents of the conversation that the account cannot see are not read, messaged or gone back to; what Ferry already
+  recorded of them still goes along.
 - Neither provider configuration nor environment is logged. Ferry reads only the session store variables named above;
   the app sees the resulting store directory, in the picker and the settings.
 - The `locales/` folder beside the records holds the language templates and your own translations; it is not

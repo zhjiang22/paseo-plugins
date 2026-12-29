@@ -155,7 +155,7 @@ function fakeProvider(options: { output: string; archived?: boolean; gate?: Prom
     agents: { list: async () => { if (options.gate) await options.gate; return { entries: [], pageInfo: { hasMore: false } }; },
       create: async (input: unknown) => { creations.push(input); return handle(); },
       ref: (id: string) => ({ refresh: async () => ({ agent: { id, cwd: "/repo", workspaceId: "workspace", title: id, archivedAt: options.archived ? at : null } }) }) },
-    workspaces: { ref: (id: string) => ({ agents: { create: async (input: unknown) => { creations.push({ ...(input as object), workspaceId: id }); return handle(); } } }) },
+    workspaces: { ref: (id: string) => ({ refresh: async () => ({ id, workspaceDirectory: "/repo", archivingAt: null }), agents: { create: async (input: unknown) => { creations.push({ ...(input as object), workspaceId: id }); return handle(); } } }) },
   } as unknown as PaseoApi;
   return { api, creations, archives: () => archives };
 }
@@ -187,7 +187,7 @@ test("a report pinned to an ACP provider without structured output asks its help
     config: { get: async () => ({ config: { providers: { commandcode: { enabled: true } }, agentProfiles: [{ id: "cc", name: "Command Code", provider: "commandcode", model: "m" }] } }) },
     providers: { snapshot: async () => ({ entries: [{ provider: "commandcode", enabled: true, status: "available", label: "Command Code", modes: [{ id: "default" }, { id: "plan" }], models: [{ id: "m", label: "Model", isDefault: true }] }] }) },
     agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }), ref: (id: string) => ({ refresh: async () => ({ agent: { id, cwd: "/repo", workspaceId: "workspace", title: id, archivedAt: null } }) }) },
-    workspaces: { ref: (id: string) => ({ agents: { create: async (input: any) => { creations.push({ ...input, workspaceId: id }); return handle(!!input.outputSchema); } } }) },
+    workspaces: { ref: (id: string) => ({ refresh: async () => ({ id, workspaceDirectory: "/repo", archivingAt: null }), agents: { create: async (input: any) => { creations.push({ ...input, workspaceId: id }); return handle(!!input.outputSchema); } } }) },
   } as unknown as PaseoApi;
   const f = await fixture({ findBinary: async () => null });
   try {
@@ -213,7 +213,7 @@ function claudeCode() {
     config: { get: async () => ({ config: { providers: {}, agentProfiles: [] } }) },
     providers: { snapshot: async () => ({ entries: [{ provider: "claude", enabled: true, status: "available", label: "Claude Code", modes: [{ id: "default", colorTier: "safe" }], models: [{ id: "claude-opus-5-5", label: "Opus 5.5", isDefault: true }] }] }) },
     agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }), ref: (id: string) => ({ refresh: async () => ({ agent: { id, cwd: "/repo", workspaceId: "workspace", title: id, archivedAt: null } }) }) },
-    workspaces: { ref: (id: string) => ({ agents: { create: async (input: any) => { creations.push({ ...input, workspaceId: id }); return handle(); } } }) },
+    workspaces: { ref: (id: string) => ({ refresh: async () => ({ id, workspaceDirectory: "/repo", archivingAt: null }), agents: { create: async (input: any) => { creations.push({ ...input, workspaceId: id }); return handle(); } } }) },
   } as unknown as PaseoApi;
   return { api, replies, creations, retries, archives: () => state.archives };
 }

@@ -41,6 +41,8 @@ export function createProviderSubagentBridge(port: ProviderIpcPort, timeoutMs = 
   let disposed = false, hostOpen = true;
   const unsubscribe = port.listen((raw) => {
     const envelope = record(raw);
+    // From Paseo 0.23 the sessions of the RPCs' callers share this channel, and each closes when its RPC returns: not this session.
+    if (envelope.callScopeId !== undefined) return;
     if (envelope.type === "paseo_close") {
       hostOpen = false;
       for (const [id, item] of pending) if (item.sent) { pending.delete(id); clearTimeout(item.timer); item.reject(bridgeError(t("serverProviderSubagents.m001"), "closed")); }

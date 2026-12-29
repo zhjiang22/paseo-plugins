@@ -32,6 +32,7 @@ import { registerAttention } from "./server/attention";
 import { registerResume } from "./server/resume";
 import { getSteerableProviders, steerableReply } from "./shared/steer";
 import { answeringGuard, createSendLedger, handingOver, registerSendLedger } from "./server/send-ledger";
+import { ownClient } from "./server/own-client";
 import { readSendCapabilities } from "./server/steerable-providers";
 import { resolvePaseoHome } from "./server/paseo-home";
 import { createInterruptGrace } from "./server/interrupts";
@@ -64,9 +65,11 @@ export default function contribute(host: PluginServerContext) {
   // reply carries the turn it answers, checked against what the plugin observed right before it goes out (codex-obs-attn-R3).
   const deferred = createSendLedger({ guard: answeringGuard(telemetry) });
   // The daemon API from the latest call or hook: the ledger's deliveries (scheduled ones too) and the label sync run without one.
+  // The deliveries take the plugin's own client where it has one: a call's is closed by the time a message goes out.
   let daemon: PaseoApi | null = null, onFirstDaemon = () => {};
+  const own = ownClient(host);
   const handover = { use(paseo: PaseoApi | null | undefined) {
-    deferred.use(paseo);
+    deferred.use(own ?? paseo);
     if (!paseo) return;
     const first = !daemon;
     daemon = paseo;

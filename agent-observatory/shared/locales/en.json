@@ -2496,7 +2496,9 @@
     "m062": "The analysis task does not exist or is outside the retention window",
     "m063": "Analysis canceled",
     "m064": "Plugin closed. Analysis canceled",
-    "m065": "Plugin closed. Suggestions canceled"
+    "m065": "Plugin closed. Suggestions canceled",
+    "m066": "No usable workspace was found among the report sessions for suggestions. Choose another runner in \"Analysis settings\"",
+    "m067": "This account cannot start insights: it needs workspace.write and daemon.manage"
   },
   "serverPreferences": {
     "m001": "Saved preferences could not be read. A backup of the damaged file will be kept on the next save.",
@@ -2667,7 +2669,8 @@
     "m003": "The status of \"{title}\" changed. This quick reply no longer applies",
     "m004": "Observatory records are temporarily unavailable. The latest turn of \"{title}\" cannot be verified",
     "m005": "Observatory cannot read the latest turn of \"{title}\"",
-    "m006": "\"{title}\" ran another turn afterward. This quick reply addresses the earlier turn and no longer applies"
+    "m006": "\"{title}\" ran another turn afterward. This quick reply addresses the earlier turn and no longer applies",
+    "m007": "This account cannot send messages to agents: it needs workspace.write"
   },
   "serverStatsDirectory": {
     "m001": "Unknown",

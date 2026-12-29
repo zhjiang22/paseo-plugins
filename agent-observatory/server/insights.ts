@@ -1,6 +1,6 @@
 import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
-import type { PaseoApi } from "./paseo-types";
+import type { PaseoAgent, PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { cancelInsight, getInsightState, getInsightReport, grokModelLabel, grokRunnerLabel, listInsightJobs, listInsightRunners, listInsightModels, setFindingFeedback, startInsight, updateInsightSettings,
   type FindingFeedback, type InsightJob, type InsightListState, type InsightSettings, type InsightRunner } from "../shared/insights";
@@ -17,17 +17,23 @@ import { AUTO_RUNNER_LABEL, BUILTIN_INSIGHT_RUNNER, InsightRunnerRegistry, NO_RU
 import { isInsightAgent, isKnownInsightAgent, markInsightAgent } from "./insight-runner-lifecycle";
 import { turnRead } from "./lifecycle-hub";
 import { hookTimeline, isTurnStart, turnTimeline } from "./turn-timeline";
+import { callerMay, ownClient } from "./own-client";
 import { getInsightOverview, getInsightSuggestions, startInsightSuggestions, cancelInsightSuggestions, setActionFeedback,
   suggestionReportSchema, type OverviewDays, type SuggestionJob, type ActionFeedback } from "../shared/insight-overview";
 import { buildInsightOverview, getSuggestionTiming, reportTime, summarizeSuggestion } from "./insight-overview";
-import { collectSuggestionContext, buildSuggestionPrompt, parseSuggestionText, suggestionZone, windowClock, SUGGESTION_SYSTEM_PROMPT, type SuggestionClock } from "./insight-suggestions";
+import { collectSuggestionContext, buildSuggestionPrompt, parseSuggestionText, suggestionZone, windowClock, SUGGESTION_SYSTEM_PROMPT, type SuggestionClock, type SuggestionContext } from "./insight-suggestions";
 import { SuggestionStorage, retainSuggestionJobs } from "./insight-suggestions-storage";
 
 const ACTIVE = new Set<InsightJob["status"]>(["queued", "collecting", "analyzing"]);
 const defaults: InsightSettings = { autoEnabled: false, minTurns: 3, minTools: 3, cooldownHours: 6, runner: { kind: "auto" } };
 type ReportQueueEntry = { kind: "report"; id: string; paseo: PaseoApi; question?: string; mode: "full" | "incremental"; runner?: InsightRunner };
-/** `clock`: whose days the window is cut in, fixed when the job is queued (the client's, else the devices' last zone). */
-type SuggestionQueueEntry = { kind: "suggestion"; id: string; paseo: PaseoApi; runner?: InsightRunner; clock: SuggestionClock | null };
+/**
+ * `clock`: whose days the window is cut in, fixed when the job is queued (the client's, else the devices' last zone).
+ * `source`: the report session whose workspace the helper runs in, checked with the caller's client while that is open (Paseo
+ * 0.23); null when that client was asked for none, as Grok needs no session; undefined: chosen when the job runs.
+ */
+type SuggestionSource = { agentId: string; agentTitle: string; workspaceId: string | null };
+type SuggestionQueueEntry = { kind: "suggestion"; id: string; paseo: PaseoApi; runner?: InsightRunner; clock: SuggestionClock | null; source?: SuggestionSource | null };
 type QueueEntry = ReportQueueEntry | SuggestionQueueEntry;
 export interface InsightManagerOptions {
   directory?: string; now?: () => number; findBinary?: typeof findGrokBinary; run?: typeof runGrokAnalysis; fetch?: typeof fetchTrajectory;
@@ -36,6 +42,8 @@ export interface InsightManagerOptions {
    * automatic suggestions in the background (grok-F3). Null or absent: UTC days, which the job then says.
    */
   zone?: () => string | null;
+  /** The plugin's own client (own-client.ts), which every job runs on; absent on hosts before Paseo 0.23. */
+  own?: PaseoApi;
   /** Called after every change to a job or the settings, lazy turn counters included. Tests wait on it instead of polling. */
   onChange?: () => void;
 }
@@ -59,6 +67,7 @@ export class InsightManager {
   private readonly fetch: typeof fetchTrajectory;
   private readonly findBinary: typeof findGrokBinary;
   private readonly zone: () => string | null;
+  private readonly own: PaseoApi | undefined;
   private readonly onChange: (() => void) | undefined;
   private binary: string | null = null;
   private ready: Promise<void>;
@@ -74,7 +83,7 @@ export class InsightManager {
     this.storage = new InsightStorage(options.directory ?? telemetryDirectory());
     this.suggestionStorage = new SuggestionStorage(options.directory ?? telemetryDirectory()); this.now = options.now ?? Date.now;
     this.run = options.run ?? runGrokAnalysis; this.fetch = options.fetch ?? fetchTrajectory; this.findBinary = options.findBinary ?? findGrokBinary;
-    this.zone = options.zone ?? (() => null); this.onChange = options.onChange;
+    this.zone = options.zone ?? (() => null); this.own = options.own; this.onChange = options.onChange;
     this.ready = this.initialize();
   }
   private async initialize() {
@@ -88,7 +97,8 @@ export class InsightManager {
     for (const event of this.deferredLifecycle) event.started ? this.turnStarted(event.id) : this.turnEnded(event.id);
     this.deferredLifecycle = []; await this.persist();
   }
-  attach(paseo: PaseoApi) {
+  attach(caller: PaseoApi) {
+    const paseo = this.own ?? caller;
     this.lastPaseo = paseo;
     // PluginServerContext exposes its PaseoApi on the first RPC/hook, not at contribution startup.
     this.cleanup ??= this.ready.then(() => cleanupInsightAgents(paseo, new Set(this.current ? [this.current.id] : []))).then(result => {
@@ -96,6 +106,58 @@ export class InsightManager {
     }, error => {
       console.error(t("serverInsights.m005"), redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 500));
     });
+  }
+  /**
+   * The client a job runs on: the plugin's own where the host has one, as the caller's is closed before the job starts. The caller's
+   * is asked for the session the job works on first, so nobody has a session analysed that they cannot read themselves.
+   */
+  private async jobClient(caller: PaseoApi, agentId: string): Promise<PaseoApi> {
+    if (!this.own || caller === this.own) return caller;
+    if (!(await this.agentSnapshot(caller, agentId))) throw new Error(t("serverTrajectory.m004"));
+    return this.own;
+  }
+  /** Reads an Agent's snapshot; old SDK ref handles without `refresh()` fall back to `current()`. */
+  private async agentSnapshot(paseo: PaseoApi, agentId: string): Promise<PaseoAgent | null> {
+    const handle = paseo.agents.ref(agentId) as unknown as { refresh?: () => Promise<{ agent: PaseoAgent } | null>; current?: () => PaseoAgent | null };
+    if (typeof handle.refresh === "function") return (await handle.refresh())?.agent ?? null;
+    return handle.current?.() ?? null;
+  }
+  /** A workspace exists and is usable. An SDK handle without `refresh()` keeps working when its own snapshot does not say otherwise. */
+  private async workspaceUsable(paseo: PaseoApi, workspaceId: string): Promise<boolean> {
+    type Snapshot = { workspaceDirectory?: string | null; archivingAt?: string | null; status?: string | null };
+    const handle = paseo.workspaces?.ref?.(workspaceId) as unknown as {
+      refresh?: () => Promise<Snapshot | null>; current?: () => Snapshot | null; directory?: string | null; archivingAt?: string | null; status?: string | null;
+    } | undefined;
+    if (!handle) return true;
+    if (typeof handle.refresh !== "function") {
+      // A current() snapshot is authoritative: null means the workspace has no active directory. Only an SDK without
+      // either method keeps the old status-based compatibility.
+      if (typeof handle.current === "function") {
+        const snapshot = handle.current();
+        if (!snapshot) return false;
+        return !!(snapshot.workspaceDirectory ?? handle.directory) && !snapshot.archivingAt && snapshot.status !== "archived";
+      }
+      return handle.status !== "archived" && !handle.archivingAt;
+    }
+    const workspace = await handle.refresh();
+    if (!workspace) return false;
+    return !!(workspace.workspaceDirectory ?? handle.directory) && !workspace.archivingAt && workspace.status !== "archived";
+  }
+  /**
+   * The report session a suggestion helper runs beside: the newest one, by `paseo`, whose workspace can still take an Agent. A
+   * session deleted from Paseo or an archived workspace is passed over; a read that is refused or fails ends the search.
+   */
+  private async suggestionSource(paseo: PaseoApi, reports: SuggestionContext["reports"]): Promise<SuggestionSource> {
+    const seen = new Set<string>();
+    for (const { agentId, agentTitle } of [...reports].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.jobId.localeCompare(b.jobId))) {
+      if (seen.has(agentId)) continue;
+      seen.add(agentId);
+      const agent = await this.agentSnapshot(paseo, agentId);
+      if (!agent) continue;
+      const workspaceId = agent.workspaceId ?? null;
+      if (workspaceId ? await this.workspaceUsable(paseo, workspaceId) : !agent.archivedAt && agent.cwd) return { agentId, agentTitle, workspaceId };
+    }
+    throw new Error(t("serverInsights.m066"));
   }
   private registry(paseo: PaseoApi) {
     let registry = this.registries.get(paseo);
@@ -216,6 +278,7 @@ export class InsightManager {
   }
   async start(paseo: PaseoApi, agentId: string, trigger: "manual" | "auto" = "manual", question?: string, mode: "full" | "incremental" = "incremental", runner?: InsightRunner): Promise<InsightJob> {
     await this.ready;
+    paseo = await this.jobClient(paseo, agentId);
     if (this.closed) throw new Error(t("serverInsights.m014"));
     if (trigger === "auto" && !this.settings.autoEnabled) throw new Error(t("serverInsights.m015"));
     this.attach(paseo);
@@ -335,6 +398,10 @@ export class InsightManager {
     const index = this.suggestionJobs.findIndex(job => job.id === id); if (index < 0) return;
     this.suggestionJobs[index] = { ...this.suggestionJobs[index], ...patch, updatedAt: this.iso() }; this.changed();
   }
+  /** On Paseo 0.23 the start RPCs hand the caller's job to the plugin's service account, so the caller's own permissions must cover it. */
+  requireCaller(context: object) {
+    if (this.own && !(callerMay(context, "workspace.write") && callerMay(context, "daemon.manage"))) throw new Error(t("serverInsights.m067"));
+  }
   async suggestions(jobId?: string) {
     await this.ready;
     const history = retainSuggestionJobs(this.suggestionJobs);
@@ -347,6 +414,15 @@ export class InsightManager {
    */
   async suggest(paseo: PaseoApi, days: OverviewDays, runner?: InsightRunner, trigger: "manual" | "auto" = "manual", clock?: SuggestionClock): Promise<SuggestionJob> {
     await this.ready;
+    let source: SuggestionSource | null | undefined;
+    if (this.own && paseo !== this.own) {
+      // The caller's client is closed by the time the job runs, and the plugin's own is not held to what they may read: they
+      // are asked now for the one session and workspace the helper will use. Grok reads the stored reports alone.
+      const chosen = runner ?? this.settings.runner, grok = chosen.kind === "grok" || (chosen.kind === "auto" && !!this.binary);
+      const context = grok ? null : collectSuggestionContext(this.jobs, days, this.now(), this.clockFor(clock));
+      source = context?.eligible ? await this.suggestionSource(paseo, context.reports) : null;
+      paseo = this.own;
+    }
     if (this.closed) throw new Error(t("serverInsights.m040"));
     if (trigger === "auto" && !this.settings.autoEnabled) throw new Error(t("serverInsights.m041"));
     this.attach(paseo);
@@ -355,7 +431,7 @@ export class InsightManager {
       if (trigger === "manual" && existing.trigger === "auto" && existing.status === "queued") {
         this.updateSuggestion(existing.id, { trigger: "manual", stage: t("serverInsights.m042") });
         const entry = this.queue.find(entry => entry.id === existing.id);
-        if (entry?.kind === "suggestion") { this.queue = this.queue.filter(item => item !== entry); entry.runner = runner; if (clock) entry.clock = this.clockFor(clock); this.enqueue(entry, "manual"); }
+        if (entry?.kind === "suggestion") { this.queue = this.queue.filter(item => item !== entry); entry.runner = runner; entry.source = source; if (clock) entry.clock = this.clockFor(clock); this.enqueue(entry, "manual"); }
       }
       return structuredClone(this.suggestionJobs.find(job => job.id === existing.id)!);
     }
@@ -366,7 +442,7 @@ export class InsightManager {
       runner: selection.kind === "grok" ? grokPlan(selection).info : { ...BUILTIN_INSIGHT_RUNNER, kind: selection.kind, label: selection.kind === "auto" ? AUTO_RUNNER_LABEL : t("serverInsights.m045"),
         provider: selection.kind === "provider" ? selection.provider : null, model: null, thinkingOptionId: null },
       usage: null, error: null, report: null, basis: [] };
-    this.suggestionJobs.unshift(job); this.enqueue({ kind: "suggestion", id: job.id, paseo, runner, clock: resolved }, trigger); this.changed(); this.kick();
+    this.suggestionJobs.unshift(job); this.enqueue({ kind: "suggestion", id: job.id, paseo, runner, clock: resolved, source }, trigger); this.changed(); this.kick();
     return structuredClone(job);
   }
   private async runSuggestion(entry: SuggestionQueueEntry) {
@@ -384,13 +460,16 @@ export class InsightManager {
       this.updateSuggestion(job.id, { runner: plan.info, status: "analyzing", stage: t("serverInsights.m047", { value1: plan.info.label }) });
       let parsed: ReturnType<typeof parseSuggestionText>;
       if (plan.info.kind !== "grok") {
-        const source = context.parentJob!;
-        let parent;
-        try { parent = (await abortable(entry.paseo.agents.ref(source.agentId).refresh(), abort.signal))?.agent; }
+        const source = entry.source === undefined ? await abortable(this.suggestionSource(entry.paseo, context.reports), abort.signal) : entry.source;
+        if (!source) throw new Error(t("serverInsights.m049"));
+        let parent: PaseoAgent | null | undefined;
+        try { parent = await abortable(this.agentSnapshot(entry.paseo, source.agentId), abort.signal); }
         catch (error) { if (abort.signal.aborted) throw error; throw new Error(t("serverInsights.m048")); }
         if (!parent) throw new Error(t("serverInsights.m049"));
+        // Moved since it was checked: another workspace is never taken unasked.
+        if ((parent.workspaceId ?? null) !== source.workspaceId) throw new Error(t("serverInsights.m048"));
         const result = await runPaseoStructured<ReturnType<typeof parseSuggestionText>>({ paseo: entry.paseo, plan,
-          parent: { id: source.agentId, cwd: parent.cwd, workspaceId: parent.workspaceId ?? null, archived: !!parent.archivedAt, title: parent.title ?? source.agentTitle },
+          parent: { id: source.agentId, cwd: parent.cwd, workspaceId: source.workspaceId, archived: !!parent.archivedAt, title: parent.title ?? source.agentTitle },
           jobId: job.id, title: t("serverInsights.m050", { value1: job.window.days }), prompt: buildSuggestionPrompt(context),
           systemPrompt: SUGGESTION_SYSTEM_PROMPT, schema: suggestionReportSchema, parse: text => parseSuggestionText(text, context.references),
           signal: abort.signal, now: this.now, onSession: runner => { markInsightAgent(runner.sessionAgentId!); this.updateSuggestion(job.id, { runner }); },
@@ -495,20 +574,26 @@ async function deeperCounts(paseo: PaseoApi, agentId: string, minTurns: number, 
  * `options.zone`: the zone a client reported last (index.server.ts passes `() => zones.device()`), for the day windows
  * of suggestions queued without a client's clock (grok-F3). Without it those windows are UTC days and say so.
  */
-export function registerInsights(server: PluginServerContext, options: { zone?: () => string | null } = {}): () => Promise<void> {
-  const manager = new InsightManager({ zone: options.zone });
+export function registerInsights(server: PluginServerContext, options: Omit<InsightManagerOptions, "own"> = {}): () => Promise<void> {
+  const manager = new InsightManager({ ...options, own: ownClient(server) });
   server.handle(getInsightState, ({ agentId }, { paseo }) => { manager.attach(paseo); return manager.state(agentId); });
   server.handle(listInsightJobs, ({ agentId, revision }, { paseo }) => { manager.attach(paseo); return manager.list(agentId, revision); });
   server.handle(listInsightRunners, (_, { paseo }) => manager.runners(paseo));
   server.handle(listInsightModels, ({ provider }, { paseo }) => manager.models(paseo, provider));
   server.handle(getInsightOverview, ({ days, utcOffsetMinutes, timeZone, revision }, { paseo }) => manager.overview(paseo, days, utcOffsetMinutes, revision, timeZone));
   server.handle(getInsightSuggestions, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.suggestions(jobId); });
-  server.handle(startInsightSuggestions, ({ days, runner, timeZone, utcOffsetMinutes }, { paseo }) => manager.suggest(paseo, days, runner, "manual", { timeZone, utcOffsetMinutes }));
+  server.handle(startInsightSuggestions, ({ days, runner, timeZone, utcOffsetMinutes }, context) => {
+    manager.requireCaller(context);
+    return manager.suggest(context.paseo, days, runner, "manual", { timeZone, utcOffsetMinutes });
+  });
   server.handle(cancelInsightSuggestions, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.cancelSuggestion(jobId); });
   server.handle(setActionFeedback, ({ jobId, actionId, status }, { paseo }) => { manager.attach(paseo); return manager.actionFeedback(jobId, actionId, status); });
   server.handle(getInsightReport, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.report(jobId); });
   server.handle(setFindingFeedback, ({ jobId, findingId, status }, { paseo }) => { manager.attach(paseo); return manager.feedback(jobId, findingId, status); });
-  server.handle(startInsight, ({ agentId, question, mode, runner }, { paseo }) => manager.start(paseo, agentId, "manual", question, mode, runner));
+  server.handle(startInsight, ({ agentId, question, mode, runner }, context) => {
+    manager.requireCaller(context);
+    return manager.start(context.paseo, agentId, "manual", question, mode, runner);
+  });
   server.handle(cancelInsight, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.cancel(jobId); });
   server.handle(updateInsightSettings, (input, { paseo }) => { manager.attach(paseo); return manager.configure(input); });
   const observe = (paseo: PaseoApi, agent: { id: string }, action: () => void | Promise<void>) => {

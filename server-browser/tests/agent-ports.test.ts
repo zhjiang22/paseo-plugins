@@ -3,6 +3,7 @@ import { createServer, get as httpGet, type Server } from 'node:http';
 import type { AddressInfo, ListenOptions } from 'node:net';
 import { test } from 'node:test';
 import { AgentPortService, MAX_PORT_ROWS, listenTarget, workspaceForDirectory } from '../server/agent-ports';
+import { UNLIMITED } from '../server/caller-access';
 import type { OwnedSocket, PortScan } from '../server/proc-ports';
 import type { PaseoWorkspace } from '../server/service';
 import { agentName, freshPorts, mergePorts, openLabel, portKey, portLook, portsRequest, processName, scopeLabel, scopeTone, workspaceName } from '../client/agent-ports-model';
@@ -15,6 +16,12 @@ let inodes = 1000;
 const socket = (port: number, agentId: string, address = '127.0.0.1', family: 'tcp' | 'tcp6' = 'tcp', owner: Partial<OwnedSocket['owner']> = {}): OwnedSocket =>
   ({ family, address, port, inode: String(++inodes), owner: { pid: port, startTicks: 1, fd: '3', name: 'node', agentId, agentCwd: null, ...owner } });
 const scanOf = (sockets: OwnedSocket[], extra: Partial<PortScan> = {}): PortScan => ({ supported: true, sockets, partial: false, scannedAt: 1000, ...extra });
+
+/** Nothing is hidden from the callers here; tests/caller-access.test.ts has the others. */
+class Ports extends AgentPortService {
+  override list(paseo: never, workspaceId: string, caller = UNLIMITED) { return super.list(paseo, workspaceId, caller); }
+  override target(paseo: never, workspaceId: string, port: number, caller = UNLIMITED) { return super.target(paseo, workspaceId, port, caller); }
+}
 
 type FakeAgent = { id: string; title: string | null; status: string; workspaceId: string | null; archivedAt: string | null };
 function daemon(agents: Record<string, FakeAgent | null | Error>) {
@@ -30,7 +37,7 @@ function daemon(agents: Record<string, FakeAgent | null | Error>) {
 const agent = (id: string, status: string, workspaceId: string | null, title: string | null = `Agent ${id}`, archivedAt: string | null = null): FakeAgent => ({ id, title, status, workspaceId, archivedAt });
 function service(scans: () => PortScan | Promise<PortScan>, clock = { now: 1000 }) {
   let calls = 0;
-  const ports = new AgentPortService(async () => WORKSPACES, { scanner: { scan: async () => { calls++; return scans(); } }, now: () => clock.now });
+  const ports = new Ports(async () => WORKSPACES, { scanner: { scan: async () => { calls++; return scans(); } }, now: () => clock.now });
   return { ports, clock, scans: () => calls };
 }
 const brief = (rows: BrowserAgentPort[] | undefined) => (rows ?? []).map((row) => `${row.port} ${row.agentStatus} ${row.workspaceId ?? '-'} ${row.scope}`);
@@ -167,12 +174,12 @@ test('the revision changes only with what a viewer sees; failures and unsupporte
   assert.notEqual(third.revision, first.revision);
   assert.equal(third.items![0].agentStatus, 'closed');
 
-  const failing = new AgentPortService(async () => WORKSPACES, { scanner: { scan: async () => { throw new Error('boom'); } } });
+  const failing = new Ports(async () => WORKSPACES, { scanner: { scan: async () => { throw new Error('boom'); } } });
   const failed = await failing.list(paseo, 'ws-one');
   assert.deepEqual({ supported: failed.supported, failed: failed.failed, items: failed.items }, { supported: true, failed: true, items: [] });
-  const elsewhere = new AgentPortService(async () => WORKSPACES, { scanner: { scan: async () => ({ supported: false, sockets: [], partial: false, scannedAt: 1 }) } });
+  const elsewhere = new Ports(async () => WORKSPACES, { scanner: { scan: async () => ({ supported: false, sockets: [], partial: false, scannedAt: 1 }) } });
   assert.equal((await elsewhere.list(paseo, 'ws-one')).supported, false);
-  const noDirectory = new AgentPortService(async () => { throw new Error('daemon reconnecting'); }, { scanner: { scan: async () => scanOf([socket(3000, 'agent-a')]) } });
+  const noDirectory = new Ports(async () => { throw new Error('daemon reconnecting'); }, { scanner: { scan: async () => scanOf([socket(3000, 'agent-a')]) } });
   assert.equal((await noDirectory.list(paseo, 'ws-one')).items!.length, 1, 'a workspace listing failure leaves titles out, not the ports');
 });
 

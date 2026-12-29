@@ -12,10 +12,14 @@ type AgentResult={agentId:string;created:boolean;session:Awaited<ReturnType<Brow
 type PaseoAgent=Awaited<ReturnType<Paseo['agents']['list']>>['entries'][number]['agent'];
 type AgentLink={availability:'available'|'unavailable'|'unknown';agent:BrowserOverviewItem['agent']};
 
-export async function listBrowserWorkspaces(paseo:Paseo):Promise<PaseoWorkspace[]> {
+/**
+ * The workspaces a browser can belong to. `existing` (hosts that give the plugin a client of its own): every workspace that is not
+ * archived yet, also those being archived and background ones, which a listing leaves out unless asked.
+ */
+export async function listBrowserWorkspaces(paseo:Paseo,existing=false):Promise<PaseoWorkspace[]> {
   const entries:PaseoWorkspace[]=[];let cursor:string|undefined;
   do {
-    const page=await paseo.workspaces.list({page:{limit:200,...(cursor?{cursor}:{})}});
+    const page=await paseo.workspaces.list({...(existing?{includeBackground:true}:{}),page:{limit:200,...(cursor?{cursor}:{})}});
     entries.push(...page.entries);
     if(!page.pageInfo.hasMore)break;
     const next=page.pageInfo.nextCursor;
@@ -23,8 +27,9 @@ export async function listBrowserWorkspaces(paseo:Paseo):Promise<PaseoWorkspace[
     if(!next||next===cursor||entries.length>=5000)throw new Error(t('serverError.workspaceListIncomplete'));
     cursor=next;
   }while(true);
-  return entries.filter(workspace=>!workspace.archivingAt);
+  return existing?entries:entries.filter(usable);
 }
+const usable=(workspace:PaseoWorkspace)=>!workspace.archivingAt&&!(workspace as {background?:boolean}).background;
 
 function checkedWorkspace(workspace:PaseoWorkspace|undefined):PaseoWorkspace {
   if(!workspace)throw new Error(t('serverError.workspaceUnavailable'));
@@ -37,16 +42,21 @@ export async function requireBrowserWorkspace(paseo:Paseo,workspaceId:string):Pr
   return checkedWorkspace((await listBrowserWorkspaces(paseo)).find(item=>item.id===workspaceId));
 }
 
+/** entries: the workspaces a browser can belong to. existing: the ids of all that are not archived yet (see listBrowserWorkspaces). */
+interface Listing { entries:PaseoWorkspace[]; existing:string[] }
+
 /**
  * The daemon rebuilds every workspace descriptor (with a synchronous paseo.json read each) per listing.
  * Frame polling and input validate on every call, so they share one short-lived listing instead.
  * workspace.created/archived hooks invalidate it; an unknown id is confirmed with one fresh read.
  * An archived workspace is retired until a listing that started after its archiving shows it again: the daemon restores
  * archived workspaces (and reopened directories) under the same id without a workspace.created event.
+ * One list serves every caller, so on a host that gives the plugin a client of its own it is only ever read with that one:
+ * a limited caller's list would make other workspaces look gone. What a caller may hear about is CallerAccess's question.
  */
 export class WorkspaceDirectory {
-  private cached?:{at:number;entries:PaseoWorkspace[]};
-  private pending?:{generation:number;task:Promise<PaseoWorkspace[]>};
+  private cached?:Listing&{at:number};
+  private pending?:{generation:number;task:Promise<Listing>};
   private generation=0;
   /** Retired workspace → the listing generation of its retirement; only later listings can bring it back. */
   private retired=new Map<string,number>();
@@ -57,6 +67,8 @@ export class WorkspaceDirectory {
   /** Called (and awaited) before a restored workspace is listed again. */
   onRestore(listener:(workspaceId:string)=>Promise<void>|void):void{this.restored=listener;}
   async list(paseo:Paseo):Promise<PaseoWorkspace[]>{return (await this.read(paseo,false)).entries.filter(item=>!this.retired.has(item.id));}
+  /** Workspaces that still exist in any form: only what is kept for others is left behind. */
+  async existing(paseo:Paseo):Promise<string[]>{return (await this.read(paseo,false)).existing;}
   async require(paseo:Paseo,workspaceId:string):Promise<PaseoWorkspace>{
     const first=await this.read(paseo,false);let workspace=first.entries.find(item=>item.id===workspaceId);
     if(!workspace&&first.cached)workspace=(await this.read(paseo,true)).entries.find(item=>item.id===workspaceId);
@@ -74,15 +86,18 @@ export class WorkspaceDirectory {
       if(this.retired.get(entry.id)===retiredAt)this.retired.delete(entry.id);
     }
   }
-  private async read(paseo:Paseo,fresh:boolean):Promise<{entries:PaseoWorkspace[];cached:boolean}>{
-    if(!fresh&&this.cached&&this.now()-this.cached.at<this.ttlMs)return {entries:this.cached.entries,cached:true};
+  private async read(paseo:Paseo,fresh:boolean):Promise<Listing&{cached:boolean}>{
+    if(!fresh&&this.cached&&this.now()-this.cached.at<this.ttlMs)return {...this.cached,cached:true};
     // Share an in-flight listing only if no invalidation happened after it started.
     if(this.pending?.generation!==this.generation){
-      const generation=this.generation,task=this.source(paseo).then(async entries=>{await this.restore(entries,generation);if(generation===this.generation)this.cached={at:this.now(),entries};return entries;});
+      const generation=this.generation,task=this.source(paseo).then(async listed=>{
+        const listing={entries:listed.filter(usable),existing:listed.map(item=>item.id)};
+        await this.restore(listing.entries,generation);if(generation===this.generation)this.cached={at:this.now(),...listing};return listing;
+      });
       const pending={generation,task};this.pending=pending;
       void task.finally(()=>{if(this.pending===pending)this.pending=undefined;}).catch(()=>{});
     }
-    return {entries:await this.pending!.task,cached:false};
+    return {...await this.pending!.task,cached:false};
   }
 }
 
@@ -137,8 +152,8 @@ export function workspaceServices(workspace:PaseoWorkspace):BrowserService[]{
   })).sort((a,b)=>Number(b.running)-Number(a.running)||a.name.localeCompare(b.name));
 }
 
-export async function browserOptions(paseo:Paseo,directory?:WorkspaceDirectory):Promise<{workspaces:BrowserWorkspace[];profiles:BrowserProfile[]}> {
-  const [workspaces,{config}]=await Promise.all([directory?directory.list(paseo):listBrowserWorkspaces(paseo),paseo.config.get()]);
+export async function browserOptions(paseo:Paseo,workspaces:readonly PaseoWorkspace[]):Promise<{workspaces:BrowserWorkspace[];profiles:BrowserProfile[]}> {
+  const {config}=await paseo.config.get();
   return {
     // No directory paths: the client shows names only.
     workspaces:workspaces.map(item=>({id:item.id,title:item.title??item.name??item.projectDisplayName,projectId:item.projectId??null,projectTitle:item.projectDisplayName})),

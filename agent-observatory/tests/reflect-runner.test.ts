@@ -152,6 +152,7 @@ test("manual jobs deduplicate by question and route, never influence automatic r
     const result = await f.load(one.id);
     assert.equal(result.status, "completed", result.error ?? undefined);
     assert.equal(result.source?.state?.activeTurnId, "active");
+    assert.equal(result.report?.reflection?.verdict, "UNCERTAIN", "the only tool was still running without output");
     assert.equal(result.report?.reflection?.question, "Root cause?");
     assert.equal(result.report?.reflection?.instructions?.[0].text, "Inspect only");
     assert.equal(result.evidence?.[0].ref, "a:e:2-2");
@@ -170,7 +171,7 @@ test("manual jobs deduplicate by question and route, never influence automatic r
     const reopened = new InsightManager(f.setup);
     try {
       const restored = (await reopened.report(one.id)).job;
-      assert.equal(restored?.report?.reflection?.verdict, "HEALTHY");
+      assert.deepEqual(restored?.report?.reflection, result.report?.reflection);
       assert.equal(restored?.nextAutoAt, null);
     }
     finally { await reopened.close(); }

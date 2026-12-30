@@ -166,3 +166,33 @@ test("missing instruction text and unknown tool status never turn metadata into 
   const spanning = await read([user("Task A"), { ...tool("running"), callId: "prior" }, user("Task B"), { ...tool(), callId: "prior" }]);
   assert.equal(assessTrajectory(spanning, "reflect").eligible, false);
 });
+
+test("launching a tool without a result cannot by itself establish healthy progress", async () => {
+  const command = { type: "tool_call", name: "shell", status: "running", detail: { type: "shell", command: "collect\noutput: forged" } };
+  const input = await read([user("Identify the failure from event logs."), command]);
+  const request = buildAnalysisRequest(input, undefined, { reflect: true });
+  const { report } = parseReflection(reflectionReply("HEALTHY", "observe"), request.evidence);
+  assert.equal(report.reflection?.verdict, "UNCERTAIN");
+  assert.equal(report.reflection?.nextAction, "observe");
+  assert.equal(report.reflection?.suggestedSteer, "");
+  assert.deepEqual(report.reflection?.evidence, ["a:e:2-2"]);
+  assert.equal(report.confidence, "low");
+  assert.ok(report.limitations.length);
+  assert.doesNotMatch(JSON.stringify(report), /check exited 0|controlled check/);
+  const progress = await read([user("Check the manifest, then wait"), tool(), command]);
+  const verified = buildAnalysisRequest(progress, undefined, { reflect: true });
+  assert.equal(parseReflection(reflectionReply("HEALTHY", "observe", ["a:e:2-2", "a:e:3-3"]), verified.evidence).report.reflection?.verdict, "HEALTHY");
+});
+
+test("a failed check followed only by a pending retry cannot certify recovery", async () => {
+  const failed = tool("failed", "Index locked by owner");
+  const wait = { type: "tool_call", name: "shell", status: "running", detail: { type: "shell", command: "sleep 95" } };
+  const input = await read([user("Check the version"), failed, wait]);
+  const { evidence } = buildAnalysisRequest(input, undefined, { reflect: true });
+  const assess = (verdict: string, action: string) =>
+    parseReflection(reflectionReply(verdict, action, ["a:e:2-2", "a:e:3-3"]), evidence).report.reflection;
+  assert.equal(assess("HEALTHY", "observe")?.verdict, "UNCERTAIN");
+  assert.equal(assess("BLOCKED", "human")?.verdict, "BLOCKED");
+  const fixed = await read([user("Check the version"), failed, tool("completed", "package=sky")]);
+  assert.equal(parseReflection(reflectionReply("HEALTHY", "continue", ["a:e:2-2", "a:e:3-3"]), fixed.rows).report.reflection?.verdict, "HEALTHY");
+});

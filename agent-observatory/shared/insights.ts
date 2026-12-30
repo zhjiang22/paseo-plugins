@@ -197,6 +197,21 @@ export const startInsight = defineRpc({
     .refine(input => input.mode === "reflect" ? !!input.reviewer && !input.runner : !input.reviewer),
   output: insightJobSchema,
 });
+/** An observation at the time of this read, never a delivery capability or a persisted approval. */
+const reflectionCheckSchema = z.object({
+  jobId: z.string(), agentId: z.string(), agentTitle: z.string(), checkedAt: z.string(),
+  activeTurnId: z.string().nullable(), endSeq: z.number().nullable(), evidenceRef: z.string().nullable(),
+});
+export const checkReflection = defineRpc({
+  name: "observatory.insights.recheck",
+  input: z.object({ jobId: z.string().min(1).max(256), agentId: z.string().min(1).max(256) }).strict(),
+  output: z.discriminatedUnion("status", [
+    reflectionCheckSchema.extend({ status: z.literal("current"), suggestion: z.string().min(1).max(1200) }),
+    reflectionCheckSchema.extend({ status: z.literal("stale"), reason: z.enum(["ended", "turn", "goal", "recovered"]), suggestion: z.null() }),
+    reflectionCheckSchema.extend({ status: z.literal("uncertain"), reason: z.enum(["unavailable", "missing", "activity", "state"]), suggestion: z.null() }),
+  ]),
+});
+export type ReflectionCheck = z.infer<typeof checkReflection.output>;
 export const cancelInsight = defineRpc({
   name: "observatory.insights.cancel", input: z.object({ jobId: z.string().min(1).max(128) }), output: insightJobSchema,
 });
@@ -250,6 +265,11 @@ export type InsightProviderOption = z.infer<typeof insightProviderOptionSchema>;
 export type InsightModelOption = z.infer<typeof insightModelOptionSchema>;
 export type InsightRunners = z.infer<typeof listInsightRunners.output>;
 export type InsightJob = z.infer<typeof insightJobSchema>;
+export function hasReflectionAdvice(job: InsightJob): boolean {
+  const advice = job.report?.reflection;
+  return job.status === "completed" && job.trigger === "manual" && !!job.reviewer && !!advice?.suggestedSteer.trim()
+    && ["STUCK", "OFF_TRACK", "BLOCKED"].includes(advice.verdict) && ["suggest", "human"].includes(advice.nextAction);
+}
 export type InsightReport = z.infer<typeof storedReportSchema>;
 export type FindingWeb = z.infer<typeof findingWebSchema>;
 export type InsightEvidence = z.infer<typeof insightEvidenceSchema>;

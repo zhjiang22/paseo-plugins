@@ -28,7 +28,13 @@ export interface WebPage { page: number; title: string; url: string; link: boole
  * page's recorded text that the evidence keeps. It stays in the server's memory, beside the row: never in a prompt, a report or a log.
  */
 export interface WebRow { query: string | null; pages: WebPage[]; text: string[] }
-export type TrajectoryRow = z.infer<typeof trajectoryRowSchema> & { web?: WebRow };
+export type TrajectoryRow = z.infer<typeof trajectoryRowSchema> & {
+  web?: WebRow;
+  /** A running tool may have emitted a partial result. Keep this independent of the text of its command. */
+  hasOutput?: true;
+  /** Local recheck only. Never infer a tool invocation by parsing untrusted output. */
+  operation?: { kind: "shell" | "read"; target: string; exitCode?: number };
+};
 export const reflectionStateSchema = z.object({
   status: z.string().nullable(), activeTurnId: z.string().nullable(),
   waitingOn: z.number().int().nonnegative().nullable(), pendingPermissions: z.number().int().nonnegative().nullable(),

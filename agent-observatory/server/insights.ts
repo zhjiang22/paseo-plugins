@@ -2,11 +2,12 @@ import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { cancelInsight, getInsightState, getInsightReport, grokModelLabel, grokRunnerLabel, listInsightJobs, listInsightRunners, listInsightModels, setFindingFeedback, startInsight, updateInsightSettings,
+import { checkReflection, cancelInsight, getInsightState, getInsightReport, grokModelLabel, grokRunnerLabel, listInsightJobs, listInsightRunners, listInsightModels, setFindingFeedback, startInsight, updateInsightSettings,
   listReflectReviewers, reflectReviewerSchema, sameReflectReviewer, type ReflectChoice, type FindingFeedback, type InsightJob, type InsightListState, type InsightSettings, type InsightRunner } from "../shared/insights";
 import type { SessionTrajectory, TrajectoryRow } from "../shared/trajectory";
 import { assessTrajectory, buildAnalysisRequest, InsightReportError, isUsefulInsightReport, parseGrokReport, parseReflection, redactSecrets, trajectoryFingerprint } from "./insight-analysis";
 import { excerptText } from "../shared/evidence";
+import { reviewReflection } from "./reflect-review";
 import { ANALYSIS_SYSTEM_PROMPT, findGrokBinary, GrokTurnLimitError, runGrokAnalysis } from "./grok-runner";
 import { abortable, fetchTrajectory } from "./trajectory";
 import { earlierWebRows } from "./web-evidence";
@@ -635,6 +636,11 @@ export function registerInsights(server: PluginServerContext, options: Omit<Insi
   server.handle(setActionFeedback, ({ jobId, actionId, status }, { paseo }) => { manager.attach(paseo); return manager.actionFeedback(jobId, actionId, status); });
   server.handle(getInsightReport, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.report(jobId); });
   server.handle(setFindingFeedback, ({ jobId, findingId, status }, { paseo }) => { manager.attach(paseo); return manager.feedback(jobId, findingId, status); });
+  server.handle(checkReflection, async ({ jobId, agentId }, { paseo }) => {
+    const { job } = await manager.report(jobId);
+    if (!job || job.agentId !== agentId || !job.reviewer) throw new Error(t("reflect.reviewUnavailable"));
+    return reviewReflection(paseo, job);
+  });
   server.handle(listReflectReviewers, ({ agentId }, context) => {
     manager.requireCaller(context);
     return manager.reviewers(context.paseo, agentId);

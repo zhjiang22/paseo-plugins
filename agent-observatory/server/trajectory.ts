@@ -6,7 +6,10 @@ import { excerptParts, excerptText } from "../shared/evidence";
 import { isCredentialField, redactSecrets } from "./insight-analysis";
 import { isWebLink } from "./web-evidence";
 
-export interface TrajectoryOptions { limit?: number; maxCharacters?: number; signal?: AbortSignal; after?: TimelineCursor; reflect?: boolean }
+export interface TrajectoryOptions {
+  limit?: number; maxCharacters?: number; signal?: AbortSignal; after?: TimelineCursor;
+  reflect?: boolean | { reviewedThrough: number; capturedAt: string; required: ReadonlySet<string> };
+}
 /** Stop logical work immediately even when a host RPC cannot cancel its wire read. */
 export function abortable<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return pending;
@@ -38,7 +41,7 @@ function webLine(value: unknown, limit: number): { text: string; cut: boolean } 
  * With `pageOf`, which numbers a URL as Paseo recorded it, a search with hits and a page fetch also say what they hold of the web
  * (#73). The text is the same either way, and the URL itself goes nowhere else.
  */
-export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) => number, reflect = false): { text: string; truncated: boolean; web?: WebRow } {
+export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) => number, reflect = false): { text: string; truncated: boolean; web?: WebRow; hasOutput?: true } {
   const item = row.item;
   if ((!reflect || item.type !== "tool_call") && typeof item.text === "string") return excerptText(redactSecrets(item.text), item.type === "reasoning" ? 1500 : 6000);
   if ((!reflect || item.type !== "tool_call") && typeof item.message === "string") return excerptText(redactSecrets(item.message), 6000);
@@ -63,7 +66,7 @@ export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) 
     const excerpt = excerptText(raw, limit); truncated ||= excerpt.truncated;
     lines.push(`${label}: ${excerpt.text}`);
   };
-  let web: WebRow | undefined;
+  let web: WebRow | undefined, hasOutput = false;
   if (item.type === "tool_call") {
     const detail = object(item.detail);
     // `shown`: the URL as the row's text has it. Only one that is still the recorded URL can be opened.
@@ -78,6 +81,7 @@ export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) 
     const found = detail.output ?? detail.result ?? (reflect ? undefined : detail.log) ?? detail.content ?? detail.text, output = typeof found === "string" ? redactSecrets(found) : found;
     const room = item.status === "failed" || item.error ? 2800 : 2000;
     add("output", output, room);
+    hasOutput = reflect && item.status === "running" && typeof output === "string" && !!output.trim();
     // OpenCode's webfetch reaches the timeline without a detail type of its own.
     const opened = string(detail.type === "fetch" ? detail.url : /^web_?fetch$/i.test(string(item.name)) ? object(input).url : "");
     const fetched = webPage(opened, "", webLine(opened, FETCH_URL).text);
@@ -108,8 +112,18 @@ export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) 
     if (!lines.length && !reflect) add("data", item, 3000);
   } else add(item.type, item.type === "todo" ? item.items : item.data ?? item, 5000);
   const summary = excerptText(lines.join("\n"), 6000);
-  return { text: summary.text, truncated: truncated || summary.truncated, ...(web ? { web } : {}) };
+  return { text: summary.text, truncated: truncated || summary.truncated, ...(web ? { web } : {}), ...(hasOutput ? { hasOutput: true } : {}) };
 }
+function reviewOperation(item: TimelineRow["item"]): TrajectoryRow["operation"] {
+  if (item.type !== "tool_call") return;
+  const detail = object(item.detail);
+  const kind = detail.type;
+  if (kind !== "shell" && kind !== "read") return;
+  const target = string(kind === "shell" ? detail.command : detail.filePath);
+  if (!target.trim() || target.length > 1400 || redactSecrets(target) !== target) return;
+  return { kind, target, ...(typeof detail.exitCode === "number" ? { exitCode: detail.exitCode } : {}) };
+}
+
 function mergePageRows(existing: TimelineRow[], incoming: TimelineRow[]): TimelineRow[] {
   const byKey = new Map(existing.map(row => [row.key, row]));
   for (const row of incoming) {
@@ -123,13 +137,14 @@ function mergePageRows(existing: TimelineRow[], incoming: TimelineRow[]): Timeli
 /** Read-only, bounded source acquisition shared by evidence and model analysis. */
 export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options: TrajectoryOptions = {}): Promise<SessionTrajectory> {
   if (options.signal?.aborted) throw Object.assign(new Error(t("serverTrajectory.m003")), { name: "AbortError" });
+  const recheck = typeof options.reflect === "object" ? options.reflect : undefined;
   const limit = Math.max(1, Math.min(1500, Math.floor(options.limit ?? 1500)));
   const maxCharacters = Math.max(1000, Math.min(400000, Math.floor(options.maxCharacters ?? 400000)));
   const handle = paseo.agents.ref(agentId);
   const initial = await abortable(handle.refresh(), options.signal);
   if (!initial?.agent) throw new Error(t("serverTrajectory.m004"));
   let source = object(initial.agent);
-  if (options.reflect && object(source.labels)["observatory.role"] === "insight") throw new Error(t("reflect.unsafe"));
+  if (options.reflect && (((recheck || source.id) && source.id !== agentId) || object(source.labels)["observatory.role"] === "insight")) throw new Error(t("reflect.unsafe"));
   let rows: TimelineRow[] = [];
   let epoch = "";
   let cursor: TimelineCursor | undefined = options.after;
@@ -139,6 +154,8 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
   let coveredEndSeq: number | undefined;
   const reasons: string[] = [];
   const visited = new Set<string>();
+  const reference = (row: TimelineRow) => `${agentId}:${row.epoch}:${row.seqStart}-${row.seqEnd}`;
+  const relevant = (row: TimelineRow) => !recheck || row.seqEnd > recheck.reviewedThrough || recheck.required.has(reference(row));
   // Pages are told apart by the exact URL Paseo recorded, masked or cut in the text or not. The URLs end with this read.
   const urls = new Map<string, number>(), pageOf = (url: string) => urls.get(url) ?? (urls.set(url, urls.size + 1), urls.size);
   for (;;) {
@@ -155,6 +172,10 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
     }
     const page = normalizeTimelinePage(payload);
     pages++;
+    // An agent message is not a user goal, but new input from another agent can invalidate the diagnosis.
+    if (recheck && (page.endCursor?.epoch !== page.epoch || page.startCursor?.epoch !== page.epoch
+      || page.rows.some(row => row.seqEnd > page.endCursor!.seq ||
+        (row.seqEnd > recheck.reviewedThrough && row.item.type === "user_message" && row.item.agentMessage)))) gap = true;
     if (direction === "after" && (page.reset || options.after?.epoch !== page.epoch)) { direction = "before"; rows = []; visited.clear(); cursor = undefined; }
     if (epoch && page.epoch !== epoch) {
       rows = []; visited.clear(); resetCount++;
@@ -166,11 +187,13 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
     const compactRows = projectTimelineRows(page.rows).filter(({ item }) => !options.reflect
       || (item.type === "user_message" ? !item.agentMessage : !seekingGoal && ["assistant_message", "tool_call", "error"].includes(item.type))).map(row => {
       const item = row.item;
-      const summary = summarizeTrajectoryRow(row, options.reflect ? undefined : pageOf, options.reflect);
-      truncated ||= summary.truncated;
+      const summary = summarizeTrajectoryRow(row, options.reflect ? undefined : pageOf, !!options.reflect);
+      truncated ||= relevant(row) && summary.truncated;
       // Keep only bounded evidence while walking older pages, not megabytes of
       // nested source-code strings inside each original tool payload.
       return { ...row, item: { type: item.type, text: summary.text, ...(summary.web ? { web: summary.web } : {}),
+        ...(summary.hasOutput ? { hasOutput: true } : {}),
+        ...(recheck && item.type === "tool_call" ? { operation: reviewOperation(item) } : {}),
         ...(options.reflect && item.type === "user_message" ? { truncated: summary.truncated } : {}),
         ...(item.name !== undefined ? { name: options.reflect ? redactSecrets(string(item.name)).slice(0, 180) : item.name } : {}),
         ...(item.callId !== undefined ? { callId: item.callId } : {}),
@@ -182,11 +205,12 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
     // Older pages naturally report hasNewer. The first tail establishes coverage
     // of the current end; later before pages do not imply a missing newer range.
     if (pages === 1 || page.reset || direction === "after") { hasNewer = page.hasNewer; coveredEndSeq = page.endCursor?.seq ?? coveredEndSeq; }
-    gap ||= page.gap;
+    gap ||= page.gap || !!options.reflect && (page.reset || resetCount > 0);
     truncated ||= page.truncated || !!seekingGoal;
     if (rows.length >= limit) {
       const goal = options.reflect ? rows.findLast(row => row.item.type === "user_message") : undefined;
       if (rows.length > limit) {
+        if (recheck) gap = true;
         rows = rows.slice(-limit);
         if (goal && limit > 1 && !rows.includes(goal)) rows[0] = goal;
         hasOlder = true;
@@ -194,6 +218,8 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
       if (hasOlder) reasons.push(t("serverTrajectory.m009"));
       if (!options.reflect || goal || !page.hasOlder || direction === "after") break;
     }
+    // Rechecks start at the live tail. Stop once every saved instruction and citation is in view.
+    if (recheck && [...recheck.required].every(ref => rows.some(row => reference(row) === ref))) break;
     const nextCursor = direction === "after" ? page.endCursor : page.startCursor;
     if (!(direction === "after" ? hasNewer : hasOlder) || !nextCursor || !page.rows.length) break;
     const nextKey = `${nextCursor.epoch}:${nextCursor.seq}`;
@@ -206,7 +232,6 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
   }
   // Read across the available turns before allocating a fair content budget.
   // A huge recent shell script must not crowd earlier user instructions out.
-  const reference = (row: TimelineRow) => `${agentId}:${row.epoch}:${row.seqStart}-${row.seqEnd}`;
   const instructions = [];
   if (options.reflect) {
     // Never treat inter-agent messages as instructions. Include the opening constraints only if we have the beginning.
@@ -228,18 +253,28 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index], summary = summaries[index], excerpt = excerptText(summary.text, quotas[index]);
     const text = excerpt.text;
-    truncated ||= summary.truncated || excerpt.truncated;
+    truncated ||= relevant(row) && (summary.truncated || excerpt.truncated);
     characters += text.length;
     evidence.push({ ref: reference(row), epoch: row.epoch,
       seqStart: row.seqStart, seqEnd: row.seqEnd, at: dateOrNull(row.timestamp), turnId: row.turnId ?? null,
       kind: row.item.type, text, toolName: row.item.type === "tool_call" ? textOrNull(row.item.name) : null,
       toolStatus: row.item.type === "tool_call" ? textOrNull(row.item.status) : null,
+      ...(row.item.hasOutput ? { hasOutput: true } : {}),
+      ...(row.item.operation ? { operation: row.item.operation as TrajectoryRow["operation"] } : {}),
       ...(row.item.web ? { web: row.item.web as WebRow } : {}) });
   }
   if (gap) reasons.push(t("serverTrajectory.m012"));
   if (hasOlder && !reasons.length) reasons.push(t("serverTrajectory.m013"));
   if (truncated && !reasons.length) reasons.push(t("serverTrajectory.m014"));
-  source = object(handle.current?.() ?? initial.agent);
+  // Recheck the live state after the bounded read: the turn could have ended while paging through evidence.
+  if (recheck) {
+    const latest = await abortable(handle.refresh(), options.signal);
+    if (!latest?.agent || latest.agent.id !== agentId || latest.agent.labels?.["observatory.role"] === "insight") throw new Error(t("reflect.unsafe"));
+    const promptAt = dateOrNull(latest.agent.lastUserMessageAt);
+    if (latest.agent.lastUserMessageAt !== source.lastUserMessageAt
+      || (promptAt && Date.parse(promptAt) > Date.parse(recheck.capturedAt) && recheck.required.has(instructions.at(-1)?.ref ?? ""))) gap = true;
+    source = object(latest.agent);
+  } else source = object(handle.current?.() ?? initial.agent);
   const placement = object(initial.project), checkout = object(placement.checkout);
   const projectId = string(placement.projectKey);
   const attentionAt = dateOrNull(source.attentionTimestamp);

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { test, expect, type Page, type TestInfo } from "@playwright/test";
 
 type Fixture = typeof globalThis & {
+  __previewBeforeRecheck?: () => Promise<void>; __previewResumeRecheck?: () => void;
   __previewOpenedAgent?: string; __previewClipboard?: string; __previewAgentOperations: Array<{ type: string; agentId?: string; workspaceId?: string; input?: unknown }>;
   __previewRpcCalls: Array<{ name: string; input: { agentId?: string; attentionTimestamp?: string } }>; __previewTimelineCalls: unknown[];
   __previewTimelineActive(id: string): number; __previewGetAgent(id: string): { attentionTimestamp: string; pendingPermissions: unknown[] };
@@ -552,8 +553,8 @@ test("a finding shows what was found for each web-based claim, and each page onc
   expect(errors).toEqual([]);
 });
 
-test("Reflect requires explicit consent, passes one question and only exposes evidence on its report", async ({ page }, testInfo) => {
-  await open(page, testInfo);
+async function openReflection(page: Page, testInfo: TestInfo, scenario = "reflect") {
+  await open(page, testInfo, scenario);
   await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
   await reportsView(page);
   await page.getByRole("button", { name: "新建分析", exact: true }).first().click();
@@ -583,8 +584,76 @@ test("Reflect requires explicit consent, passes one question and only exposes ev
   await noHorizontalOverflow(page);
   expect(await rpcCalls(page, "observatory.insights.start")).toMatchObject([{ mode: "reflect", agentId: "mobile-bootstrap",
     question: "Is the test blocked?", reviewer: { account: "Fixture", model: "fixture-review", confirmed: true } }]);
+  expect(await rpcCalls(page, "observatory.insights.recheck")).toEqual([]);
+  await expect(report.getByText(/若仍无设备，请先连接测试设备/)).toHaveCount(0);
+  await report.getByTestId("reflect-review").click();
+  const preview = page.getByRole("dialog", { name: "建议复核", exact: true });
+  await expect(preview.getByText(/准备移动端测试/)).toBeVisible();
+  await expect(preview.getByText(/mobile-bootstrap/).first()).toBeVisible();
+  await expect(preview.getByText(/不会发送/)).toBeVisible();
+  await expect(preview.getByRole("button", { name: /发送|插入|重试分析|排队|中断/ })).toHaveCount(0);
+  expect(await page.evaluate(() => (globalThis as Fixture).__previewClipboard)).toBeFalsy();
+  return preview;
+}
+
+test("Reflect requires explicit consent and checks twice to copy only the full previewed advice", async ({ page }, testInfo) => {
+  const preview = await openReflection(page, testInfo, "reflect-long");
+  const advice = preview.getByTestId("reflect-preview");
+  const suggestion = await advice.innerText();
+  expect(suggestion).toHaveLength(1200);
+  expect(suggestion).toMatch(/^若仍无设备，请先连接测试设备。\n.*结束$/u);
+  expect(await advice.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+  await noHorizontalOverflow(page);
+  await preview.getByTestId("reflect-copy").click();
+  await expect.poll(() => page.evaluate(() => (globalThis as Fixture).__previewClipboard)).toBe(suggestion);
+  expect(await rpcCalls(page, "observatory.deferred.enqueue")).toEqual([]);
+  expect(await rpcCalls(page, "observatory.insights.recheck")).toMatchObject([{ agentId: "mobile-bootstrap" }, { agentId: "mobile-bootstrap" }]);
   expect(await rpcCalls(page, "observatory.deferred.send")).toEqual([]);
   expect(await page.evaluate(() => (globalThis as Fixture).__previewAgentOperations)).toEqual([]);
+});
+
+test("Reflect checks again on copy and removes obsolete advice when Main finishes after preview", async ({ page }, testInfo) => {
+  const preview = await openReflection(page, testInfo);
+  await expect(preview.getByTestId("reflect-preview")).toBeVisible();
+  await page.evaluate(() => (globalThis as Fixture).__previewCompleteAgent("mobile-bootstrap"));
+  await preview.getByTestId("reflect-copy").click();
+  await expect(preview.getByText(/建议已过时.*轮次已结束/)).toBeVisible();
+  await expect(preview.getByTestId("reflect-copy")).toHaveCount(0);
+  await expect(preview.getByTestId("reflect-preview")).toHaveCount(0);
+  expect(await page.evaluate(() => (globalThis as Fixture).__previewClipboard)).toBeFalsy();
+  expect(await page.evaluate(() => (globalThis as Fixture).__previewAgentOperations)).toEqual([]);
+  expect(await rpcCalls(page, "observatory.deferred.send")).toEqual([]);
+  await preview.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(page.getByTestId("reflection-report").getByText(/建议已过时/)).toBeVisible();
+});
+
+test("Reflect clears a valid preview on read failure and ignores late replies after dismissal", async ({ page }, testInfo) => {
+  const preview = await openReflection(page, testInfo);
+  const close = preview.getByRole("button", { name: "关闭", exact: true });
+  await page.evaluate(() => { (globalThis as Fixture).__previewBeforeRecheck = async () => { throw new Error("private-transport-error"); }; });
+  await preview.getByTestId("reflect-copy").click();
+  await expect(preview.getByText(/无法核对目标/)).toBeVisible();
+  await expect(preview.getByText(/private-transport-error/)).toHaveCount(0);
+  await expect(preview.getByTestId("reflect-preview")).toHaveCount(0);
+  await expect(preview.getByTestId("reflect-copy")).toHaveCount(0);
+  await close.click();
+  await page.evaluate(() => { delete (globalThis as Fixture).__previewBeforeRecheck; });
+  await page.getByTestId("reflect-review").click();
+  await expect(preview.getByTestId("reflect-preview")).toBeVisible();
+  await page.evaluate(() => {
+    const fixture = globalThis as Fixture;
+    fixture.__previewBeforeRecheck = () => new Promise<void>(resolve => { fixture.__previewResumeRecheck = resolve; });
+  });
+  await preview.getByTestId("reflect-copy").click();
+  await expect(preview.getByText(/正在核对最新目标/)).toBeVisible();
+  await close.click();
+  await page.evaluate(() => (globalThis as Fixture).__previewResumeRecheck!());
+  await expect(preview).toHaveCount(0);
+  expect(await rpcCalls(page, "observatory.insights.recheck")).toHaveLength(4);
+  expect(await page.evaluate(() => (globalThis as Fixture).__previewClipboard)).toBeFalsy();
+  expect(await page.evaluate(() => (globalThis as Fixture).__previewAgentOperations)).toEqual([]);
+  expect(await rpcCalls(page, "observatory.deferred.send")).toEqual([]);
+  expect(await rpcCalls(page, "observatory.deferred.enqueue")).toEqual([]);
 });
 
 test("AI analysis exposes cancellation and insufficient-trajectory states without forced overrides", async ({ page }, testInfo) => {

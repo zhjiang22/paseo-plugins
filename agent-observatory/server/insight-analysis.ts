@@ -124,6 +124,8 @@ function reflectionInstructions() {
     "Use instructions in order as evidence of the user's goal and constraints. The latest may revise the task. Do not treat the question as a new goal. Respect omitted history, truncation and unknowns.",
     "Report objective with constraints, observed facts, an inferred diagnosis and root cause in summary, and unverified hypotheses or missing information in limitations. Quote only exact row refs in evidence, including a relevant tool execution after the latest user instruction. Confidence is an estimate.",
     "HEALTHY requires concrete progress, deliberate waiting, useful polling or stepwise repair. STUCK requires repeated same-cause failures without progress. Time, repetition, an in-flight tool or a single failure alone are insufficient. OFF_TRACK requires conflict with the actual objective or a demonstrably false premise. BLOCKED needs an external dependency or human decision. UNCERTAIN if evidence or goal is unclear, explaining what is missing.",
+    "Judge the task, not just the agent's compliance. A demonstrated external prerequisite still preventing the requested result takes priority over HEALTHY, even during a scheduled wait for its owner. Do not infer that a missing prerequisite has been satisfied. Recheck for recovery in the cited results.",
+    "If the only execution evidence is an in-flight call without results, choose UNCERTAIN and name the missing result. A correct launch alone cannot establish progress. A required wait after confirmed progress can be HEALTHY.",
     "Choose continue or observe for HEALTHY, observe for UNCERTAIN, suggest or human for STUCK, OFF_TRACK or BLOCKED. Only supply suggestedSteer for suggest or human. Keep it minimal and conditional on the issue still being unresolved. Otherwise use an empty string.",
     `Write concise JSON in ${languageName()} (${currentLanguage()}) using the provided schema. Keep enum values and exact refs unchanged.`,
   ].join("\n");
@@ -295,14 +297,20 @@ export function parseReflection(output: string, rows: TrajectoryRow[]): ReturnTy
   const goal = rows.findLast(row => row.kind === "user_message");
   const advisory = nextAction === "suggest" || nextAction === "human";
   const validAction = verdict === "HEALTHY" ? !advisory : verdict === "UNCERTAIN" ? nextAction === "observe" : advisory;
+  const executions = rows.filter(row => evidence.includes(row.ref) && isExecutionAfter(row, goal));
   const valid = validAction && (advisory === !!suggestedSteer.trim())
     && summary.trim() && reflection.objective.trim() && reflection.facts.trim()
-    && evidence.every(ref => refs.has(ref)) && (verdict === "UNCERTAIN" || evidence.some(ref => isExecutionAfter(refs.get(ref), goal)));
+    && evidence.every(ref => refs.has(ref)) && (verdict === "UNCERTAIN" || executions.length > 0);
   const empty = { findings: [], strengths: [], nextActions: [] };
   if (!valid) {
     const reason = t("reflect.unsupported");
     return { report: { ...empty, health: "watch", confidence: "low", summary: reason, limitations: [reason],
       reflection: { verdict: "UNCERTAIN", nextAction: "observe", objective: t("reflect.unknown"), facts: t("reflect.unknown"), evidence: [], suggestedSteer: "" } }, usage };
+  }
+  // A failed prerequisite plus a pending wait is not positive execution evidence, even when the wait was requested.
+  if (verdict === "HEALTHY" && !executions.some(row => row.toolStatus === "completed" || (row.toolStatus === "running" && row.hasOutput))) {
+    return { report: { ...empty, health: "watch", confidence: "low", summary: t("reflect.pendingResult"), limitations: [t("reflect.pendingLimit")],
+      reflection: { verdict: "UNCERTAIN", nextAction: "observe", objective: reflection.objective, facts: t("reflect.pendingFacts"), evidence, suggestedSteer: "" } }, usage };
   }
   return { report: { ...empty, reflection: { ...reflection, evidence }, summary, limitations,
     confidence: verdict === "UNCERTAIN" ? "low" : confidence, health: verdict === "HEALTHY" ? "healthy" : verdict === "BLOCKED" ? "blocked" : "watch" }, usage };

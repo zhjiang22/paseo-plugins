@@ -7,7 +7,7 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { FlatList, Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { cancelInsight, getInsightReport, listInsightJobs, setFindingFeedback, startInsight, defaultReflectReviewer, listReflectReviewers, sameReflectReviewer, type ReflectReviewer, type ReflectChoice, type EvidenceTarget, type FindingFeedback, type FindingWeb, type InsightEvidence, type InsightJob, type InsightJobSummary, type InsightListState, type InsightReport, type InsightRunner } from "../shared/insights";
+import { cancelInsight, getInsightReport, listInsightJobs, setFindingFeedback, startInsight, hasReflectionAdvice, defaultReflectReviewer, listReflectReviewers, sameReflectReviewer, type ReflectReviewer, type ReflectChoice, type EvidenceTarget, type FindingFeedback, type FindingWeb, type InsightEvidence, type InsightJob, type InsightJobSummary, type InsightListState, type InsightReport, type InsightRunner } from "../shared/insights";
 import { formatTokens, normalizeAgent, type AgentRecord } from "../shared/model";
 import { ActionMenu, Badge, Banner, Button, Chip, EmptyState, IconButton, MetaLine, Row, SearchField, Segmented, Sheet, Skeleton, SplitView, StatusDot, TextField, Toolbar, fontSize, hairline, hue, radius, relativeTime, space, toneColor, type MenuAction, type Tone } from "./kit";
 import { PaneLabel, StateDot, monoFont } from "./ui";
@@ -19,6 +19,7 @@ import { DeferredList, useDeferredQueue, type DeferredQueue } from "./deferred";
 import type { DeferredView } from "../shared/deferred-rpc";
 import { InsightsOverview } from "./insights-overview";
 import { openExternalUrl } from "./open-url";
+import { ReflectionReview } from "./reflect-review";
 
 const queryPrefix = ["agent-observatory", "insights"] as const;
 const busyStatuses: readonly InsightJob["status"][] = ["queued", "collecting", "analyzing"];
@@ -271,7 +272,7 @@ function ReflectSheet({ agent, theme, busy, onClose, onStart }: {
   </Sheet>;
 }
 
-/** Deliberately has no send, follow-up, copy or open-reviewer action. The evidence belongs to this snapshot. */
+/** Historical evidence stays visible. Only the separate, read-only recheck can expose the suggested text. */
 function ReflectionReport({ theme, job, onOpenEvidence }: { theme: PluginTheme; job: InsightJob; onOpenEvidence?: (target: EvidenceTarget) => void }) {
   const report = job.report!, result = report.reflection!, state = job.source?.state;
   const action = { continue: t("reflect.continue"), observe: t("reflect.observe"), suggest: t("reflect.suggest"), human: t("reflect.human") };
@@ -301,7 +302,7 @@ function ReflectionReport({ theme, job, onOpenEvidence }: { theme: PluginTheme; 
     {field(t("reflect.diagnosis"), report.summary)}
     {report.limitations.length ? field(t("reflect.uncertainty"), report.limitations.join("\n")) : null}
     <Text selectable style={[text, { fontWeight: "600" }]}>{action[result.nextAction]}</Text>
-    {result.suggestedSteer ? <Text selectable style={text}>{result.suggestedSteer}</Text> : null}
+    {hasReflectionAdvice(job) ? <ReflectionReview key={job.id} theme={theme} job={job} /> : null}
     <Banner theme={theme} tone="warning" message={t("reflect.advisory")} />
     <PaneLabel theme={theme}>{t("reflect.snapshot")}</PaneLabel>
     <Text style={meta} selectable>{job.agentTitle} · {job.agentId}{"\n"}{job.source?.capturedAt ?? unknown} · {state?.status ?? unknown}

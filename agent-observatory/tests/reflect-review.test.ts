@@ -457,6 +457,36 @@ test("a full instruction stays authoritative when a busy window shortens its tim
   assert.ok(changed.status === "stale" && changed.reason === "goal");
 });
 
+test("the latest finished retry of a cited failure decides, on every provider", async () => {
+  const bash = (command: string, status: string) => ({ type: "tool_call", name: "Bash", status, detail: { type: "shell", command } });
+  const at = (item: ReturnType<typeof shell>, cwd: string) => ({ ...item, detail: { ...item.detail, cwd } });
+  const pass = shell("check package", 0, "found"), running = { ...pass, status: "running", detail: { type: "shell", command: "check package", cwd: "/work" } };
+  // Codex, which records folders and exit codes, and Claude Code, which records neither and so never proves a recovery.
+  for (const [fail, ok, open, stopped, works] of [[failure, pass, running, { ...running, status: "canceled" }, "recovered"],
+    [bash("check", "failed"), bash("check", "completed"), bash("check", "running"), bash("check", "canceled"), "succeeded"]] as const) {
+    const job = await report([goal, fail]);
+    const check = async (...retries: object[]) => reviewReflection(host([goal, fail, ...retries]), job);
+    // Failed, works, and is tried once more: a retry that has not finished, or never did, takes nothing back.
+    for (const [retries, ref] of [[[ok], "3-3"], [[ok, open], "3-3"], [[ok, stopped], "3-3"], [[ok, fail, ok], "5-5"], [[ok, fail, ok, open], "5-5"]] as const) {
+      const withheld = await check(...retries);
+      assert.ok("reason" in withheld && withheld.reason === works, `${works}: ${JSON.stringify(withheld)}`);
+      assert.deepEqual([withheld.suggestion, withheld.evidenceRef], [null, `main:E:${ref}`]);
+    }
+    for (const retries of [[ok, fail], [ok, fail, open], [ok, fail, ok, fail]]) {
+      const moved = await check(...retries);
+      assert.ok(moved.status === "moved" && moved.newSteps === retries.length, `${works}: ${JSON.stringify(moved)}`);
+      assert.deepEqual([moved.suggestion, moved.evidenceRef], [advice, "main:E:3-3"]);
+    }
+    // The reviewer already saw it fail, work and fail again, and cited both failures: nothing is new.
+    const items = [goal, fail, ok, fail], seen = await report(items), rows = (await fetchTrajectory(host(items), "main", { reflect: true })).rows;
+    seen.report!.reflection!.evidence.push(rows[3].ref); seen.evidence!.push(rows[3]);
+    assert.equal((await reviewReflection(host(items), seen)).status, "current");
+  }
+  // The same command failing in another folder says nothing about this one.
+  const elsewhere = await reviewReflection(host([goal, failure, pass, at(failure, "/other")]), await report());
+  assert.ok(elsewhere.status === "stale" && elsewhere.reason === "recovered");
+});
+
 test("a success followed by the same failure is no longer proof of recovery", async () => {
   const retry = [goal, failure, shell("check package", 0, "found"), failure];
   const job = await report();

@@ -1867,6 +1867,20 @@ test("明细 ranks models, harnesses, vendors, projects and tools, and 观测 ke
   expect(errors).toEqual([]);
 });
 
+test("明细 shows — rather than zero for what a caller who may see only some sessions is not told", async ({ page }, testInfo) => {
+  await open(page, testInfo, "stats-limited");
+  await page.getByRole("tab", { name: /^明细/ }).click();
+  await expect(page.getByText("时间与产出", { exact: true })).toBeVisible();
+  // 并行时长 and 平均并行 in the summary, beside a working time that is known.
+  await expect(page.getByText("—", { exact: true })).toHaveCount(2);
+  await page.getByRole("tablist", { name: "明细维度" }).getByRole("tab", { name: "工具", exact: true }).click();
+  await expect(page.getByText("工具类型", { exact: true })).toBeVisible();
+  await expect(page.getByText("—", { exact: true })).toHaveCount(4);
+  await expect(page.getByText(/^0 次/)).toHaveCount(0);
+  await expect(page.getByText("下一轮对话结束后开始统计工具调用", { exact: true })).toHaveCount(0);
+  await noHorizontalOverflow(page);
+});
+
 test("横评 compares two models head to head and can swap or pick either side", async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

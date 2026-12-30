@@ -146,7 +146,9 @@ function BreakdownTable({ theme, stats, kind, compact }: { theme: PluginTheme; s
   </Card>;
 }
 
+/** Calls were counted but not which: a caller who may see only some sessions is not told (server/stats-store.ts). Then "—", not zero. */
 function ToolsView({ theme, stats, compact }: { theme: PluginTheme; stats: StatsSnapshot; compact: boolean }) {
+  const untold = !stats.toolKinds.length && stats.totals.toolCalls > 0;
   const kinds = stats.toolKinds, total = kinds.reduce((sum, kind) => sum + kind.calls, 0), max = Math.max(1, ...stats.tools.map(tool => tool.calls));
   const row = (tool: StatsTool, index: number) => { const look = kindLooks[tool.kind], rate = tool.calls ? tool.failures / tool.calls : 0;
     return <View key={`${tool.kind}:${tool.name}`} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: trackFor(theme) }}>
@@ -158,7 +160,7 @@ function ToolsView({ theme, stats, compact }: { theme: PluginTheme; stats: Stats
       <Text style={{ width: 56, textAlign: "right", color: rate >= 0.05 ? hue(theme, "red", "text") : theme.colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{tool.failures ? `✕ ${percent(rate, 1)}` : "—"}</Text>
     </View>; };
   return <>
-    <Card theme={theme} title={t("secondaryStatsBreakdown.toolTypes")} icon="Shapes" color="teal" trailing={<Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("secondaryStatsBreakdown.calls", { count: bigNumber(total) })}</Text>}>
+    <Card theme={theme} title={t("secondaryStatsBreakdown.toolTypes")} icon="Shapes" color="teal" trailing={<Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{untold ? "—" : t("secondaryStatsBreakdown.calls", { count: bigNumber(total) })}</Text>}>
       <CompositionBar track={trackFor(theme)} height={12} segments={kinds.map(kind => ({ key: kind.kind, value: kind.calls, color: hue(theme, kindLooks[kind.kind].hue) }))} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.md }}>
         {kinds.map(kind => <View key={kind.kind} style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: compact ? "45%" : 150 }}>
@@ -169,7 +171,7 @@ function ToolsView({ theme, stats, compact }: { theme: PluginTheme; stats: Stats
       </View>
     </Card>
     <Card theme={theme} title={t("secondaryStatsBreakdown.topTools")} icon="Wrench" color="cyan" trailing={<Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("secondaryStatsBreakdown.top", { value1: stats.tools.length })}</Text>}>
-      {stats.tools.length ? <View>{stats.tools.map(row)}</View> : <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.small }}>{t("secondaryStatsBreakdown.toolCallTrackingStartsAfterThe")}</Text>}
+      {stats.tools.length ? <View>{stats.tools.map(row)}</View> : <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.small }}>{untold ? "—" : t("secondaryStatsBreakdown.toolCallTrackingStartsAfterThe")}</Text>}
     </Card>
   </>;
 }
@@ -178,7 +180,7 @@ function Summary({ theme, stats, compact }: { theme: PluginTheme; stats: StatsSn
   const totals = stats.totals, avg = averageTurnMs(totals), par = observedParallelism(stats.daily, totals.peakParallel);
   const items: Array<{ label: string; value: string; icon: string; colors: readonly [Hue, Hue] }> = [
     { label: t("secondaryStatsBreakdown.workingTime"), value: shortHours(totals.runMs), icon: "Timer", colors: ["pink", "orange"] },
-    { label: t("secondaryStatsBreakdown.parallelTime"), value: shortHours(totals.busyMs), icon: "Layers", colors: ["orange", "amber"] },
+    { label: t("secondaryStatsBreakdown.parallelTime"), value: totals.busyMs || !totals.runMs ? shortHours(totals.busyMs) : "—", icon: "Layers", colors: ["orange", "amber"] },
     { label: t("secondaryStatsBreakdown.averageConcurrency"), value: par ? `${par.toFixed(1)}×` : "—", icon: "Network", colors: ["violet", "fuchsia"] },
     { label: t("secondaryStatsBreakdown.averagePerTurn"), value: avg ? shortHours(avg) : "—", icon: "Hourglass", colors: ["blue", "cyan"] },
     { label: t("secondaryStatsBreakdown.messagesSession"), value: totals.sessions ? ((totals.userMessages + totals.assistantMessages) / totals.sessions).toFixed(1) : "—", icon: "MessagesSquare", colors: ["cyan", "teal"] },

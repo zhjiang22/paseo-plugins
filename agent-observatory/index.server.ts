@@ -89,16 +89,16 @@ export default function contribute(host: PluginServerContext) {
   registerClientChunks(server);
   // One bridge to the host session for every raw request (subagents, restore, clear attention, schedules).
   const bridge = createProcessBridge();
-  // What the own client's index and subagent stream answer is cut to the sessions each caller can see (Paseo 0.23 can limit one).
+  const directory = new StatsDirectory(undefined, undefined, own);
+  // What the plugin knows of every session is cut to the ones each caller can see (Paseo 0.23 can limit one).
   const access = new CallerAccess(host);
-  const directory = new StatsDirectory();
   // The devices' time zone (clients report it with their reads): a limit notice without a zone, a background analysis's day
   // window and the token days are read in it, not in the daemon's (grok-F2).
   const zones = new DeviceZone();
   // Provider subagents that keep working after their parent's turn ended (后台执行中).
   const background = registerBackground(server, { directory, bridge, access });
   const stats = new StatsStore({ telemetry, agents: directory, background: background.tracker });
-  const tokens = registerTokens(server, { directory, zones });
+  const tokens = registerTokens(server, { directory, zones, access });
   // Droid has no token counts in its own transcripts: every droid-native turn with usage is kept here, for the Token page.
   const droidTurns = createTurnUsageLedger();
   // 额度: the host's provider usage windows (only `providers.listUsage()`), sampled every 10 minutes with history and forecasts.
@@ -121,7 +121,7 @@ export default function contribute(host: PluginServerContext) {
       return row ? { startedAt: row.turnStartedAt, endedAt: row.turnEndedAt } : null;
     },
     directoryAgents: () => directory,
-  });
+  }, access);
   // Grok analyses cut short by a reload or a restart leave their excerpt directory and Grok session behind (opus-F71).
   const stopInsightSweeps = scheduleInsightSweeps(swept => {
     if (swept.directories || swept.sessions || swept.indexed) console.log(t("serverLifecycle.cleanup", { directories: swept.directories, sessions: swept.sessions, indexed: swept.indexed, megabytes: (swept.bytes / 1048576).toFixed(1) }));
@@ -163,7 +163,7 @@ export default function contribute(host: PluginServerContext) {
   const stopAlertWatch = alertStore.subscribe(state => { if (state.status === "ready") applyAlerts(state.values); });
   void alertStore.read().then(state => applyAlerts(state.status === "ready" ? state.values : defaultAlertSettings)).catch(() => applyAlerts(defaultAlertSettings));
   // 提示缓存倒计时: Claude-based sessions (by `extends`) from their own Claude Code logs, as the token scans indexed them.
-  registerCacheClock(server, { directory, bases: providerBasesReader(), transcript: sessionId => tokens.source.claudeTranscript(sessionId), discover: paseo => tokens.discover(paseo) });
+  registerCacheClock(server, { directory, bases: providerBasesReader(), transcript: sessionId => tokens.source.claudeTranscript(sessionId), discover: paseo => tokens.discover(paseo), access });
   // Which providers take a message mid-turn on this host (client/send-plan.ts): the built-ins plus custom ids extending them,
   // those that also take a steered slash command (Claude and the ids built on it), and the built-in each custom id extends
   // (`bases`: how it runs a command, codex-obs-send-ui-F3).
@@ -253,13 +253,18 @@ export default function contribute(host: PluginServerContext) {
   });
   // 「等这一轮结束再发」 and sending now (`observatory.deferred.*`).
   registerSendLedger(server, deferred);
-  server.handle(getStats, (input, { paseo }) => { zones.note(input.timeZone); void background.tracker.attach(own ?? paseo); tokens.discover(paseo); return stats.read(input, paseo); });
-  server.handle(getTelemetry, (input, { paseo }) => {
+  server.handle(getStats, async (input, context) => {
+    const { paseo } = context; zones.note(input.timeZone); void background.tracker.attach(own ?? paseo); tokens.discover(paseo);
+    return stats.read(input, paseo, await access.scope(context));
+  });
+  server.handle(getTelemetry, async (input, context) => {
+    const { paseo } = context;
     void background.tracker.attach(own ?? paseo); tokens.discover(paseo);
-    // Not where a call has a client of its own (Paseo 0.23): closed by then, it reads no reply and cuts the shared directory walk
-    // short, which leaves statistics empty for a minute. The plugin's own client would show every caller all of what it finds.
-    if (!own) void replyCheck.refresh(paseo);
-    return telemetry.read(input);
+    const scope = await access.scope(context, telemetry.agentIds());
+    // Neither this nor the usage of recent sessions below is waited for: a call's client would be closed before they are done. After
+    // the scope's quick reads, as the walk this one may start keeps the host busy.
+    void replyCheck.refresh(own ?? paseo);
+    return telemetry.read(input, scope);
   });
   // 已答复 / 待回复: take an Agent off 待回复 without sending it anything, or put it back.
   server.handle(setReplyAnswered, async ({ agentId, replyAt, answered }) => {
@@ -267,7 +272,7 @@ export default function contribute(host: PluginServerContext) {
     const message = result.status === "stale" ? t("serverTelemetry.replyAnsweredStale") : answered ? t("serverTelemetry.replyMarkedAnswered") : t("serverTelemetry.replyMarkedAwaiting");
     return { ...result, message };
   });
-  server.handle(getAnalytics, (input, { paseo }) => { zones.note(input.timeZone); analytics.refreshRecent(paseo); return telemetry.analyticsRead(input); });
+  server.handle(getAnalytics, async (input, context) => { zones.note(input.timeZone); analytics.refreshRecent(own ?? context.paseo); return telemetry.analyticsRead(input, await access.scope(context)); });
   return async () => {
     locales.dispose();
     deferred.stop();

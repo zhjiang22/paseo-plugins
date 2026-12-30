@@ -22,7 +22,11 @@ function descriptor({ agent, project }: PaseoAgentListResult["entries"][number],
     workspaceId: text(agent.workspaceId, 256), scheduleId: text(agent.labels?.["paseo.schedule-id"], 80), scheduleRunId: text(agent.labels?.["paseo.schedule-run"], 120) };
 }
 
-/** One bounded metadata walk per minute, shared by the stats store and the token ledger. Failure retains the last complete walk. */
+/**
+ * One bounded metadata walk per minute, shared by the stats store and the token ledger. Failure retains the last complete walk.
+ * `own`: the plugin's own client where it has one (server/own-client.ts). A caller's client would leave its limits, or its end, in
+ * everyone's statistics (and in the recaps, which are dropped with a session the walk no longer has).
+ */
 export class StatsDirectory {
   agents: StatsDirectoryAgent[] = [];
   truncated = false;
@@ -32,14 +36,14 @@ export class StatsDirectory {
   private expiresAt = -Infinity;
   private textKey = "";
   private pending: Promise<void> | null = null;
-  constructor(private readonly now: () => number = Date.now, private readonly sessions = new TokenSessions({ now })) {}
+  constructor(private readonly now: () => number = Date.now, private readonly sessions = new TokenSessions({ now }), private readonly own?: PaseoApi) {}
 
   refresh(paseo: PaseoApi): Promise<void> {
     if (this.pending) return this.pending;
     const textKey = `${translator().language}:${translator().hash}`;
     if (this.textKey === textKey && this.now() < this.expiresAt) return Promise.resolve();
     this.textKey = textKey;
-    this.pending = this.walk(paseo).catch(() => {}).finally(() => {
+    this.pending = this.walk(this.own ?? paseo).catch(() => {}).finally(() => {
       this.expiresAt = this.now() + 60_000;
       this.pending = null;
     });

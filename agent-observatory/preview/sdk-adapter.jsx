@@ -285,7 +285,10 @@ export function useRpc(contract) {
       }
       case "observatory.providers.bases": result = { bases: {} }; break;
       case "observatory.analytics.get": result = fixtureProjectAnalytics(input.projectId); break;
-      case "observatory.stats.get": if (scenarioName() === "stats-error") throw new Error("模拟统计读取失败"); result = fixtureStats(input.range, input.utcOffsetMinutes); break;
+      case "observatory.stats.get": if (scenarioName() === "stats-error") throw new Error("模拟统计读取失败"); result = fixtureStats(input.range, input.utcOffsetMinutes);
+        // As for a caller who may see only some sessions: parallel time and tools are not told.
+        if (scenarioName() === "stats-limited") { const alone = metrics => ({ ...metrics, busyMs: 0, peakParallel: 0 }); result = { ...result, totals: alone(result.totals), previous: alone(result.previous), allTime: alone(result.allTime), daily: result.daily.map(alone), records: { ...result.records, peakParallel: null }, tools: [], toolKinds: [] }; }
+        break;
       case "observatory.tokens.get": if (scenarioName() === "tokens-error") throw new Error("模拟 Token 统计读取失败"); result = fixtureTokens(input.range, input.utcOffsetMinutes); break;
       case "observatory.tokens.live": if (scenarioName() === "tokens-error") throw new Error("模拟 Token 统计读取失败"); result = fixtureTokenLive(input.windowMinutes, input.utcOffsetMinutes, input.detail); break;
       case "observatory.digest.get": result = fixtureDigest(input.agentId); break;

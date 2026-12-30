@@ -3,6 +3,7 @@ import { t } from "../shared/text";
 import type { PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { getAgentResult, type AgentResult, type AgentResultResponse, type ResultExcerpt } from "../shared/results";
+import { CallerAccess } from "./caller-access";
 import { contentRevision } from "./revision";
 import { excerptText } from "../shared/evidence";
 import { normalizeTimelinePage, object, projectTimelineRows, string, type TimelineRow } from "../shared/timeline";
@@ -180,19 +181,20 @@ export async function fetchAgentResult(paseo: PaseoApi, agentId: string, observe
 }
 
 export function registerResults(server: PluginServerContext, telemetry?: (agentId: string) => Promise<AgentTelemetry | null>, onReply?: (agentId: string, reply: ReplyObservation) => void): () => void {
-  const cache = new Map<string, { agentId: string; until: number; value: Promise<AgentResult> }>();
+  const cache = new Map<string, { agentId: string; until: number; value: Promise<AgentResult> }>(), access = new CallerAccess(server);
   let closed = false;
   const invalidate = (agentId: string) => { for (const [key, value] of cache) if (value.agentId === agentId) cache.delete(key); };
   const removers = [server.on("agent.turn_started", ({ agent }) => { invalidate(agent.id); }),
     server.on("agent.turn_ended", ({ agent }) => { invalidate(agent.id); })];
-  const read = async (input: { agentId: string; expectedLastUserMessageAt?: string | null; expectedAttentionTimestamp?: string | null }, paseo: PaseoApi) => {
+  const read = async (input: { agentId: string; expectedLastUserMessageAt?: string | null; expectedAttentionTimestamp?: string | null }, paseo: PaseoApi, caller: string) => {
     if (closed) throw new Error(t("serverResults.m007"));
     const { agentId } = input;
     const observed = await (telemetry?.(agentId) ?? null);
     if (closed) throw new Error(t("serverResults.m008"));
     // The latest turn the plugin observed is part of what a result is read for: a heartbeat's turn leaves the host's tokens (this
     // request) as they were, so a result read for the turn before is never served for it (codex-obs-attn-F1).
-    const key = JSON.stringify([translator().language, translator().hash, input, observed?.turnStartedAt ?? null, observed?.turnEndedAt ?? null]);
+    // Kept per caller: another one's client may not read this Agent.
+    const key = JSON.stringify([caller, translator().language, translator().hash, input, observed?.turnStartedAt ?? null, observed?.turnEndedAt ?? null]);
     const previous = cache.get(key);
     if (previous && previous.until > Date.now()) return previous.value;
     const value = fetchAgentResult(paseo, agentId, observed, input, onReply && (reply => onReply(agentId, reply))).catch(error => { if (cache.get(key)?.value === value) cache.delete(key); throw error; });
@@ -200,8 +202,8 @@ export function registerResults(server: PluginServerContext, telemetry?: (agentI
     while (cache.size > 40) cache.delete(cache.keys().next().value!);
     return value;
   };
-  server.handle(getAgentResult, async ({ revision, ...input }, { paseo }): Promise<AgentResultResponse> => {
-    const result = await read(input, paseo);
+  server.handle(getAgentResult, async ({ revision, ...input }, context): Promise<AgentResultResponse> => {
+    const result = await read(input, context.paseo, access.key(context));
     const current = contentRevision({ ...result, capturedAt: null });
     return revision === current ? { mode: "unchanged", unchanged: true, revision: current } : { ...result, mode: "full", unchanged: false, revision: current };
   });

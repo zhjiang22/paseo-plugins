@@ -3,6 +3,7 @@ import { agentAnalyticsSchema, analyticsBucketSchema, usageSampleSchema, emptyAc
   ANALYTICS_DAYS, HEATMAP_DAYS, analyticsDayStart, analyticsDayText, analyticsLocalDay,
   type ActivityMetrics, type AgentAnalytics, type AnalyticsBucket, type AnalyticsSnapshot, type AnalyticsZone, type UsageSample, type ObservationInterval } from "../shared/analytics";
 import type { TelemetryEvent } from "../shared/telemetry";
+import type { Scope } from "./caller-access";
 import { statsZone, type StatsZone } from "./stats-types";
 
 const HOUR = 3_600_000, DAY = 86_400_000;
@@ -12,6 +13,8 @@ const HOUR = 3_600_000, DAY = 86_400_000;
  * backfill, each project's Agent list, and data from before hourly history (`hourlyFrom`).
  */
 const HOUR_BUCKETS = (ANALYTICS_DAYS + 1) * 24, DAY_BUCKETS = ANALYTICS_DAYS + 1;
+/** `hourlyFrom` of an answer without hours: no hour is known, rather than quiet. */
+const NO_HOURS = "9999-12-31T00:00:00.000Z";
 const attributedBucketSchema = analyticsBucketSchema.extend({ agentId: z.string(), projectId: z.string().nullable(), period: z.enum(["hour", "day"]) });
 const stateSchema = z.object({ startedAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
   hours: z.array(analyticsBucketSchema).max(HOUR_BUCKETS + 24), days: z.array(analyticsBucketSchema).max(DAY_BUCKETS + 2),
@@ -164,35 +167,40 @@ export class AnalyticsAccumulator {
    * The page's view at `now`, in the device's clock (`device`, from the RPC; UTC with `zone: null` without it): the 28
    * local days with activity and the hour buckets of the heatmap's 7 local days (opus-F40). Internal readers (the stats
    * backfill) pass no device and read UTC days.
+   *
+   * `scope`: only these sessions count. Hours are kept per project, not per session, so there are none; the days are the sessions' UTC
+   * days (`approximate`, as those from before hourly history).
    */
-  snapshot(now: number, persistenceError: string | null, projectId?: string, device?: AnalyticsDevice): AnalyticsSnapshot {
+  snapshot(now: number, persistenceError: string | null, projectId?: string, device?: AnalyticsDevice, scope?: Scope | null): AnalyticsSnapshot {
     this.prune(now);
-    const state = this.serialize();
+    const state = this.serialize(), part = !!projectId || !!scope;
+    const counts = (bucket: { agentId: string; projectId: string | null }) => (!projectId || bucket.projectId === projectId) && (!scope || scope.has(bucket.agentId));
     const grouped = (period: "hour" | "day") => {
       const groups = new Map<string, AnalyticsBucket>();
       for (const item of this.attributedBuckets.values()) {
-        if (item.period !== period || item.projectId !== projectId) continue;
+        if (item.period !== period || !counts(item)) continue;
         const bucket = groups.get(item.bucketStart) ?? { bucketStart: item.bucketStart, ...emptyActivityMetrics() };
         merge(bucket, item); groups.set(item.bucketStart, bucket);
       }
       return [...groups.values()];
     };
-    const intervals = projectId ? state.coverageIntervals.map(interval => ({ start: new Date(Math.max(Date.parse(interval.start), Date.parse(this.attributionStartedAt))).toISOString(), end: interval.end })).filter(interval => interval.start <= interval.end) : state.coverageIntervals;
-    const selectedAgents = projectId ? state.agents.map(agent => ({ ...agent, ...emptyActivityMetrics() })).filter(agent => {
+    const intervals = part ? state.coverageIntervals.map(interval => ({ start: new Date(Math.max(Date.parse(interval.start), Date.parse(this.attributionStartedAt))).toISOString(), end: interval.end })).filter(interval => interval.start <= interval.end) : state.coverageIntervals;
+    const agents = scope ? state.agents.filter(agent => scope.has(agent.agentId)) : state.agents;
+    const selectedAgents = projectId ? agents.map(agent => ({ ...agent, ...emptyActivityMetrics() })).filter(agent => {
       let found = false;
       for (const bucket of this.attributedBuckets.values()) if (bucket.period === "day" && bucket.projectId === projectId && bucket.agentId === agent.agentId) { merge(agent, bucket); found = true; }
       if (found && agent.projectId !== projectId) { agent.projectId = projectId; agent.projectName = projectId; }
       return found;
-    }) : state.agents;
+    }) : agents;
     const named = device ? deviceZone(device.timeZone, device.utcOffsetMinutes, now) : null;
     // Offsets over everything kept, and two days ahead for today's later hours.
     const zone: AnalyticsZone | null = named ? { name: named.name, offsets: zoneOffsets(named, now - (HOUR_BUCKETS + 48) * HOUR, now + 2 * DAY) } : null;
-    const local = localView(projectId ? grouped("hour") : state.hours, projectId ? grouped("day") : state.days, { zone, now, hourlyFrom: this.hourlyFrom, intervals });
-    return { startedAt: projectId ? this.attributionStartedAt : state.startedAt, updatedAt: state.updatedAt, agentsTruncated: state.agentsTruncated,
+    const local = localView(scope ? [] : projectId ? grouped("hour") : state.hours, part ? grouped("day") : state.days, { zone, now, hourlyFrom: scope ? Infinity : this.hourlyFrom, intervals });
+    return { startedAt: part ? this.attributionStartedAt : state.startedAt, updatedAt: state.updatedAt, agentsTruncated: state.agentsTruncated,
       coverageIntervals: intervals, persistenceError, usageBasis: "provider_reported_snapshot", usageAggregation: "peak_per_bucket", coverageResolutionMs: 30_000, projectId: projectId ?? null,
-      projectHistoryTruncated: !!projectId && (this.projectHistoryTruncated || [...this.attributedBuckets.values()].some(bucket => bucket.projectId === null)),
-      hours: local.hours, days: local.days, zone, hourlyFrom: state.hourlyFrom,
-      agents: selectedAgents.map(agent => ({ ...agent })), usage: state.usage.filter(sample => !projectId || sample.projectId === projectId).map(sample => ({ ...sample })) };
+      projectHistoryTruncated: part && (this.projectHistoryTruncated || !!projectId && [...this.attributedBuckets.values()].some(bucket => bucket.projectId === null && (!scope || scope.has(bucket.agentId)))),
+      hours: local.hours, days: local.days, zone, hourlyFrom: scope ? NO_HOURS : state.hourlyFrom,
+      agents: selectedAgents.map(agent => ({ ...agent })), usage: state.usage.filter(counts).map(sample => ({ ...sample })) };
   }
   heartbeat(at: number): void {
     if (!Number.isFinite(at) || at < this.lastHeartbeat) return;

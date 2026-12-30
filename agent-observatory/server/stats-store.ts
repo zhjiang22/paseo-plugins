@@ -14,8 +14,10 @@ import { telemetryDirectory, type TelemetryStore } from "./telemetry";
 import { ensurePrivateDirectory } from "./paseo-home";
 import { StatsDirectory } from "./stats-directory";
 import { settleWithin, type BackgroundTracker } from "./background";
-import { buildStatsSnapshot } from "./stats-snapshot";
+import { buildStatsSnapshot, type StatsSnapshotInput } from "./stats-snapshot";
 import { extractTurnContent } from "./turn-content";
+import type { Scope } from "./caller-access";
+import { contentRevision } from "./revision";
 import { STATS_HOUR_MS as HOUR, statsDay, statsDayText, statsHour, statsLocalDay, statsZone,
   type StatsAgentRecord, type StatsAttribution, type StatsHour, type StatsToolHour } from "./stats-types";
 
@@ -216,9 +218,12 @@ export class StatsStore {
     } catch { /* Keep all other lifecycle consumers operational. */ }
   }
 
-  async read(input: { range: StatsRange; utcOffsetMinutes: number; timeZone?: string; revision?: string }, paseo: PaseoApi): Promise<StatsResponse> {
+  /** `scope`: the caller may see only these sessions (server/caller-access.ts); everything answered is then counted from them alone. */
+  async read(input: { range: StatsRange; utcOffsetMinutes: number; timeZone?: string; revision?: string }, paseo: PaseoApi, scope?: Scope | null): Promise<StatsResponse> {
     await this.ready;
     await this.directoryCache.refresh(paseo);
+    // A limited caller's sessions are only known from it: without it they would seem to have none.
+    if (scope && !this.directoryCache.loaded) throw new Error(t("serverStatsDirectory.m002"));
     if (this.background) await settleWithin(this.background.sync(this.directoryCache.agents, this.directoryCache.refreshedAt), 4_000);
     const now = this.now();
     // Commit the partial advance once. A later read/end starts at this new boundary.
@@ -244,19 +249,36 @@ export class StatsStore {
     const revision = createHash("sha256").update(JSON.stringify([translator().language, translator().hash, this.change, this.directoryCache.digest,
       input.range, input.utcOffsetMinutes, zone.name, today, [...this.running.keys()].sort(), [...awaiting].sort(),
       [...background].sort(), [...ended].sort()])).digest("hex").slice(0, 24);
-    if (input.revision === revision) return { mode: "unchanged", unchanged: true, revision };
-    const key = JSON.stringify([input.range, input.utcOffsetMinutes, zone.name]), cached = this.memo.get(key);
+    if (!scope && input.revision === revision) return { mode: "unchanged", unchanged: true, revision };
+    const key = JSON.stringify([input.range, input.utcOffsetMinutes, zone.name, ...(scope ? [scope.key] : [])]), cached = this.memo.get(key);
     let snapshot = cached?.revision === revision ? cached.snapshot : undefined;
     if (!snapshot) {
-      snapshot = buildStatsSnapshot({ now, range: input.range, utcOffsetMinutes: input.utcOffsetMinutes, timeZone: zone.name,
-        hours: [...this.hours.values()], attributions: this.attributionList(), toolHours: this.tools(),
-        records: [...this.records.values()], running: this.running, directory: this.directoryCache.agents,
+      snapshot = buildStatsSnapshot({ now, range: input.range, utcOffsetMinutes: input.utcOffsetMinutes, timeZone: zone.name, ...this.counted(scope),
         observedSince: this.observedSince, contentSince: this.contentSince, directoryTruncated: this.directoryCache.truncated, awaiting,
         background, ended, walkedAt });
       this.memo.delete(key); this.memo.set(key, { revision, snapshot });
       while (this.memo.size > 12) this.memo.delete(this.memo.keys().next().value!);
     }
-    return { ...snapshot, mode: "full", unchanged: false, revision };
+    if (!scope) return { ...snapshot, mode: "full", unchanged: false, revision };
+    // The revision above moves with every session of the host; theirs only with what they are told.
+    const theirs = contentRevision({ ...snapshot, generatedAt: null });
+    return input.revision === theirs ? { mode: "unchanged", unchanged: true, revision: theirs } : { ...snapshot, mode: "full", unchanged: false, revision: theirs };
+  }
+
+  /**
+   * What a snapshot counts. For a `scope` the hours are summed from its sessions' own. Two things are only kept for the host as a whole
+   * and are left out then: time with a turn running and turns at once (an Agent's share of them says how many others ran), and tool names.
+   */
+  private counted(scope?: Scope | null): Pick<StatsSnapshotInput, "hours" | "attributions" | "toolHours" | "records" | "running" | "directory"> {
+    const directory = this.directoryCache.agents, records = [...this.records.values()], attributions = this.attributionList();
+    if (!scope) return { hours: [...this.hours.values()], attributions, toolHours: this.tools(), records, running: this.running, directory };
+    const theirs = attributions.filter(row => scope.has(row.agentId)).map(row => ({ ...row, busyMs: 0, peakParallel: 0 })), hours = new Map<string, StatsHour>();
+    for (const row of theirs) {
+      const hour = hours.get(row.hour) ?? { hour: row.hour, ...emptyStatsMetrics() };
+      addStatsMetrics(hour, row); hours.set(row.hour, hour);
+    }
+    return { hours: [...hours.values()], attributions: theirs, toolHours: [], records: records.filter(record => scope.has(record.agentId)),
+      running: new Map([...this.running].filter(([agentId]) => scope.has(agentId))), directory: directory.filter(agent => scope.has(agent.id)) };
   }
 
   private agent(agentId: string, at: number): StatsAgentRecord {

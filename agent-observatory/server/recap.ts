@@ -15,6 +15,7 @@ import { isKnownInsightAgent, markInsightAgent } from "./insight-runner-lifecycl
 import { InsightReportError, redactSecrets } from "./insight-analysis";
 import { telemetryDirectory } from "./telemetry";
 import { contentRevision } from "./revision";
+import { CallerAccess, type Scope } from "./caller-access";
 import { buildRecapPrompt, endsWithReply, isCompacting, parseRecapOutput, recapOutputSchema, RECAP_SYSTEM_PROMPT, suggestedReply, type ParsedRecap } from "./recap-prompt";
 import { RecapStorage, retainRecaps, type StoredRecap } from "./recap-storage";
 import { hookTimeline } from "./turn-timeline";
@@ -200,7 +201,8 @@ export class RecapManager {
   }
 
   /** The recaps to show, with a content revision: an unchanged list costs a few bytes. Empty while recaps are off. */
-  async list(revision?: string) {
+  /** `scopeOf`: what the caller may see of these Agents (server/caller-access.ts). */
+  async list(revision?: string, scopeOf?: (agentIds: string[]) => Promise<Scope | null>) {
     await this.ready;
     this.prune();
     const enabled = this.settings.enabled, suggestions = enabled && this.settings.suggestions, views: RecapView[] = [];
@@ -211,7 +213,8 @@ export class RecapManager {
         if (state !== "idle" && !this.recaps.has(agentId)) views.push({ agentId, summary: null, next: null, reply: null, at: null, roundAt: null, endedAt: null, stale: false, state, runner: null });
       }
     }
-    const content = { enabled, suggestions, recaps: views.slice(0, 400) }, current = contentRevision(content);
+    const scope = await scopeOf?.(views.map(view => view.agentId)), recaps = scope ? views.filter(view => scope.has(view.agentId)) : views;
+    const content = { enabled, suggestions, recaps: recaps.slice(0, 400) }, current = contentRevision(content);
     return revision === current ? { mode: "unchanged" as const, revision: current } : { mode: "full" as const, revision: current, ...content };
   }
 
@@ -490,7 +493,7 @@ export class RecapManager {
  * The host setting `recap`, the hooks and `observatory.recap.list / status`. A host without settings storage keeps recaps
  * off. Returns the manager and its cleanup.
  */
-export function registerRecaps(server: PluginServerContext, options: RecapManagerOptions = {}): { manager: RecapManager; close: () => Promise<void> } {
+export function registerRecaps(server: PluginServerContext, options: RecapManagerOptions = {}, access = new CallerAccess(server)): { manager: RecapManager; close: () => Promise<void> } {
   const manager = new RecapManager(options);
   let stopSettings = () => {};
   try {
@@ -499,7 +502,7 @@ export function registerRecaps(server: PluginServerContext, options: RecapManage
     stopSettings = settings.subscribe(adopt);
     settings.read().then(adopt, () => {});
   } catch { /* no settings storage: recaps stay off */ }
-  server.handle(getRecaps, input => manager.list(input.revision));
+  server.handle(getRecaps, (input, context) => manager.list(input.revision, ids => access.scope(context, ids)));
   server.handle(getRecapStatus, (_input, { paseo }) => manager.status(paseo));
   server.handle(getRecapKey, input => manager.keyState(input.baseUrl));
   server.handle(setRecapKey, input => manager.setKey(input.baseUrl, input.apiKey));

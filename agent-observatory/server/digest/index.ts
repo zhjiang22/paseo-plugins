@@ -7,6 +7,7 @@ import { getDigest, type Digest, type DigestResponse } from "../../shared/digest
 import type { TelemetrySnapshot } from "../../shared/telemetry";
 import type { TelemetryStore } from "../telemetry";
 import type { TokenCallSource } from "../token-source";
+import { CallerAccess } from "../caller-access";
 import { TokenSessions } from "../token-session";
 import { buildDigest } from "./build";
 import { fetchHistory, type History } from "./reader";
@@ -24,7 +25,7 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 /** While a turn runs, open durations grow with time alone; the revision moves on this grain, matching the 30 s client poll (client/use-digest.ts). */
 export const ACTIVE_CLOCK_MS = 30_000;
 
-/** Bounded per-agent LRU; one in-flight fetch/build services all concurrent revision requests. */
+/** Bounded per-agent LRU; one in-flight fetch/build services all concurrent revision requests of one caller (whose client may read the Agent or not). */
 export class DigestService {
   private readonly cache = new Map<string, Cached>();
   private readonly pending = new Map<string, Promise<Full>>();
@@ -76,9 +77,10 @@ export class DigestService {
     return { digest, revision };
   }
 
-  async read(input: { agentId: string; revision?: string }, paseo: PaseoApi): Promise<DigestResponse> {
+  async read(input: { agentId: string; revision?: string }, paseo: PaseoApi, caller = ""): Promise<DigestResponse> {
     if (this.closed) throw new Error(t("serverDigestIndex.m007"));
-    let task = this.pending.get(input.agentId);
+    const key = JSON.stringify([caller, input.agentId]);
+    let task = this.pending.get(key);
     if (!task) {
       if (this.pending.size >= 24) throw new Error(t("serverDigestIndex.m008"));
       const signal = { aborted: false };
@@ -88,9 +90,9 @@ export class DigestService {
       const timer = setTimeout(() => cancel(new Error(t("serverDigestIndex.m009"))), this.deps.timeoutMs ?? 20_000);
       task = Promise.race([this.build(paseo, input.agentId, signal), aborted]).finally(() => {
         clearTimeout(timer); this.cancellations.delete(cancel);
-        if (this.pending.get(input.agentId) === task) this.pending.delete(input.agentId);
+        if (this.pending.get(key) === task) this.pending.delete(key);
       });
-      this.pending.set(input.agentId, task);
+      this.pending.set(key, task);
     }
     const { digest, revision } = await task;
     return input.revision === revision ? { mode: "unchanged", unchanged: true, revision }
@@ -105,7 +107,7 @@ export class DigestService {
 }
 
 export function registerDigest(server: PluginServerContext, deps: { tokens: TokenCallSource; telemetry: TelemetryStore }): () => Promise<void> {
-  const service = new DigestService(deps);
-  server.handle(getDigest, (input, { paseo }) => service.read(input, paseo));
+  const service = new DigestService(deps), access = new CallerAccess(server);
+  server.handle(getDigest, (input, context) => service.read(input, context.paseo, access.key(context)));
   return () => service.close();
 }

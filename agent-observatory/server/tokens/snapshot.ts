@@ -2,10 +2,10 @@ import { t } from "../../shared/text";
 import { createHash } from "node:crypto";
 import { statsRangeDays, vendorOf, type StatsRange } from "../../shared/stats";
 import { addTokenCounts, emptyTokenCounts, MAX_TOKEN_ROOTS, TOKEN_SOURCES, TOKEN_UNMATCHED, tokenSourceNames, tokenTotal, type TokenCounts, type TokenProviderModel, type TokenProviderRow, type TokenRow, type TokenSession, type TokenSnapshot, type TokenSource } from "../../shared/tokens";
-import type { StatsDirectory } from "../stats-directory";
 import { statsDayText, statsLocalDay, statsLocalHour, statsZone, type StatsDirectoryAgent } from "../stats-types";
 import { binSpeed, projectName, rootSession, sessionKey, type CallRecord, type TokenData } from "./data";
 import { isTemporaryDirectory } from "./roots";
+import type { TokenDirectory } from "./scope";
 import { DAY, dayOf, HOUR, iso } from "./types";
 
 /** Byte limits also keep multibyte titles within the relay payload budget. IDs remain usable for navigation. */
@@ -101,7 +101,7 @@ function percentile(speeds: Map<number, number>, quantile: number): number | nul
  * root that belongs to one custom provider (session key → provider id).
  */
 export function buildTokenSnapshot(data: TokenData, input: { range: StatsRange; utcOffsetMinutes: number; timeZone?: string | null }, now: number,
-  directory: StatsDirectory, coverage: TokenSnapshot["coverage"], owners: ReadonlyMap<string, string> = new Map()): TokenSnapshot {
+  directory: TokenDirectory, coverage: TokenSnapshot["coverage"], owners: ReadonlyMap<string, string> = new Map()): TokenSnapshot {
   const zone = statsZone(input.utcOffsetMinutes, input.timeZone, now), length = statsRangeDays[input.range];
   // Day numbers (days since 1970-01-01 in the device's calendar), not instants: local midnights move with the offset.
   const localDay = (at: number) => statsLocalDay(at, zone), today = localDay(now);

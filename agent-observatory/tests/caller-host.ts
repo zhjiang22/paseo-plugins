@@ -10,9 +10,10 @@ interface Stream { subscribe(observer: Observer): () => void; release(): Promise
 /**
  * `api` as the client of one RPC on Paseo 0.23: after `close()` every request fails, those in flight included, and its streams say
  * nothing more, not even that they ended. It cannot read the sessions (and schedules) in `hidden`, and lists leave them out, as for a
- * caller limited to other projects. `used` lists the requests that reached `api`.
+ * caller limited to other projects. The host then refuses it the root folder, unless `root`: its limit takes that in. `used` lists the
+ * requests that reached `api`.
  */
-export function callerClient(api: object, hidden: readonly string[] = []) {
+export function callerClient(api: object, hidden: readonly string[] = [], root = !hidden.length) {
   const used: string[] = [];
   let closed = false, end!: (error: Error) => void;
   const ended = new Promise<never>((_, reject) => { end = reject; });
@@ -36,6 +37,7 @@ export function callerClient(api: object, hidden: readonly string[] = []) {
       if (closed) return Promise.reject(new Error("Daemon client closed"));
       const session = hidden.find(id => name.includes(`agents.ref(${id})`));
       if (session) return Promise.reject(new Error(`Agent ${session} is outside session scope`));
+      if (name === "terminals.list" && !root) return Promise.reject(Object.assign(new Error("Path / is outside session scope"), { code: "access_denied" }));
       used.push(name);
       return Promise.race([Promise.resolve((inner as (...args: unknown[]) => unknown).apply(target, args)).then(cut), ended]);
     };
@@ -53,15 +55,17 @@ export function pluginHost(own?: PaseoApi) {
     handle: (contract: { name: string }, handler: Handler) => { handlers.set(contract.name, handler); },
     on: (name: string, handler: Handler) => { hooks.set(name, [...(hooks.get(name) ?? []), handler]); return () => {}; } } as unknown as PluginServerContext;
   /** One RPC of an app whose user reaches the daemon as `api`; `used`: what the handler asked of that client. */
-  const call = async <T = unknown>(contract: { name: string }, input: unknown, api: object, options: { hidden?: readonly string[]; used?: string[]; permissions?: readonly string[]; sessionId?: string } = {}): Promise<T> => {
+  const call = async <T = unknown>(contract: { name: string }, input: unknown, api: object, options: { hidden?: readonly string[]; root?: boolean; used?: string[]; permissions?: readonly string[]; sessionId?: string } = {}): Promise<T> => {
     const handler = handlers.get(contract.name)!;
     if (!own) return await handler(input as never, { paseo: api as PaseoApi }) as T;
-    const caller = callerClient(api, options.hidden);
+    const caller = callerClient(api, options.hidden, options.root);
     const account = { permissions: options.permissions ?? ["daemon.manage", "workspace.read", "workspace.write"] };
     try { return await handler(input as never, { paseo: caller.paseo, account, origin: { sessionId: options.sessionId } }) as T; }
     finally { caller.close(); options.used?.push(...caller.used); }
   };
-  return { server, hooks, call };
+  /** A call on `paseo` itself, for good: the plugin's own client, or an older host's. */
+  const raw = async <T = unknown>(contract: { name: string }, input: unknown, paseo: PaseoApi): Promise<T> => await handlers.get(contract.name)!(input as never, { paseo }) as T;
+  return { server, hooks, call, raw };
 }
 
 /**
@@ -74,15 +78,16 @@ export function sessionsDaemon(...initial: Array<Record<string, unknown> & { id:
     async release() { for (const observer of mine) observers.delete(observer); } }; };
   const paseo = {
     agents: {
-      async list(options: { subscribe?: unknown; filter?: { requiresAttention?: boolean }; sort?: Array<{ key: string }>; page?: { limit?: number; cursor?: string } } = {}) {
+      async list(options: { subscribe?: unknown; filter?: { requiresAttention?: boolean; includeArchived?: boolean }; sort?: Array<{ key: string }>; page?: { limit?: number; cursor?: string } } = {}) {
         if (options.subscribe) return { entries: [], pageInfo: { nextCursor: null, hasMore: false }, subscription: streamOf(live) };
         const key = options.sort?.[0]?.key === "created_at" ? "createdAt" : "updatedAt", from = Number(options.page?.cursor ?? 0), limit = options.page?.limit ?? 200;
-        const found = [...agents.values()].filter(agent => !options.filter?.requiresAttention || agent.requiresAttention === true).sort((a, b) => String(b[key] ?? "").localeCompare(String(a[key] ?? "")));
+        const found = [...agents.values()].filter(agent => (!options.filter?.requiresAttention || agent.requiresAttention === true) && (options.filter?.includeArchived || !agent.archivedAt)).sort((a, b) => String(b[key] ?? "").localeCompare(String(a[key] ?? "")));
         const hasMore = found.length > from + limit;
         return { entries: found.slice(from, from + limit).map(agent => ({ agent })), pageInfo: { hasMore, nextCursor: hasMore ? String(from + limit) : null } };
       },
       ref: (id: string) => ({ refresh: async () => agents.has(id) ? { agent: agents.get(id) } : null, timeline: { refetch: async () => ({ rows: [] }) } }),
     },
+    terminals: { list: async () => ({ entries: [] }) },
     workspaces: { ref: () => ({ refresh: async () => ({ labels: [], pinnedAt: null }) }) },
     observeEvents: () => streamOf(events),
   };

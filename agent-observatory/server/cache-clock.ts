@@ -4,6 +4,7 @@ import { open } from "node:fs/promises";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { getCacheClock, type CacheEntry, type CacheClockResponse } from "../shared/alerts";
 import { quotaBaseOf } from "../shared/provider-bases";
+import type { CallerAccess } from "./caller-access";
 import { contentRevision } from "./revision";
 import type { PaseoApi } from "./paseo-types";
 import type { StatsDirectoryAgent } from "./stats-types";
@@ -140,6 +141,8 @@ export interface CacheClockDeps {
   transcript(sessionId: string): { path: string; identity: string } | null;
   /** Looks for custom provider log roots (rate limited): after a restart no hook may have run yet when a view first asks. */
   discover?(paseo: PaseoApi): void;
+  /** A caller who may not see every session gets the clocks of theirs. */
+  access?: CallerAccess;
   now?: () => number;
 }
 
@@ -165,11 +168,13 @@ export function registerCacheClock(server: Pick<PluginServerContext, "handle">, 
     }
     return entries.sort((a, b) => a.agentId.localeCompare(b.agentId));
   };
-  server.handle(getCacheClock, async (input, { paseo }): Promise<CacheClockResponse> => {
+  server.handle(getCacheClock, async (input, context): Promise<CacheClockResponse> => {
+    const { paseo } = context;
     deps.discover?.(paseo);
     await Promise.race([deps.directory.refresh(paseo).catch(() => {}), new Promise<void>(resolve => { const timer = setTimeout(resolve, 3_000); timer.unref?.(); })]);
     pending ??= compute().finally(() => { pending = null; });
-    const agents = await pending, revision = contentRevision(agents);
+    const known = await pending, scope = await deps.access?.scope(context, known.map(entry => entry.agentId));
+    const agents = scope ? known.filter(entry => scope.has(entry.agentId)) : known, revision = contentRevision(agents);
     return input.revision === revision ? { mode: "unchanged", revision } : { mode: "full", revision, agents };
   });
 }

@@ -37,6 +37,7 @@ function stopOf(stop: StopReason, at: string): NonNullable<AgentTelemetry["stop"
 import { AnalyticsAccumulator, type AnalyticsAgent, type AnalyticsDevice, type ReportedUsage } from "./analytics";
 import { latestUsageSamples, type AnalyticsResponse, type AnalyticsSnapshot } from "../shared/analytics";
 import { contentRevision } from "./revision";
+import type { Scope } from "./caller-access";
 
 const MAX_AGENTS = 2_000;
 const MAX_EVENTS = 500;
@@ -230,20 +231,23 @@ export class TelemetryStore {
   }
 
   /** `device`: the reading device's clock (明细 → 观测 by its local days, opus-F40); without it, UTC days as the stats backfill reads them. */
-  async analyticsSnapshot(projectId?: string, device?: AnalyticsDevice): Promise<AnalyticsSnapshot> {
+  async analyticsSnapshot(projectId?: string, device?: AnalyticsDevice, scope?: Scope | null): Promise<AnalyticsSnapshot> {
     await this.recordHeartbeat();
     await this.mutations;
-    return this.analytics.snapshot(this.now(), this.persistenceError, projectId, device);
+    return this.analytics.snapshot(this.now(), this.persistenceError, projectId, device, scope);
   }
 
   /**
    * Revisioned analytics read. The revision covers everything except the still-open coverage interval's end,
    * which advances with every heartbeat; an unchanged reply carries that interval so clients stay current.
    * Only the usage samples the dashboard renders (each Agent's first-listed and newest report) are sent.
+   * `scope`: the caller may see only these sessions (server/caller-access.ts).
    */
-  async analyticsRead(input: { projectId?: string; revision?: string; timeZone?: string; utcOffsetMinutes?: number } = {}): Promise<AnalyticsResponse> {
-    const snapshot = await this.analyticsSnapshot(input.projectId, input);
+  async analyticsRead(input: { projectId?: string; revision?: string; timeZone?: string; utcOffsetMinutes?: number } = {}, scope?: Scope | null): Promise<AnalyticsResponse> {
+    const snapshot = await this.analyticsSnapshot(input.projectId, input, scope);
     const view: AnalyticsSnapshot = { ...snapshot, usage: latestUsageSamples(snapshot.usage) };
+    // The accumulator's own is the last thing seen of any session.
+    if (scope) view.updatedAt = new Date(Math.max(Date.parse(view.startedAt), ...[...this.agents.values()].filter(state => scope.has(state.summary.agentId)).map(state => state.updatedAt))).toISOString();
     const intervals = view.coverageIntervals ?? [], tail = intervals.at(-1) ?? null;
     const withoutCoverage = ({ coveredMs: _coveredMs, ...bucket }: AnalyticsSnapshot["hours"][number]) => bucket;
     const revision = contentRevision({ ...view, coverageIntervals: tail ? [...intervals.slice(0, -1), { start: tail.start }] : intervals,
@@ -279,6 +283,9 @@ export class TelemetryStore {
     return this.mutations;
   }
 
+  /** The sessions with a summary. */
+  agentIds(): string[] { return [...this.agents.keys()]; }
+
   async snapshot(agentId?: string): Promise<TelemetrySnapshot> {
     await this.mutations;
     return this.view(agentId);
@@ -287,10 +294,16 @@ export class TelemetryStore {
   /**
    * Revisioned read for polling clients: `unchanged` when nothing visible changed since `revision`,
    * otherwise only the summaries and events recorded after it. Reloads, evictions and unknown
-   * revisions fall back to a complete snapshot.
+   * revisions fall back to a complete snapshot. `scope`: the caller may see only these sessions; the answer is then complete or
+   * `unchanged`, by a revision of its own (the store's counts the changes of every session).
    */
-  async read(input: { agentId?: string; revision?: string } = {}): Promise<TelemetryResponse> {
+  async read(input: { agentId?: string; revision?: string } = {}, scope?: Scope | null): Promise<TelemetryResponse> {
     await this.mutations;
+    if (scope) {
+      const all = this.view(input.agentId), theirs = (item: { agentId: string }) => scope.has(item.agentId);
+      const view = { ...all, agents: all.agents.filter(theirs), events: all.events.filter(theirs) }, revision = contentRevision(view);
+      return input.revision === revision ? { mode: "unchanged", unchanged: true, revision } : { ...view, mode: "full", unchanged: false, revision };
+    }
     const revision = `${this.generation}:${this.revision}`;
     const match = /^([0-9a-f]{8}):(\d+)$/.exec(input.revision ?? "");
     const since = match && match[1] === this.generation ? Number(match[2]) : null;

@@ -155,7 +155,7 @@ test("the store's revision follows the applied zone and its local today", async 
 
 test("the search for providers' log folders, which no call waits for, reads the config with the plugin's own client (Paseo 0.23)", async () => {
   const root = await mkdtemp(join(tmpdir(), "tokens-own-")), read = deferred();
-  const api = { agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) }, config: { get: async () => { read.resolve(); throw new Error("not in this test"); } } };
+  const api = { agents: { list: async () => ({ entries: [], pageInfo: { hasMore: false } }) }, terminals: { list: async () => ({ entries: [] }) }, config: { get: async () => { read.resolve(); throw new Error("not in this test"); } } };
   const host = pluginHost(api as never), used: string[] = [];
   const module = registerTokens(host.server, { directory: new StatsDirectory(), store: { directory: join(root, "data"), roots: [], poll: false } });
   try {

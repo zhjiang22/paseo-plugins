@@ -1,7 +1,7 @@
 import { tokenInput, tokenTotal, WHOLE_TURN_SOURCES, type TokenLive, type TokenLiveAgent } from "../../shared/tokens";
-import type { StatsDirectory } from "../stats-directory";
 import { statsLocalDay, statsZone, type StatsDirectoryAgent } from "../stats-types";
 import { modelCalls, rootSession, sessionKey, type TokenData } from "./data";
+import type { TokenDirectory } from "./scope";
 import { iso, type LedgerCall } from "./types";
 
 const BUCKET = 10_000;
@@ -31,7 +31,7 @@ function spread(call: LedgerCall, start: number, output: number[]): void {
  * day it starts in.
  */
 export function buildTokenLive(data: TokenData, input: { windowMinutes: 30 | 60; utcOffsetMinutes: number; timeZone?: string | null; detail: "full" | "agents" },
-  now: number, directory: StatsDirectory): TokenLive {
+  now: number, directory: Pick<TokenDirectory, "agents">): TokenLive {
   const count = input.windowMinutes * 6, start = bucketOf(now) - (count - 1) * BUCKET, miniStart = bucketOf(now) - 11 * BUCKET;
   const output = input.detail === "full" ? Array<number>(count).fill(0) : [], read = output.map(() => 0), calls = output.map(() => 0);
   // Whole-turn sources' arrival pulses render as a dimmed second series: each step's whole output sits in the bucket

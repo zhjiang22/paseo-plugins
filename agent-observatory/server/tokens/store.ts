@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import type { PaseoApi } from "../paseo-types";
 import type { StatsRange } from "../../shared/stats";
-import type { TokenImportLimits, TokenResponse, TokenSnapshot } from "../../shared/tokens";
+import { emptyTokenCounts, type TokenImportLimits, type TokenResponse, type TokenSnapshot } from "../../shared/tokens";
 import { StatsDirectory } from "../stats-directory";
 import { statsDayText, statsLocalDay, statsZone } from "../stats-types";
 import { telemetryDirectory } from "../telemetry";
@@ -12,6 +12,9 @@ import { addCall, emptyData, noteThread, pruneData, sessionKey, settleCall, type
 import { TokenIngester } from "./ingester";
 import { TokenPersistence } from "./persistence";
 import { dshProfileRoots, providerRoots, rootIdentity, type RootContext } from "./roots";
+import type { Scope } from "../caller-access";
+import { contentRevision } from "../revision";
+import { tokensInScope } from "./scope";
 import { buildTokenSnapshot } from "./snapshot";
 import { dayOf, iso, safeError, type LogRoot } from "./types";
 
@@ -169,7 +172,15 @@ export class TokenStore {
     }
     return owners;
   }
-  async read(input: { range: StatsRange; utcOffsetMinutes: number; timeZone?: string; revision?: string }, paseo?: PaseoApi): Promise<TokenResponse> {
+  /** What a caller who may see only the sessions of `scope` gets: counted from their calls, and of the import whether it goes on. */
+  private inScope(scope: Scope, input: { range: StatsRange; utcOffsetMinutes: number; timeZone?: string | null }, now: number): TokenSnapshot {
+    const { data, directory } = tokensInScope(this.data, this.directory, scope), { backfill, truncated } = this.coverage();
+    const snapshot = buildTokenSnapshot(data, input, now, directory, { earliestAt: data.earliestAt === null ? null : iso(data.earliestAt), latestAt: data.latestAt === null ? null : iso(data.latestAt),
+      backfill: { done: backfill.done, files: 0, filesDone: 0, bytes: 0, bytesDone: 0 }, roots: [], truncated });
+    // Their calls go back 91 days: the 90 days before the last 90 are not known.
+    return input.range === "90d" ? { ...snapshot, previous: emptyTokenCounts() } : snapshot;
+  }
+  async read(input: { range: StatsRange; utcOffsetMinutes: number; timeZone?: string; revision?: string }, paseo?: PaseoApi, scope?: Scope | null): Promise<TokenResponse> {
     await this.initialized;
     if (paseo) await this.directory.refresh(paseo);
     const now = this.now();
@@ -177,14 +188,18 @@ export class TokenStore {
     // The zone actually applied (null: the fixed offset) and its local today belong to the revision, so another zone, or the
     // same zone past local midnight, never reuses an earlier projection (as observatory.stats.get does).
     const zone = statsZone(input.utcOffsetMinutes, input.timeZone, now), today = statsDayText(statsLocalDay(now, zone));
-    const revision = createHash("sha256").update(JSON.stringify([translator().language, translator().hash, this.change, input.range, input.utcOffsetMinutes, zone.name, today, this.directory.digest, this.ingester.roots, this.ingester.backfill, this.ingester.truncated])).digest("hex").slice(0, 24);
-    if (input.revision === revision) return { mode: "unchanged", unchanged: true, revision };
-    const cached = this.cached.get(revision); if (cached) return cached;
-    const snapshot = buildTokenSnapshot(this.data, { range: input.range, utcOffsetMinutes: input.utcOffsetMinutes, timeZone: zone.name }, now, this.directory, this.coverage(), this.owners());
-    const result: Extract<TokenResponse, { mode: "full" }> = { ...snapshot, mode: "full", unchanged: false, revision };
-    this.cached.set(revision, result);
-    if (this.cached.size > 8) this.cached.delete(this.cached.keys().next().value!);
-    return result;
+    const revision = createHash("sha256").update(JSON.stringify([translator().language, translator().hash, this.change, input.range, input.utcOffsetMinutes, zone.name, today, this.directory.digest, this.ingester.roots, this.ingester.backfill, this.ingester.truncated, ...(scope ? [scope.key] : [])])).digest("hex").slice(0, 24);
+    if (!scope && input.revision === revision) return { mode: "unchanged", unchanged: true, revision };
+    let result = this.cached.get(revision);
+    if (!result) {
+      const clock = { range: input.range, utcOffsetMinutes: input.utcOffsetMinutes, timeZone: zone.name };
+      const snapshot = scope ? this.inScope(scope, clock, now) : buildTokenSnapshot(this.data, clock, now, this.directory, this.coverage(), this.owners());
+      // The revision above moves with every log of the host; a limited caller's only with what they are told.
+      result = { ...snapshot, mode: "full", unchanged: false, revision: scope ? contentRevision({ ...snapshot, generatedAt: null }) : revision };
+      this.cached.set(revision, result);
+      if (this.cached.size > 8) this.cached.delete(this.cached.keys().next().value!);
+    }
+    return input.revision === result.revision ? { mode: "unchanged", unchanged: true, revision: result.revision } : result;
   }
   /** Serialized writes cannot interleave checkpoints. No periodic write occurs while clean. */
   flush(durable = false): Promise<void> {

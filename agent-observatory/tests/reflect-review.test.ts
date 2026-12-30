@@ -8,13 +8,15 @@ import { InsightStorage } from "../server/insight-storage";
 import { registerInsights } from "../server/insights";
 import { pluginHost } from "./caller-host";
 import { fetchTrajectory } from "../server/trajectory";
+import { buildAnalysisRequest } from "../server/insight-analysis";
+import { excerptText } from "../shared/evidence";
 import type { PaseoApi } from "../server/paseo-types";
 import { reviewReflection } from "../server/reflect-review";
 
 const goal = { type: "user_message", text: "Check the package. Do not deploy." };
 const shell = (command: string, exitCode: number, output: string) => ({
   type: "tool_call", name: "shell", status: exitCode ? "failed" : "completed",
-  detail: { type: "shell", command, output, exitCode },
+  detail: { type: "shell", command, cwd: "/work", output, exitCode },
 });
 const failure = shell("check package", 1, "missing manifest");
 const advice = "If the manifest is still missing, ask for the release manifest.";
@@ -42,7 +44,7 @@ async function report(items: object[] = [goal, failure]) {
     report: { summary: "Release manifest missing", findings: [], strengths: [], nextActions: [], limitations: [], confidence: "high",
       health: "blocked", reflection: { verdict: "BLOCKED", nextAction: "human", objective: goal.text, facts: "Check failed",
         evidence: cited.map(row => row.ref), suggestedSteer: advice, instructions: t.reflection!.instructions } },
-    evidence: cited.map(row => ({ ...row, text: row.text.slice(0, 2000) })),
+    evidence: cited.map(row => ({ ...row, text: excerptText(row.text, 2000).text })),
   });
 }
 
@@ -101,7 +103,7 @@ test("the same failed operation succeeding within the same turn retires the advi
 });
 
 test("unrelated progress is not a cursor veto, while relevant or ambiguous new information requires a fresh judgment", async () => {
-  const missing = { type: "tool_call", name: "read", status: "failed", detail: { type: "read", filePath: "release/manifest.json" } };
+  const missing = { type: "tool_call", name: "read", status: "failed", detail: { type: "read", filePath: "/work/release/manifest.json" } };
   const read = (filePath: string) => ({ ...missing, status: "completed", detail: { type: "read", filePath, content: "ok" } });
   const job = await report([goal, missing]);
   const later = await reviewReflection(host([goal, missing, read("docs/design.txt"), { type: "notification" }]), job);
@@ -111,8 +113,9 @@ test("unrelated progress is not a cursor veto, while relevant or ambiguous new i
   for (const other of [read("backup/manifest.json"), { type: "assistant_message", text: "I found an alternative." },
     { type: "tool_call", name: "edit", status: "completed" }, { ...read("docs/design.txt"), status: "running" }])
     assert.equal((await reviewReflection(host([goal, missing, other]), job)).status, "uncertain");
-  const retry = await reviewReflection(host([goal, failure, shell("lint", 0, "ok"), failure]), await report());
+  const retry = await reviewReflection(host([goal, missing, read("docs/design.txt"), missing]), job);
   assert.equal(retry.status, "current");
+  assert.equal((await reviewReflection(host([goal, failure, failure]), await report())).status, "current");
   const changedFailure = await reviewReflection(host([goal, failure, shell("check package", 1, "different failure")]), await report());
   assert.equal(changedFailure.status, "uncertain");
 });
@@ -250,5 +253,75 @@ test("inconsistent command status and exit data cannot prove a read succeeded", 
     const check = await reviewReflection(host([goal, missing, read(path, "completed")]), job);
     assert.equal(check.status, "uncertain");
     assert.equal(check.suggestion, null);
+  }
+});
+
+test("an identical retry cannot erase intervening evidence that may change the diagnosis", async () => {
+  const job = await report();
+  for (const progress of [
+    { type: "assistant_message", text: "Found a newer release in a different manifest." },
+    shell("check alternate manifest", 0, "release=4"),
+    { type: "tool_call", name: "edit", status: "completed", detail: { type: "edit", filePath: "manifest.json" } },
+    shell("check package", 1, "different reason"),
+  ]) {
+    const check = await reviewReflection(host([goal, failure, progress, failure]), job);
+    assert.equal(check.status, "uncertain");
+    assert.equal(check.suggestion, null);
+    assert.equal(check.evidenceRef, "main:E:3-3");
+  }
+});
+
+test("prompt-sized excerpts match by source, and legacy excerpts still require an exact check", async () => {
+  const long = shell("check package", 1, "x".repeat(2400));
+  const job = await report([goal, long]);
+  assert.equal((await reviewReflection(host([goal, long]), job)).status, "current");
+  const saved = job.evidence![1];
+  const history = Array.from({ length: 70 }, () => shell("list", 0, "ok"));
+  const live = host([goal, long, ...history]);
+  const trajectory = await fetchTrajectory(live, "main", { reflect: true });
+  const request = buildAnalysisRequest(trajectory, undefined, { reflect: true });
+  const excerpt = request.evidence.find(row => row.ref === saved.ref)!;
+  assert.ok(excerpt.text.length < 1000);
+  const busy = await report([goal, long, ...history]);
+  busy.evidence![1].text = excerpt.text;
+  assert.equal((await reviewReflection(live, busy)).status, "current");
+  const changed = shell("check package", 1, long.detail.output.slice(0, -1) + "y");
+  assert.equal((await reviewReflection(host([goal, changed]), job)).status, "uncertain");
+  delete saved.summaryHash;
+  assert.equal((await reviewReflection(host([goal, long]), job)).status, "uncertain");
+  const legacy = await report();
+  delete legacy.evidence![1].summaryHash;
+  assert.equal((await reviewReflection(host([goal, failure]), legacy)).status, "current");
+  legacy.evidence![1].text += "tampered";
+  assert.equal((await reviewReflection(host([goal, failure]), legacy)).status, "uncertain");
+});
+
+test("the same shell command requires the same known working directory to establish recovery or a repeat", async () => {
+  const at = (item: typeof failure, cwd?: string) => ({ ...item, detail: { ...item.detail, cwd } });
+  const success = shell("check package", 0, "ok");
+  const job = await report();
+  for (const cwd of ["/other", "", undefined, "."]) {
+    for (const retry of [success, failure]) {
+      const check = await reviewReflection(host([goal, failure, at(retry, cwd)]), job);
+      assert.equal(check.status, "uncertain");
+      assert.equal(check.suggestion, null);
+    }
+  }
+  const unknown = at(failure);
+  const live = host([goal, unknown, at(success)], { cwd: "/work" });
+  assert.equal((await reviewReflection(live, await report([goal, unknown]))).status, "uncertain");
+  const moved = host([goal, at(failure, "/other"), at(success, "/other")]);
+  assert.equal((await reviewReflection(moved, job)).status, "uncertain");
+  const same = await reviewReflection(host([goal, failure, success]), job);
+  assert.ok(same.status === "stale" && same.reason === "recovered");
+});
+
+test("a relative file alone cannot establish the same read in an unknown directory", async () => {
+  const read = (filePath: string, status: string) => ({ type: "tool_call", name: "read", status, detail: { type: "read", filePath } });
+  for (const path of ["manifest.json", "/release/manifest.json"]) {
+    const items = [goal, read(path, "failed")];
+    const check = await reviewReflection(host([...items, read(path, "completed")]), await report(items));
+    if (path.startsWith("/")) assert.ok(check.status === "stale" && check.reason === "recovered");
+    else assert.equal(check.status, "uncertain");
   }
 });

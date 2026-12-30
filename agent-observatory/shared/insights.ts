@@ -117,6 +117,7 @@ export const insightEvidenceSchema = z.object({
   kind: z.string().max(100),
   toolName: z.string().max(200).nullable(),
   text: z.string().max(2000),
+  summaryHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export const insightSourceSchema = z.object({
   epoch: z.string(), endSeq: z.number().int().nonnegative(), capturedAt: z.string(),

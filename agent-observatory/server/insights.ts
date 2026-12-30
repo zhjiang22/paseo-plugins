@@ -430,7 +430,10 @@ export class InsightManager {
           diagnosis.instructions = request.reviewInstructions;
         }
         const cited = new Set(diagnosis?.evidence ?? parsed.report.findings.flatMap(finding => finding.evidence));
-        const evidence = request.evidence.filter(row => cited.has(row.ref)).slice(0, 80).map(row => ({ ref: row.ref, at: row.at, kind: row.kind.slice(0, 100), toolName: row.toolName?.slice(0, 200) ?? null, text: excerptText(row.text, 2000).text }));
+        const evidence = request.evidence.filter(row => cited.has(row.ref)).slice(0, 80).map(row => ({
+          ref: row.ref, at: row.at, kind: row.kind.slice(0, 100), toolName: row.toolName?.slice(0, 200) ?? null,
+          text: excerptText(row.text, 2000).text, ...(reflect && row.summaryHash ? { summaryHash: row.summaryHash } : {}),
+        }));
         this.update(job.id, { status: "completed", stage: t("serverInsights.m037"), report: parsed.report, evidence, usage: parsed.usage, error: null, completedAt: this.iso() });
         if (reflect) continue;
         delete this.cooldowns[job.agentId]; this.cooldowns[job.agentId] = { fingerprint, analyzedAt: this.iso(), reportId: job.id, source };

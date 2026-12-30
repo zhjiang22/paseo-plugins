@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { t } from "../shared/text";
 import type { PaseoApi } from "./paseo-types";
 import type { SessionTrajectory, TrajectoryRow, WebPage, WebRow } from "../shared/trajectory";
@@ -8,7 +9,7 @@ import { isWebLink } from "./web-evidence";
 
 export interface TrajectoryOptions {
   limit?: number; maxCharacters?: number; signal?: AbortSignal; after?: TimelineCursor;
-  reflect?: boolean | { reviewedThrough: number; capturedAt: string; required: ReadonlySet<string> };
+  reflect?: boolean | { reviewedThrough: number; capturedAt: string; required: ReadonlySet<string>; fingerprinted: ReadonlySet<string> };
 }
 /** Stop logical work immediately even when a host RPC cannot cancel its wire read. */
 export function abortable<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -27,6 +28,7 @@ function dateOrNull(value: unknown): string | null {
 /** How much of a web search's hits an excerpt keeps: a usual search returns 9 or 10, with titles and URLs well under these lengths. */
 const WEB_RESULTS = { count: 10, title: 200, url: 300 };
 const FETCH_URL = 400;
+const normalized = (text: string) => text.replace(/\r\n?/g, "\n").normalize("NFC");
 /** Text from the web on one line, masked whole before it is cut, so that it cannot start an evidence line of its own. */
 function webLine(value: unknown, limit: number): { text: string; cut: boolean } {
   const line = redactSecrets(string(value)).replace(/[\s\p{Cc}]+/gu, " ").trim(), cut = line.length > limit;
@@ -41,7 +43,7 @@ function webLine(value: unknown, limit: number): { text: string; cut: boolean } 
  * With `pageOf`, which numbers a URL as Paseo recorded it, a search with hits and a page fetch also say what they hold of the web
  * (#73). The text is the same either way, and the URL itself goes nowhere else.
  */
-export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) => number, reflect = false): { text: string; truncated: boolean; web?: WebRow; hasOutput?: true } {
+export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) => number, reflect = false): { text: string; truncated: boolean; web?: WebRow; hasOutput?: true; summaryHash?: string } {
   const item = row.item;
   if ((!reflect || item.type !== "tool_call") && typeof item.text === "string") return excerptText(redactSecrets(item.text), item.type === "reasoning" ? 1500 : 6000);
   if ((!reflect || item.type !== "tool_call") && typeof item.message === "string") return excerptText(redactSecrets(item.message), 6000);
@@ -59,10 +61,14 @@ export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) 
     }
     return value;
   };
+  // Hash only the masked fields we summarize. A localized excerpt or a smaller report budget
+  // must not change the identity of a citation, or conceal a changed result in the middle.
+  const digest = reflect ? createHash("sha256").update(JSON.stringify([row.turnId, item.type, reviewOperation(item)?.identity])) : undefined;
   const lines: string[] = [];
   const add = (label: string, value: unknown, limit = 1200) => {
     if (value === undefined || value === null || value === "") return;
     const raw = redactSecrets(typeof value === "string" ? value : JSON.stringify(compact(value)) ?? "");
+    digest?.update(JSON.stringify([label, normalized(raw)]));
     const excerpt = excerptText(raw, limit); truncated ||= excerpt.truncated;
     lines.push(`${label}: ${excerpt.text}`);
   };
@@ -112,7 +118,8 @@ export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) 
     if (!lines.length && !reflect) add("data", item, 3000);
   } else add(item.type, item.type === "todo" ? item.items : item.data ?? item, 5000);
   const summary = excerptText(lines.join("\n"), 6000);
-  return { text: summary.text, truncated: truncated || summary.truncated, ...(web ? { web } : {}), ...(hasOutput ? { hasOutput: true } : {}) };
+  return { text: summary.text, truncated: truncated || summary.truncated, ...(web ? { web } : {}), ...(hasOutput ? { hasOutput: true } : {}),
+    ...(digest ? { summaryHash: digest.digest("hex") } : {}) };
 }
 function reviewOperation(item: TimelineRow["item"]): TrajectoryRow["operation"] {
   if (item.type !== "tool_call") return;
@@ -121,7 +128,13 @@ function reviewOperation(item: TimelineRow["item"]): TrajectoryRow["operation"] 
   if (kind !== "shell" && kind !== "read") return;
   const target = string(kind === "shell" ? detail.command : detail.filePath);
   if (!target.trim() || target.length > 1400 || redactSecrets(target) !== target) return;
-  return { kind, target, ...(typeof detail.exitCode === "number" ? { exitCode: detail.exitCode } : {}) };
+  // A host may be remote. Compare exact absolute paths without resolving them against the plugin's cwd.
+  const cwd = string(detail.cwd);
+  const absolute = (path: string) => /^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/.test(path) && !path.includes("\0");
+  const needsCwd = kind === "shell" || !absolute(target);
+  const identity = !needsCwd || (absolute(cwd) && redactSecrets(cwd) === cwd)
+    ? JSON.stringify([kind, string(item.name), target, needsCwd ? cwd : null, detail.offset, detail.limit]) : undefined;
+  return { kind, target, identity, ...(typeof detail.exitCode === "number" ? { exitCode: detail.exitCode } : {}) };
 }
 
 function mergePageRows(existing: TimelineRow[], incoming: TimelineRow[]): TimelineRow[] {
@@ -155,7 +168,9 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
   const reasons: string[] = [];
   const visited = new Set<string>();
   const reference = (row: TimelineRow) => `${agentId}:${row.epoch}:${row.seqStart}-${row.seqEnd}`;
-  const relevant = (row: TimelineRow) => !recheck || row.seqEnd > recheck.reviewedThrough || recheck.required.has(reference(row));
+  // Only historical citations checked by fingerprint can safely use a shorter excerpt.
+  const relevant = (row: TimelineRow) => !recheck || row.seqEnd > recheck.reviewedThrough
+    || (recheck.required.has(reference(row)) && !recheck.fingerprinted.has(reference(row)));
   // Pages are told apart by the exact URL Paseo recorded, masked or cut in the text or not. The URLs end with this read.
   const urls = new Map<string, number>(), pageOf = (url: string) => urls.get(url) ?? (urls.set(url, urls.size + 1), urls.size);
   for (;;) {
@@ -193,6 +208,7 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
       // nested source-code strings inside each original tool payload.
       return { ...row, item: { type: item.type, text: summary.text, ...(summary.web ? { web: summary.web } : {}),
         ...(summary.hasOutput ? { hasOutput: true } : {}),
+        ...(summary.summaryHash ? { summaryHash: summary.summaryHash } : {}),
         ...(recheck && item.type === "tool_call" ? { operation: reviewOperation(item) } : {}),
         ...(options.reflect && item.type === "user_message" ? { truncated: summary.truncated } : {}),
         ...(item.name !== undefined ? { name: options.reflect ? redactSecrets(string(item.name)).slice(0, 180) : item.name } : {}),
@@ -259,6 +275,8 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
       seqStart: row.seqStart, seqEnd: row.seqEnd, at: dateOrNull(row.timestamp), turnId: row.turnId ?? null,
       kind: row.item.type, text, toolName: row.item.type === "tool_call" ? textOrNull(row.item.name) : null,
       toolStatus: row.item.type === "tool_call" ? textOrNull(row.item.status) : null,
+      ...(options.reflect ? { summaryHash: string(row.item.summaryHash) ||
+        createHash("sha256").update(JSON.stringify([row.turnId, row.item.type, normalized(string(row.item.text))])).digest("hex") } : {}),
       ...(row.item.hasOutput ? { hasOutput: true } : {}),
       ...(row.item.operation ? { operation: row.item.operation as TrajectoryRow["operation"] } : {}),
       ...(row.item.web ? { web: row.item.web as WebRow } : {}) });

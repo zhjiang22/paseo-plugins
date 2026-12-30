@@ -32,8 +32,10 @@ export type TrajectoryRow = z.infer<typeof trajectoryRowSchema> & {
   web?: WebRow;
   /** A running tool may have emitted a partial result. Keep this independent of the text of its command. */
   hasOutput?: true;
+  /** Reflect only. Fingerprint of the masked evidence before variable excerpt budgets. */
+  summaryHash?: string;
   /** Local recheck only. Never infer a tool invocation by parsing untrusted output. */
-  operation?: { kind: "shell" | "read"; target: string; exitCode?: number };
+  operation?: { kind: "shell" | "read"; target: string; identity?: string; exitCode?: number };
 };
 export const reflectionStateSchema = z.object({
   status: z.string().nullable(), activeTurnId: z.string().nullable(),

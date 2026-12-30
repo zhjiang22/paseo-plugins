@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InsightRunnerRegistry, runPaseoStructured } from "../server/insight-runner";
 import { InsightManager } from "../server/insights";
+import { reviewReflection } from "../server/reflect-review";
 import { collectSuggestionContext } from "../server/insight-suggestions";
 import type { PaseoApi, PaseoAgentCreateOptions } from "../server/paseo-types";
 import { defaultReflectReviewer, insightReportSchema, startInsight, type InsightJob } from "../shared/insights";
@@ -109,17 +110,17 @@ test("a single independent blank session is verified before the data leaves, and
   } finally { await f.close(); }
 });
 
-async function reviewFixture(timeout = 10000) {
+async function reviewFixture(timeout = 10000, blocked = false) {
   const f = await policy(); await f.set([pin]);
   const answer = deferred<void>(), calls: string[] = [], requests: string[] = [];
   const hooks = { beforeDisclosure: async () => {} };
-  const items = [{ type: "user_message", text: "Inspect only" }, { type: "tool_call", name: "Check", status: "running" }];
+  const items: object[] = [{ type: "user_message", text: "Inspect only" }, { type: "tool_call", name: "Check", status: "running" }];
   const api = {
     config: { get: async () => ({ config: { tools: { enabled: false }, providers: { "codex-proxy": { extends: "codex" } } } }) },
     providers: { snapshot: async () => ({ entries: [enabled] }) },
     agents: { ref: (id: string) => ({
-      refresh: async () => { calls.push("read " + id); return { agent: { ...main, id, status: "running", activeTurn: { turnId: "active" }, workspaceId: "project" } }; },
-      timeline: { refetch: async () => ({ epoch: "e", entries: items.map((item, i) => ({ seq: i + 1, item })) }) },
+      refresh: async () => { calls.push("read " + id); return { agent: { ...main, id, status: "running", activeTurn: { turnId: "active" }, workspaceId: "project", waitingOn: 0, pendingPermissions: [] } }; },
+      timeline: { refetch: async () => ({ epoch: "e", entries: items.map((item, i) => ({ seq: i + 1, turnId: "active", item })) }) },
     }) },
     workspaces: { ref: (workspaceId: string) => ({ current: () => ({ workspaceDirectory: "/blank" }), agents: { create: async (options: PaseoAgentCreateOptions) => {
       calls.push("create " + workspaceId);
@@ -127,7 +128,8 @@ async function reviewFixture(timeout = 10000) {
         currentModeId: "auto", thinkingOptionId: "medium", workspaceId, options: options.config.options } }; },
         run: async (prompt: string) => { requests.push(prompt); await answer.promise; return { status: "idle", lastMessage: JSON.stringify({
           summary: "check in progress", confidence: "medium", limitations: [],
-          reflection: { verdict: "HEALTHY", objective: "Inspect only", facts: "running", evidence: ["a:e:2-2"], nextAction: "continue", suggestedSteer: "" },
+          reflection: blocked ? { verdict: "BLOCKED", objective: "Inspect only", facts: "locked", evidence: ["a:e:2-2"], nextAction: "human", suggestedSteer: "If locked, ask the owner." }
+            : { verdict: "HEALTHY", objective: "Inspect only", facts: "running", evidence: ["a:e:2-2"], nextAction: "continue", suggestedSteer: "" },
         }) }; }, archive: async () => { calls.push("archive reviewer"); } };
     } } }) },
   } as unknown as PaseoApi;
@@ -247,5 +249,33 @@ test("a route revoked while the empty helper starts is checked again before disc
     assert.equal(revoked.status, "failed");
     assert.deepEqual(f.calls.filter(call => !call.startsWith("read ")), ["create blank", "archive reviewer"]);
     assert.equal(f.requests.length, 0);
+  } finally { await f.manager.close(); await f.close(); }
+});
+
+test("a persisted Reflect citation survives excerpt budgets but detects a change hidden by both excerpts", async () => {
+  const f = await reviewFixture(10000, true);
+  const detail = { type: "shell", command: "check", cwd: "/private/qa", exitCode: 73,
+    output: "locked\n" + "a".repeat(3400) + "internal-note" + "b".repeat(3400) };
+  f.items[1] = { type: "tool_call", name: "Check", status: "failed", detail };
+  f.answer.resolve();
+  try {
+    const job = await f.load((await f.start("What is missing?")).id);
+    assert.equal(job.report?.reflection?.verdict, "BLOCKED", job.error ?? undefined);
+    await f.manager.close();
+    const reopened = new InsightManager(f.setup);
+    try {
+      const saved = (await reopened.report(job.id)).job!;
+      assert.equal(saved.evidence?.[0].text.length, 2000);
+      assert.doesNotMatch(JSON.stringify(saved), /internal-note|\/private\/qa/);
+      assert.doesNotMatch(f.requests[0], /internal-note|\/private\/qa|summaryHash/);
+      const check = () => reviewReflection(f.api, saved);
+      assert.equal((await check()).status, "current");
+      detail.output = detail.output.replace("\n", "\r\n");
+      assert.equal((await check()).status, "current");
+      detail.output = detail.output.replace("internal-note", "other-message");
+      const changed = await check();
+      assert.ok(changed.status === "uncertain" && changed.reason === "missing");
+      assert.equal(changed.suggestion, null);
+    } finally { await reopened.close(); }
   } finally { await f.manager.close(); await f.close(); }
 });

@@ -26,8 +26,9 @@ export async function reviewReflection(paseo: PaseoApi, job: InsightJob, timeout
   try {
     const advice = job.report?.reflection;
     const required = new Set([...(advice?.evidence ?? []), ...(advice?.instructions ?? []).map(item => item.ref)]);
+    const fingerprinted = new Set(job.evidence?.filter(row => row.summaryHash).map(row => row.ref));
     const current = await fetchTrajectory(paseo, job.agentId, {
-      reflect: { reviewedThrough: job.source?.endSeq ?? 0, capturedAt: job.source?.capturedAt ?? job.createdAt, required },
+      reflect: { reviewedThrough: job.source?.endSeq ?? 0, capturedAt: job.source?.capturedAt ?? job.createdAt, required, fingerprinted },
       signal: controller.signal,
     });
     return compare(job, current);
@@ -68,7 +69,8 @@ function compare(job: InsightJob, current: SessionTrajectory): ReflectionCheck {
   if (!instruction || instruction.turnId !== state.activeTurnId || instruction.seqEnd > source.endSeq) return uncertain("missing");
   const cited = advice.evidence.map(ref => byRef.get(ref)).filter((row): row is TrajectoryRow =>
     !!row && row.seqEnd <= source.endSeq && !!job.evidence?.some(saved =>
-      saved.ref === row.ref && saved.kind === row.kind && saved.toolName === row.toolName && saved.text === row.text));
+      saved.ref === row.ref && saved.kind === row.kind && saved.toolName === row.toolName
+      && (saved.summaryHash ? saved.summaryHash === row.summaryHash : saved.text === row.text)));
   const checks = cited.filter(row => row.kind === "tool_call" && row.turnId === state.activeTurnId && row.seqStart > instruction.seqEnd);
   if (!checks.length) return uncertain("missing");
   const delta = current.rows.filter(row => row.seqEnd > source.endSeq).sort((a, b) => a.seqEnd - b.seqEnd);
@@ -76,20 +78,22 @@ function compare(job: InsightJob, current: SessionTrajectory): ReflectionCheck {
   const failures = checks.filter(row => row.toolStatus === "failed" || (row.operation?.exitCode ?? 0) !== 0);
   for (const row of current.rows) {
     if (row.turnId !== state.activeTurnId) continue;
-    const op = row.operation;
-    if (op && succeeded(row)
-      && failures.some(failed => failed.seqEnd < row.seqStart && failed.operation?.kind === op.kind && failed.operation.target === op.target))
+    const identity = row.operation?.identity;
+    if (identity && succeeded(row)
+      && failures.some(failed => failed.seqEnd < row.seqStart && failed.operation?.identity === identity))
       return stale("recovered", row.ref);
   }
   // A cited live tool can acquire a longer sequence range. It cannot erase proof of recovery,
   // but every original citation must still match before a positive check.
   if (cited.length !== advice.evidence.length) return uncertain("missing");
-  // A later identical failure can independently confirm that the problem survived unrelated progress.
-  // Do not use this shortcut for premise/goal diagnoses or a change of failure.
-  const last = delta.at(-1);
-  const repeated = last?.toolStatus === "failed" && last.operation && failures.some(row =>
-    row.operation?.kind === last.operation?.kind && row.operation?.target === last.operation?.target && row.text === last.text);
-  if (last && (advice.verdict === "OFF_TRACK" || (!repeated && !delta.every(row => separateRead(row, failures)))))
-    return uncertain("activity", last.ref);
+  // A retry only explains its own row. It cannot clear an intervening change in the diagnosis.
+  const changed = delta.find(row => {
+    if (advice.verdict === "OFF_TRACK") return true;
+    if (separateRead(row, failures)) return false;
+    const identity = row.operation?.identity;
+    return row.toolStatus !== "failed" || !identity || !failures.some(failed =>
+      failed.operation?.identity === identity && failed.summaryHash === row.summaryHash);
+  });
+  if (changed) return uncertain("activity", changed.ref);
   return { ...snapshot, status: "current", suggestion: advice.suggestedSteer };
 }

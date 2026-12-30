@@ -45,7 +45,7 @@ type Caller = { sessionId?: string; hidden?: readonly string[]; root?: boolean; 
 const OWNER: Caller = { sessionId: "owner" }, ALPHA: Caller = { sessionId: "alpha", hidden: ["two"] }, BETA: Caller = { sessionId: "beta", hidden: ["one", "archived"] }, NOTHING: Caller = { sessionId: "nothing", hidden: ["one", "two", "archived"] };
 
 /** The plugin after those turns; `older`: a host with one client. `call` answers as the app would get it, `asPlugin` as a call on the plugin's own client. */
-async function world(options: { older?: boolean; daemon?: ReturnType<typeof sessionsDaemon>; /** Nobody asked for anything yet. */ unread?: boolean; /** Stands in the way of the plugin's own session lists. */ lists?: (options: { filter?: { includeArchived?: boolean } }) => Promise<void> } = {}) {
+async function world(options: { older?: boolean; daemon?: ReturnType<typeof sessionsDaemon>; /** Nobody asked for anything yet. */ unread?: boolean; /** Stands in the way of the plugin's own session lists. */ lists?: (options: { filter?: { includeArchived?: boolean; labels?: object } }) => Promise<void> } = {}) {
   rmSync(data, { recursive: true, force: true }); logs(); mkdirSync(data, { recursive: true, mode: 0o700 });
   mkdirSync(paseoHome, { recursive: true }); writeFileSync(join(paseoHome, "config.json"), JSON.stringify({ agents: { providers: { clo: { extends: "claude" } } } }));
   writeFileSync(join(data, "recaps.json"), JSON.stringify({ version: 1, recaps: ["one", "two"].map(agentId => ({ agentId, summary: `recap-${agentId}`, next: null, reply: null, at: at(-5), roundAt: null, endedAt: null, stale: false, runner: null })) }));
@@ -169,7 +169,9 @@ for (const way of ["fails", "hangs"] as const) test(`while the shared walk over 
 });
 
 for (const [name, contract, input] of [["telemetry", getTelemetry, {}], ["the live view", getTokenLive, { windowMinutes: 30, detail: "full", ...zone }]] as const) test(`${name} asks for the quick lists before the walk over the archive, which keeps the host busy`, async () => {
-  const order: string[] = [], plugin = await world({ unread: true, lists: async options => { order.push(options.filter?.includeArchived ? "walk" : "open"); } });
+  const order: string[] = [], plugin = await world({ unread: true, lists: async options => {
+    // The plugin also looks for helpers of its own that a restart left behind.
+    if (!options.filter?.labels) order.push(options.filter?.includeArchived ? "walk" : "open"); } });
   try { await plugin.call(contract, input); await until(() => order.includes("walk"), 1_000); assert.deepEqual(order.slice(0, 2), ["open", "walk"]); } finally { await plugin.stop(); }
 });
 

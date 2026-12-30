@@ -56,7 +56,11 @@ export function retainInsightJobs(jobs: InsightJob[]): InsightJob[] {
       if (reports >= MAX_SUCCESSFUL_REPORTS || totalBytes + size > MAX_REPORT_TOTAL_BYTES) return false;
       reports++; totalBytes += size; return true;
     }
-    if (job.status === "skipped") { if (skips.has(job.agentId)) return false; skips.add(job.agentId); }
+    if (job.status === "skipped") {
+      const key = (job.reviewer ? "reflect/" : "analysis/") + job.agentId;
+      if (skips.has(key)) return false;
+      skips.add(key);
+    }
     return statuses++ < 60;
   });
 }
@@ -126,7 +130,7 @@ export class InsightStorage {
             try { result.jobs.push(fitInsightReport(parsed.data)); } catch { this.error = t("serverInsightStorage.m009"); }
           }
           const fingerprints = saved.fingerprints && typeof saved.fingerprints === "object" ? saved.fingerprints as Record<string, unknown> : {};
-          for (const job of [...result.jobs].sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))) if (job.status === "completed") result.cooldowns[job.agentId] = {
+          for (const job of [...result.jobs].sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))) if (!job.reviewer && job.status === "completed") result.cooldowns[job.agentId] = {
             fingerprint: typeof fingerprints[job.id] === "string" ? fingerprints[job.id] as string : "", analyzedAt: job.updatedAt, reportId: job.id, source: job.source };
         } else result.jobs = await this.recoverReports();
       }
@@ -136,7 +140,9 @@ export class InsightStorage {
       await this.backup(index); await this.backup(legacy);
       result.jobs = await this.recoverReports();
     }
-    for (const job of [...result.jobs].reverse()) if (job.status === "completed" && !result.cooldowns[job.agentId]) result.cooldowns[job.agentId] = {
+    // A reflection is never the baseline of an automatic review, even when rebuilding an index from disk.
+    for (const job of result.jobs) if (job.reviewer && result.cooldowns[job.agentId]?.reportId === job.id) delete result.cooldowns[job.agentId];
+    for (const job of [...result.jobs].reverse()) if (!job.reviewer && job.status === "completed" && !result.cooldowns[job.agentId]) result.cooldowns[job.agentId] = {
       fingerprint: "", analyzedAt: job.source?.capturedAt ?? job.updatedAt, reportId: job.id, source: job.source };
     result.jobs = retainInsightJobs(result.jobs);
     if (!settingsKnown || settingsBroken || settingsMigrated) await this.saveSettings(result.settings);

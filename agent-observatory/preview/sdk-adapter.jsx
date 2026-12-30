@@ -223,6 +223,12 @@ export function useRpc(contract) {
         const jobs=fixtureInsightState.jobs.filter(job=>!input.agentId||job.agentId===input.agentId).map(({report,evidence,...job})=>({...job,reportAvailable:!!report,summary:report?.summary??null,health:report?.health??null,findings:report?.findings.length??0,resolvedFindings:Object.values(job.findingFeedback??{}).filter(f=>f.status==="resolved").length}));
         result={...fixtureInsightState,runnerLabel:runnerLabelFor(fixtureInsightState.settings.runner),jobs,revision:insightSequence,unchanged:false,activeCount:jobs.filter(j=>["queued","collecting","analyzing"].includes(j.status)).length,nextScheduledAt:null};break;
       }
+      case "observatory.insights.reviewers": {
+        const agent = rawAgents.find(item => item.id === input.agentId);
+        result = { source: { provider: agent.provider, model: agent.model }, choices: [{ provider: "codex-fixture", model: "fixture-review",
+          account: "Fixture", workspaceId: "empty", thinkingOptionId: "medium" }] };
+        break;
+      }
       case "observatory.insights.runners": {
         // Like the server: the built-in Grok option carries the saved model and effort while it is the configured runner.
         const saved = fixtureInsightState.settings.runner;
@@ -342,7 +348,16 @@ export function useRpc(contract) {
             thinkingOptionId: runner.kind === "provider" ? runner.thinkingOptionId : runner.kind === "grok" || runner.kind === "auto" ? "xhigh" : null, modeId: null,
             sessionAgentId: runner.kind === "grok" || runner.kind === "auto" ? null : "fixture-analysis-session" } };
         const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
-        if (input.agentId === "mobile-bootstrap") result = { ...result, status: "skipped", report: null, stage: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。", eligibility: { eligible: false, turnCount: 1, toolCount: 1, reason: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。" } };
+        if (input.mode === "reflect") {
+          const { provider, model, account, workspaceId, thinkingOptionId } = input.reviewer;
+          result = { ...result, model, effort: thinkingOptionId, reviewer: { provider, model, account, workspaceId, thinkingOptionId },
+            runner: { kind: "provider", label: model, provider, model, thinkingOptionId, modeId: "auto", sessionAgentId: "fixture-reviewer" },
+            eligibility: { eligible: true, turnCount: 1, toolCount: 1, reason: "模拟单轮执行" },
+            evidence: [{ ...result.evidence[0], text: "adb devices: 0 devices" }],
+            report: { ...result.report, health: "blocked", summary: "没有可用于测试的设备。", findings: [], strengths: [], nextActions: [],
+              reflection: { question: input.question, verdict: "BLOCKED", objective: "验证移动端构建", facts: "未连接测试设备。",
+                evidence: [result.evidence[0].ref], nextAction: "human", suggestedSteer: "若仍无设备，请先连接测试设备。" } } };
+        } else if (input.agentId === "mobile-bootstrap") result = { ...result, status: "skipped", report: null, stage: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。", eligibility: { eligible: false, turnCount: 1, toolCount: 1, reason: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。" } };
         else if (scenario === "insights-progress") result = { ...result, status: "analyzing", report: null, stage: "正在结合工具结果分析执行轨迹" };
         else if (scenario === "insights-failed") result = { ...result, status: "failed", report: null, error: "模拟分析进程中断，请重试。", stage: "分析进程已退出" };
         fixtureInsightState.jobs.unshift(result);

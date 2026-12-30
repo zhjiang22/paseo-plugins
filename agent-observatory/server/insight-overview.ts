@@ -90,7 +90,7 @@ export function getSuggestionTiming({ jobs, suggestionJobs, autoEnabled, now }: 
   const ordered = [...suggestionJobs].filter(job => timestamp(job.createdAt) <= now).sort(latestCreated);
   const latest = ordered[0], completed = ordered.find(job => job.status === "completed" && job.report), automatic = ordered.find(job => job.trigger === "auto");
   // A report counts from when it was written: feedback written on an older report does not make it new (#66).
-  const reports = jobs.filter(job => job.status === "completed" && job.report && Number.isFinite(Date.parse(reportTime(job))) && timestamp(reportTime(job)) <= now);
+  const reports = jobs.filter(job => !job.reviewer && job.status === "completed" && job.report && Number.isFinite(Date.parse(reportTime(job))) && timestamp(reportTime(job)) <= now);
   const since = (job: SuggestionJob | undefined) => {
     const basis = new Set(job?.basis ?? []), after = job ? timestamp(job.createdAt) : -Infinity;
     // Jobs can complete in the same clock tick as the suggestion starts. Its recorded basis distinguishes the
@@ -140,7 +140,7 @@ export function buildInsightOverview(options: BuildInsightOverviewOptions): Insi
   // changed (#66); a failed run, without feedback, by when it ended. Report creation order chooses each Agent's current
   // analysis; ties use the time it was written, then creation and id, for deterministic snapshots.
   const inWindow = (job: InsightJob) => { const at = Date.parse(reportTime(job)); return at >= range.startAt && at < range.endAt && at <= now; };
-  const reports = jobs.filter(job => job.status === "completed" && job.report && inWindow(job)).sort(latestReport);
+  const reports = jobs.filter(job => !job.reviewer && job.status === "completed" && job.report && inWindow(job)).sort(latestReport);
   const daily = range.dayKeys.map(day => ({ day, healthy: 0, watch: 0, blocked: 0 }));
   const dailyByDay = new Map(daily.map(day => [day.day, day]));
   const categories: InsightOverview["categories"] = FINDING_CATEGORIES.map(category => ({ category, high: 0, medium: 0, low: 0, open: 0, resolved: 0 }));
@@ -149,7 +149,7 @@ export function buildInsightOverview(options: BuildInsightOverviewOptions): Insi
   const agentById = new Map<string, InsightOverview["agents"][number]>();
   const latestByAgent = new Map<string, InsightJob>();
   const totals: InsightOverview["totals"] = { reports: reports.length, agents: 0, projects: 0, auto: 0, manual: 0,
-    failedRuns: jobs.filter(job => job.status === "failed" && inWindow(job)).length,
+    failedRuns: jobs.filter(job => !job.reviewer && job.status === "failed" && inWindow(job)).length,
     openFindings: 0, resolvedFindings: 0, dismissedFindings: 0, highOpen: 0, tokens: null };
   const health = { healthy: 0, watch: 0, blocked: 0 };
   for (const job of reports) {

@@ -29,4 +29,12 @@ export interface WebPage { page: number; title: string; url: string; link: boole
  */
 export interface WebRow { query: string | null; pages: WebPage[]; text: string[] }
 export type TrajectoryRow = z.infer<typeof trajectoryRowSchema> & { web?: WebRow };
-export type SessionTrajectory = Omit<z.infer<typeof sessionTrajectorySchema>, "rows"> & { rows: TrajectoryRow[] };
+export const reflectionStateSchema = z.object({
+  status: z.string().nullable(), activeTurnId: z.string().nullable(),
+  waitingOn: z.number().int().nonnegative().nullable(), pendingPermissions: z.number().int().nonnegative().nullable(),
+});
+export type SessionTrajectory = Omit<z.infer<typeof sessionTrajectorySchema>, "rows"> & {
+  rows: TrajectoryRow[];
+  /** Server-only. Reserve instructions separately from the rolling evidence budget. */
+  reflection?: { state: z.infer<typeof reflectionStateSchema>; instructions: { ref: string; text: string; truncated: boolean }[] };
+};

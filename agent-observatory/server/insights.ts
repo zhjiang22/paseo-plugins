@@ -3,9 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { cancelInsight, getInsightState, getInsightReport, grokModelLabel, grokRunnerLabel, listInsightJobs, listInsightRunners, listInsightModels, setFindingFeedback, startInsight, updateInsightSettings,
-  type FindingFeedback, type InsightJob, type InsightListState, type InsightSettings, type InsightRunner } from "../shared/insights";
+  listReflectReviewers, reflectReviewerSchema, sameReflectReviewer, type ReflectChoice, type FindingFeedback, type InsightJob, type InsightListState, type InsightSettings, type InsightRunner } from "../shared/insights";
 import type { SessionTrajectory, TrajectoryRow } from "../shared/trajectory";
-import { assessTrajectory, buildAnalysisRequest, InsightReportError, isUsefulInsightReport, parseGrokReport, redactSecrets, trajectoryFingerprint } from "./insight-analysis";
+import { assessTrajectory, buildAnalysisRequest, InsightReportError, isUsefulInsightReport, parseGrokReport, parseReflection, redactSecrets, trajectoryFingerprint } from "./insight-analysis";
 import { excerptText } from "../shared/evidence";
 import { ANALYSIS_SYSTEM_PROMPT, findGrokBinary, GrokTurnLimitError, runGrokAnalysis } from "./grok-runner";
 import { abortable, fetchTrajectory } from "./trajectory";
@@ -26,7 +26,7 @@ import { SuggestionStorage, retainSuggestionJobs } from "./insight-suggestions-s
 
 const ACTIVE = new Set<InsightJob["status"]>(["queued", "collecting", "analyzing"]);
 const defaults: InsightSettings = { autoEnabled: false, minTurns: 3, minTools: 3, cooldownHours: 6, runner: { kind: "auto" } };
-type ReportQueueEntry = { kind: "report"; id: string; paseo: PaseoApi; question?: string; mode: "full" | "incremental"; runner?: InsightRunner };
+type ReportQueueEntry = { kind: "report"; id: string; paseo: PaseoApi; question?: string; mode: "full" | "incremental" | "reflect"; runner?: InsightRunner; reviewer?: ReflectChoice };
 /**
  * `clock`: whose days the window is cut in, fixed when the job is queued (the client's, else the devices' last zone).
  * `source`: the report session whose workspace the helper runs in, checked with the caller's client while that is open (Paseo
@@ -36,7 +36,7 @@ type SuggestionSource = { agentId: string; agentTitle: string; workspaceId: stri
 type SuggestionQueueEntry = { kind: "suggestion"; id: string; paseo: PaseoApi; runner?: InsightRunner; clock: SuggestionClock | null; source?: SuggestionSource | null };
 type QueueEntry = ReportQueueEntry | SuggestionQueueEntry;
 export interface InsightManagerOptions {
-  directory?: string; now?: () => number; findBinary?: typeof findGrokBinary; run?: typeof runGrokAnalysis; fetch?: typeof fetchTrajectory;
+  directory?: string; reflectTimeoutMs?: number; now?: () => number; findBinary?: typeof findGrokBinary; run?: typeof runGrokAnalysis; fetch?: typeof fetchTrajectory;
   /**
    * The zone a client reported last (DeviceZone.device()), for suggestion windows queued without a client's clock:
    * automatic suggestions in the background (grok-F3). Null or absent: UTC days, which the job then says.
@@ -74,14 +74,18 @@ export class InsightManager {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveLazy = false;
   private processing: Promise<void> | null = null;
-  private current: { id: string; abort: AbortController } | null = null;
+  private readonly directory: string;
+  private readonly reflectTimeoutMs: number;
+  private current: { id: string; abort: AbortController; entry?: ReportQueueEntry } | null = null;
   private readonly executions = new Set<Promise<unknown>>();
   private closed = false;
   private initialized = false;
   private deferredLifecycle: Array<{ id: string; started: boolean }> = [];
   constructor(options: InsightManagerOptions = {}) {
-    this.storage = new InsightStorage(options.directory ?? telemetryDirectory());
-    this.suggestionStorage = new SuggestionStorage(options.directory ?? telemetryDirectory()); this.now = options.now ?? Date.now;
+    this.directory = options.directory ?? telemetryDirectory();
+    this.reflectTimeoutMs = options.reflectTimeoutMs ?? 180_000;
+    this.storage = new InsightStorage(this.directory);
+    this.suggestionStorage = new SuggestionStorage(this.directory); this.now = options.now ?? Date.now;
     this.run = options.run ?? runGrokAnalysis; this.fetch = options.fetch ?? fetchTrajectory; this.findBinary = options.findBinary ?? findGrokBinary;
     this.zone = options.zone ?? (() => null); this.own = options.own; this.onChange = options.onChange;
     this.ready = this.initialize();
@@ -164,6 +168,13 @@ export class InsightManager {
     if (!registry) { registry = new InsightRunnerRegistry(paseo, { now: this.now, findBinary: this.findBinary }); this.registries.set(paseo, registry); }
     return registry;
   }
+  async reviewers(paseo: PaseoApi, agentId: string) {
+    const agent = await this.agentSnapshot(paseo, agentId);
+    if (!agent || isKnownInsightAgent(agentId) || agent.labels?.["observatory.role"] === "insight") throw new Error(t("reflect.unsafe"));
+    const choices = await this.registry(this.own ?? paseo).reflectReviewers(this.directory);
+    return { source: { provider: agent.provider, model: agent.model ?? null },
+      choices: choices.filter(route => route.workspaceId !== agent.workspaceId) };
+  }
   /** The built-in Grok option carries the saved model and effort when it is the configured runner, so picking it keeps them. */
   async runners(paseo: PaseoApi) {
     await this.ready; this.attach(paseo);
@@ -227,7 +238,7 @@ export class InsightManager {
     const newTurns = source ? Math.max(0, (progress?.turns ?? source.observedTurnCounter) - source.observedTurnCounter) : null;
     const newer = !!source && ((newTurns ?? 0) > 0 || (progress?.generation ?? 0) > (source.observedGeneration ?? Infinity));
     const success = this.cooldowns[job.agentId];
-    return { ...job, freshness: { state: !source ? "unknown" : newer ? "new_activity" : "current", newTurns, latestTurnAt: progress?.latestTurnAt ?? null },
+    return { ...job, freshness: { state: !source || job.reviewer ? "unknown" : newer ? "new_activity" : "current", newTurns, latestTurnAt: progress?.latestTurnAt ?? null },
       nextAutoAt: success ? new Date(Date.parse(success.analyzedAt) + this.settings.cooldownHours * 3600000).toISOString() : null };
   }
   async state(agentId?: string) {
@@ -263,7 +274,7 @@ export class InsightManager {
     this.changed(); await this.storage.saveSettings(this.settings); await this.persist(); return structuredClone(this.settings);
   }
   private skip(agentId: string, reason: string, existing?: InsightJob): InsightJob {
-    const previous = this.jobs.find(job => job.agentId === agentId && job.status === "skipped");
+    const previous = this.jobs.find(job => job.agentId === agentId && !job.reviewer && job.status === "skipped");
     const job: InsightJob = { ...(existing ?? previous ?? this.newJob(agentId, "auto")), status: "skipped", stage: reason,
       createdAt: this.iso(), updatedAt: this.iso(), skipCount: (previous?.skipCount ?? 0) + 1 };
     this.jobs = this.jobs.filter(item => item.id !== previous?.id && item.id !== existing?.id); this.jobs.unshift(job); this.changed();
@@ -278,14 +289,24 @@ export class InsightManager {
       projectName: this.jobs.find(job => job.agentId === agentId)?.projectName ?? t("serverInsights.m012"), createdAt: at, updatedAt: at, status: "queued", trigger,
       stage: t("serverInsights.m013"), eligibility: null, coverage: null, report: null, model: "grok-4.7", effort: "xhigh", usage: null, error: null, ...pending };
   }
-  async start(paseo: PaseoApi, agentId: string, trigger: "manual" | "auto" = "manual", question?: string, mode: "full" | "incremental" = "incremental", runner?: InsightRunner): Promise<InsightJob> {
+  async start(paseo: PaseoApi, agentId: string, trigger: "manual" | "auto" = "manual", question?: string, mode: ReportQueueEntry["mode"] = "incremental", runner?: InsightRunner, reviewer?: ReflectChoice): Promise<InsightJob> {
     await this.ready;
+    if (mode === "reflect" ? trigger !== "manual" || !reviewer?.confirmed || runner : !!reviewer) throw new Error(t("reflect.unsafe"));
+    if (reviewer && this.own && paseo !== this.own && !await this.workspaceUsable(paseo, reviewer.workspaceId)) throw new Error(t("reflect.unsafe"));
+    question = question?.trim() || undefined;
     paseo = await this.jobClient(paseo, agentId);
     if (this.closed) throw new Error(t("serverInsights.m014"));
     if (trigger === "auto" && !this.settings.autoEnabled) throw new Error(t("serverInsights.m015"));
     this.attach(paseo);
     const existing = this.jobs.find(job => job.agentId === agentId && ACTIVE.has(job.status));
     if (existing) {
+      if (existing.reviewer || reviewer) {
+        const active = this.current?.entry?.id === existing.id ? this.current.entry : this.queue.find(item => item.id === existing.id);
+        if (!reviewer || active?.kind !== "report" || !active.reviewer || active.question !== question
+          || !sameReflectReviewer(active.reviewer, reviewer) || active.reviewer.source.provider !== reviewer.source.provider
+          || active.reviewer.source.model !== reviewer.source.model)
+          throw new Error(t("reflect.busy"));
+      }
       if (trigger === "manual" && existing.trigger === "auto" && existing.status === "queued") {
         this.update(existing.id, { trigger: "manual", stage: t("serverInsights.m016") });
         const entry = this.queue.find(entry => entry.id === existing.id); if (entry?.kind === "report") { this.queue = this.queue.filter(item => item !== entry); entry.question = question; entry.mode = mode; entry.runner = runner; this.enqueue(entry, "manual"); }
@@ -297,15 +318,17 @@ export class InsightManager {
       if (last && this.now() < Date.parse(last.analyzedAt) + this.settings.cooldownHours * 3600000)
         return this.skip(agentId, t("serverInsights.m017", { value1: new Date(Date.parse(last.analyzedAt) + this.settings.cooldownHours * 3600000).toISOString() }));
     }
-    await this.refreshBinary();
+    if (!reviewer) await this.refreshBinary();
     if (this.closed) throw new Error(t("serverInsights.m018"));
     if (trigger === "auto" && !this.settings.autoEnabled) throw new Error(t("serverInsights.m019"));
-    if (this.jobs.some(job => job.agentId === agentId && ACTIVE.has(job.status))) return this.start(paseo, agentId, trigger, question, mode, runner);
-    const selection = runner ?? this.settings.runner;
+    const selection: InsightRunner = reviewer ? { kind: "provider", provider: reviewer.provider, model: reviewer.model, thinkingOptionId: reviewer.thinkingOptionId } : runner ?? this.settings.runner;
     if (selection.kind === "grok" && !this.binary) throw new Error(t("serverInsights.m020"));
     if (selection.kind === "auto" && !this.binary) await this.registry(paseo).resolve(selection).catch(error => { throw error instanceof Error && error.message === NO_RUNNER_ERROR ? error : new Error(t("serverInsights.m021", { NO_RUNNER_ERROR: NO_RUNNER_ERROR, value2: error instanceof Error ? error.message : String(error) })); });
+    if (this.jobs.some(job => job.agentId === agentId && ACTIVE.has(job.status))) return this.start(paseo, agentId, trigger, question, mode, runner, reviewer);
     if (this.queue.length >= 8) throw new Error(t("serverInsights.m022"));
-    const job = this.newJob(agentId, trigger, selection); this.jobs.unshift(job); this.enqueue({ kind: "report", id: job.id, paseo, question, mode, runner }, trigger); this.changed(); this.kick();
+    const job = this.newJob(agentId, trigger, selection);
+    if (reviewer) { job.reviewer = reflectReviewerSchema.parse(reviewer); job.model = reviewer.model; job.effort = reviewer.thinkingOptionId; }
+    this.jobs.unshift(job); this.enqueue({ kind: "report", id: job.id, paseo, question, mode, runner, reviewer }, trigger); this.changed(); this.kick();
     return structuredClone(job);
   }
   private queuedJob(entry: QueueEntry) { return (entry.kind === "report" ? this.jobs : this.suggestionJobs).find(job => job.id === entry.id); }
@@ -322,26 +345,36 @@ export class InsightManager {
       if (entry.kind === "suggestion") { await this.runSuggestion(entry); continue; }
       const job = this.jobs.find(job => job.id === entry.id); if (!job || job.status === "canceled") continue;
       const selection = structuredClone(entry.runner ?? this.settings.runner);
-      const abort = new AbortController(); this.current = { id: job.id, abort };
+      const abort = new AbortController(); this.current = { id: job.id, abort, entry };
+      const reviewer = entry.reviewer, reflect = !!reviewer;
+      const timer = reflect ? setTimeout(() => {
+        if (!abort.signal.aborted) { this.update(job.id, { status: "failed", stage: t("serverInsights.m038"), error: t("reflect.timeout") }); abort.abort(); }
+      }, this.reflectTimeoutMs) : undefined;
       try {
-        this.update(job.id, { status: "collecting", stage: t("serverInsights.m023") });
+        this.update(job.id, { status: "collecting", stage: reflect ? t("coreInsights.readingExecutionTrace") : t("serverInsights.m023") });
         if (this.cleanup) await abortable(this.cleanup, abort.signal);
-        const plan = await abortable(this.registry(entry.paseo).resolve(selection), abort.signal);
-        this.update(job.id, { model: plan.model, effort: plan.effort, runner: plan.info });
+        const registry = this.registry(entry.paseo);
+        const ordinary = reviewer ? undefined : await abortable(registry.resolve(selection), abort.signal);
+        if (ordinary) this.update(job.id, { model: ordinary.model, effort: ordinary.effort, runner: ordinary.info });
         const baseline = { ...(this.activity[job.agentId] ?? { turns: 0, generation: 0, latestTurnAt: null }) };
-        const prior = this.jobs.find(previous => previous.agentId === job.agentId && previous.status === "completed" && previous.report);
+        const prior = reflect ? undefined : this.jobs.find(previous => !previous.reviewer && previous.agentId === job.agentId && previous.status === "completed" && previous.report);
         const incremental = entry.mode !== "full" && !!prior?.source;
         const after = incremental ? { epoch: prior!.source!.epoch, seq: prior!.source!.endSeq } : undefined;
-        const trajectory = await abortable(this.fetch(entry.paseo, job.agentId, { limit: 1500, maxCharacters: 400000, signal: abort.signal, after }), abort.signal);
+        const trajectory = await abortable(this.fetch(entry.paseo, job.agentId, { limit: 1500, maxCharacters: 400000, signal: abort.signal, after, ...(reflect ? { reflect } : {}) }), abort.signal);
         if (abort.signal.aborted || this.closed) continue;
+        if (reviewer && (reviewer.source.provider !== trajectory.agent.provider || reviewer.source.model !== trajectory.agent.model
+          || reviewer.workspaceId === trajectory.agent.workspaceId || !trajectory.reflection || isKnownInsightAgent(job.agentId))) throw new Error(t("reflect.unsafe"));
         const sameEpoch = !!after && trajectory.coverage.epoch === after.epoch;
         if (sameEpoch) trajectory.rows = trajectory.rows.filter(row => row.seqEnd > after.seq);
         const assessed: SessionTrajectory = sameEpoch && prior ? { ...trajectory, counts: { ...trajectory.counts,
           userTurns: prior.source!.userTurns + trajectory.rows.filter(row => row.kind === "user_message" && row.seqStart > after!.seq).length,
           tools: (prior.eligibility?.toolCount ?? 0) + trajectory.rows.filter(row => row.kind === "tool_call" && row.seqStart > after!.seq).length } } : trajectory;
-        const eligibility = assessTrajectory(assessed, job.trigger, this.settings.minTurns, this.settings.minTools);
-        this.update(job.id, { agentTitle: trajectory.agent.title || t("serverInsights.m024"), projectName: trajectory.project?.name || t("serverInsights.m025"), eligibility,
-          coverage: { rows: trajectory.rows.length, characters: trajectory.rows.reduce((sum, row) => sum + row.text.length, 0), truncated: !trajectory.coverage.complete, oldestAt: trajectory.coverage.firstAt, newestAt: trajectory.coverage.lastAt } });
+        const eligibility = assessTrajectory(assessed, reflect ? "reflect" : job.trigger, this.settings.minTurns, this.settings.minTools);
+        const source = { epoch: trajectory.coverage.epoch, endSeq: trajectory.coverage.endSeq ?? Math.max(0, sameEpoch ? after!.seq : 0, ...trajectory.rows.map(row => row.seqEnd)), capturedAt: trajectory.capturedAt,
+          userTurns: eligibility.turnCount, lastTurnId: reflect ? null : [...trajectory.rows].reverse().find(row => row.turnId)?.turnId ?? null,
+          observedTurnCounter: baseline.turns, observedGeneration: baseline.generation, ...(trajectory.reflection ? { state: trajectory.reflection.state } : {}) };
+        this.update(job.id, { ...(reflect ? { source } : {}), agentTitle: trajectory.agent.title || t("serverInsights.m024"), projectName: trajectory.project?.name || t("serverInsights.m025"), eligibility,
+          coverage: { rows: trajectory.rows.length, characters: trajectory.rows.reduce((sum, row) => sum + row.text.length, 0), truncated: !trajectory.coverage.complete || !!trajectory.reflection?.instructions.some(item => item.truncated), oldestAt: trajectory.coverage.firstAt, newestAt: trajectory.coverage.lastAt } });
         if (job.trigger === "auto" && (this.activity[job.agentId]?.generation ?? 0) > baseline.generation) { this.skip(job.agentId, t("serverInsights.m026"), this.jobs.find(item => item.id === job.id)); continue; }
         if (!eligibility.eligible) { this.update(job.id, { status: "skipped", stage: eligibility.reason }); continue; }
         if (sameEpoch && !trajectory.rows.length) { this.skip(job.agentId, t("serverInsights.m027"), this.jobs.find(item => item.id === job.id)); continue; }
@@ -354,20 +387,24 @@ export class InsightManager {
         const earlierWeb = earlierWebRows(prior?.report?.findings ?? [], trajectory.rows);
         const historicalEvidence: TrajectoryRow[] = (prior?.evidence ?? []).filter(row => neededRefs.has(row.ref)).slice(0, 40).map(row => ({
           ref: row.ref, epoch: prior?.source?.epoch ?? "legacy", seqStart: 0, seqEnd: 0, at: row.at, turnId: null, kind: row.kind, text: row.text, toolName: row.toolName, toolStatus: null, web: earlierWeb.get(row.ref) }));
-        const source = { epoch: trajectory.coverage.epoch, endSeq: trajectory.coverage.endSeq ?? Math.max(0, sameEpoch ? after!.seq : 0, ...trajectory.rows.map(row => row.seqEnd)), capturedAt: trajectory.capturedAt,
-          userTurns: eligibility.turnCount, lastTurnId: [...trajectory.rows].reverse().find(row => row.turnId)?.turnId ?? null,
-          observedTurnCounter: baseline.turns, observedGeneration: baseline.generation };
-        this.update(job.id, { source, reviewContext: { mode: sameEpoch ? "incremental" : "full", baseJobId: sameEpoch ? prior!.id : null,
+        // Catalog discovery, account checks and tool restrictions must follow potentially long timeline reads.
+        const plan = reviewer ? await abortable(registry.resolveReflection(this.directory, reviewer), abort.signal) : ordinary!;
+        this.update(job.id, { source, model: plan.model, effort: plan.effort, runner: plan.info, reviewContext: { mode: sameEpoch ? "incremental" : "full", baseJobId: sameEpoch ? prior!.id : null,
           newRows: trajectory.rows.length, unresolvedFindings: unresolved.length }, status: "analyzing", stage: sameEpoch ? t("serverInsights.m029") : t("serverInsights.m030", { value1: plan.info.label }) });
-        const context = { previousReview: sameEpoch && prior ? { jobId: prior.id, summary: prior.report!.summary, findings: unresolved } : undefined, historicalEvidence };
+        const context = { reflect, previousReview: sameEpoch && prior ? { jobId: prior.id, summary: prior.report!.summary, findings: unresolved } : undefined, historicalEvidence };
         let request = buildAnalysisRequest(trajectory, entry.question, context);
         let parsed: ReturnType<typeof parseGrokReport> | null = null, priorUsage: InsightJob["usage"] = null; let retried = false;
         if (plan.info.kind !== "grok") {
           const result = await runPaseoStructured<ReturnType<typeof parseGrokReport>>({ paseo: entry.paseo, plan,
             parent: { id: job.agentId, cwd: trajectory.agent.cwd ?? "", workspaceId: trajectory.agent.workspaceId, archived: !!trajectory.agent.archivedAt, title: trajectory.agent.title },
-            jobId: job.id, prompt: request.prompt, systemPrompt: ANALYSIS_SYSTEM_PROMPT, schema: request.schema,
-            parse: text => parseGrokReport(text, request.references, request.web), signal: abort.signal, now: this.now,
-            onSession: runner => { markInsightAgent(runner.sessionAgentId!); this.update(job.id, { runner }); },
+            jobId: job.id, prompt: request.prompt, systemPrompt: request.systemPrompt ?? ANALYSIS_SYSTEM_PROMPT, schema: request.schema,
+            parse: text => reflect ? parseReflection(text, request.evidence) : parseGrokReport(text, request.references, request.web), signal: abort.signal, now: this.now,
+            onSession: async runner => {
+              markInsightAgent(runner.sessionAgentId!);
+              this.update(job.id, { runner });
+              // Launching even an empty session may take time. Check for revocation before sending the only prompt.
+              if (reviewer) await registry.resolveReflection(this.directory, reviewer);
+            },
             onRetry: () => this.update(job.id, { stage: t("serverInsights.m031") }) });
           parsed = { ...result.value, usage: result.usage };
         } else for (let attempt = 0; attempt < 2; attempt++) {
@@ -386,14 +423,20 @@ export class InsightManager {
         if (retried) { const sum = (a: number | null | undefined, b: number | null | undefined) => a == null || b == null ? null : a + b;
           parsed.usage = { inputTokens: sum(priorUsage?.inputTokens, parsed.usage?.inputTokens), outputTokens: sum(priorUsage?.outputTokens, parsed.usage?.outputTokens), costUsd: sum(priorUsage?.costUsd, parsed.usage?.costUsd) }; }
         if (!trajectory.coverage.complete || request.sampled) { parsed.report.limitations = [...parsed.report.limitations.slice(0, 7), t("serverInsights.m036", { value1: request.evidence.length })]; if (parsed.report.confidence === "high") parsed.report.confidence = "medium"; }
-        const cited = new Set(parsed.report.findings.flatMap(finding => finding.evidence));
+        const diagnosis = parsed.report.reflection;
+        if (diagnosis) {
+          diagnosis.question = entry.question ? redactSecrets(entry.question).slice(0, 2000) : undefined;
+          diagnosis.instructions = request.reviewInstructions;
+        }
+        const cited = new Set(diagnosis?.evidence ?? parsed.report.findings.flatMap(finding => finding.evidence));
         const evidence = request.evidence.filter(row => cited.has(row.ref)).slice(0, 80).map(row => ({ ref: row.ref, at: row.at, kind: row.kind.slice(0, 100), toolName: row.toolName?.slice(0, 200) ?? null, text: excerptText(row.text, 2000).text }));
         this.update(job.id, { status: "completed", stage: t("serverInsights.m037"), report: parsed.report, evidence, usage: parsed.usage, error: null, completedAt: this.iso() });
+        if (reflect) continue;
         delete this.cooldowns[job.agentId]; this.cooldowns[job.agentId] = { fingerprint, analyzedAt: this.iso(), reportId: job.id, source };
         if (getSuggestionTiming({ jobs: this.jobs, suggestionJobs: this.suggestionJobs, autoEnabled: this.settings.autoEnabled, now: this.now() }).ready)
           await this.suggest(entry.paseo, 7, undefined, "auto").catch(() => {});
       } catch (error) { if (!abort.signal.aborted && !this.closed) this.update(job.id, { status: "failed", stage: t("serverInsights.m038"), error: error instanceof Error ? redactSecrets(error.message).slice(0, 2000) : t("serverInsights.m039") }); }
-      finally { if (this.current?.id === job.id) this.current = null; await this.persist(); }
+      finally { if (timer) clearTimeout(timer); if (this.current?.id === job.id) this.current = null; await this.persist(); }
     }
   }
   private updateSuggestion(id: string, patch: Partial<SuggestionJob>) {
@@ -592,9 +635,13 @@ export function registerInsights(server: PluginServerContext, options: Omit<Insi
   server.handle(setActionFeedback, ({ jobId, actionId, status }, { paseo }) => { manager.attach(paseo); return manager.actionFeedback(jobId, actionId, status); });
   server.handle(getInsightReport, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.report(jobId); });
   server.handle(setFindingFeedback, ({ jobId, findingId, status }, { paseo }) => { manager.attach(paseo); return manager.feedback(jobId, findingId, status); });
-  server.handle(startInsight, ({ agentId, question, mode, runner }, context) => {
+  server.handle(listReflectReviewers, ({ agentId }, context) => {
     manager.requireCaller(context);
-    return manager.start(context.paseo, agentId, "manual", question, mode, runner);
+    return manager.reviewers(context.paseo, agentId);
+  });
+  server.handle(startInsight, ({ agentId, question, mode, runner, reviewer }, context) => {
+    manager.requireCaller(context);
+    return manager.start(context.paseo, agentId, "manual", question, mode, runner, reviewer);
   });
   server.handle(cancelInsight, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.cancel(jobId); });
   server.handle(updateInsightSettings, (input, { paseo }) => { manager.attach(paseo); return manager.configure(input); });

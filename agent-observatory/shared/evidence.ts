@@ -3,7 +3,7 @@ import { t } from "./text";
 export function excerptText(text: string, limit: number): { text: string; truncated: boolean } {
   const cap = Math.max(0, Math.floor(limit));
   if (text.length <= cap) return { text, truncated: false };
-  if (cap < 80) return { text: text.slice(0, Math.ceil(cap * 0.6)) + text.slice(-Math.floor(cap * 0.4)), truncated: true };
+  if (cap < 80) return { text: text.slice(0, Math.ceil(cap * 0.6)) + text.slice(text.length - Math.floor(cap * 0.4)), truncated: true };
   const marker = t("sharedEvidence.m001", { value1: text.length });
   return { text: ends(text, cap - marker.length).join(marker), truncated: true };
 }

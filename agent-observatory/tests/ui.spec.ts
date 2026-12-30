@@ -552,6 +552,41 @@ test("a finding shows what was found for each web-based claim, and each page onc
   expect(errors).toEqual([]);
 });
 
+test("Reflect requires explicit consent, passes one question and only exposes evidence on its report", async ({ page }, testInfo) => {
+  await open(page, testInfo);
+  await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+  await reportsView(page);
+  await page.getByRole("button", { name: "新建分析", exact: true }).first().click();
+  await page.getByRole("textbox", { name: "搜索可分析的 Agent" }).fill("准备移动端测试");
+  await page.getByRole("button", { name: "选择分析 准备移动端测试" }).click();
+  const panel = page.getByTestId("insights-panel");
+  await panel.getByTestId("reflect-open").click();
+  const sheet = page.getByRole("dialog", { name: "反思", exact: true });
+  const confirm = sheet.getByTestId("reflect-confirm");
+  await expect(confirm).toBeDisabled();
+  await sheet.getByText("fixture-review", { exact: true }).click();
+  await expect(sheet.getByText(/可能额外计费/)).toBeVisible();
+  const question = sheet.getByRole("textbox");
+  await question.fill("x".repeat(2001));
+  await expect(confirm).toBeDisabled();
+  await question.fill("Is the test blocked?");
+  expect(await rpcCalls(page, "observatory.insights.start")).toEqual([]);
+  await confirm.click();
+  const report = panel.getByTestId("reflection-report");
+  await expect(report.getByText("BLOCKED", { exact: true })).toBeVisible();
+  await expect(report.getByText("Is the test blocked?", { exact: true })).toBeVisible();
+  await expect(report.getByText("mobile-bootstrap:fixture-mobile-bootstrap:5-5", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: /发送|发给|复制|重试|继续分析|插入/ })).toHaveCount(0);
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ ...size, height: size.height + 30 });
+  await expect(report).toBeVisible();
+  await noHorizontalOverflow(page);
+  expect(await rpcCalls(page, "observatory.insights.start")).toMatchObject([{ mode: "reflect", agentId: "mobile-bootstrap",
+    question: "Is the test blocked?", reviewer: { account: "Fixture", model: "fixture-review", confirmed: true } }]);
+  expect(await rpcCalls(page, "observatory.deferred.send")).toEqual([]);
+  expect(await page.evaluate(() => (globalThis as Fixture).__previewAgentOperations)).toEqual([]);
+});
+
 test("AI analysis exposes cancellation and insufficient-trajectory states without forced overrides", async ({ page }, testInfo) => {
   await open(page, testInfo, "insights-progress");
   await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();

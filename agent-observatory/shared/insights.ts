@@ -1,4 +1,5 @@
 import { t } from "./text";
+import { reflectionStateSchema } from "./trajectory";
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
@@ -68,6 +69,13 @@ export const insightReportSchema = z.object({
   nextActions: z.array(z.string().max(1500)).max(8),
   limitations: z.array(z.string().max(1500)).max(8),
 });
+/** A manual diagnosis uses the summary as the inference and limitations for unverified assumptions. */
+const reflectionSchema = z.object({
+  verdict: z.enum(["HEALTHY", "UNCERTAIN", "STUCK", "OFF_TRACK", "BLOCKED"]),
+  objective: z.string().min(1).max(1500), facts: z.string().min(1).max(2000), evidence: findingSchema.shape.evidence,
+  nextAction: z.enum(["continue", "observe", "suggest", "human"]), suggestedSteer: z.string().max(1200),
+});
+export const reflectionReplySchema = insightReportSchema.pick({ summary: true, confidence: true, limitations: true }).extend({ reflection: reflectionSchema });
 export const WEB_CLAIMS = { count: 8, text: 600, quote: 600 };
 const claimBasis = z.enum(["quote", "inferred", "unverified"]);
 /**
@@ -97,7 +105,11 @@ export const findingWebSchema = z.object({
   })).max(WEB_CLAIMS.count),
 });
 /** A stored report. Claims that do not read here (another version's) are left out; the report is not. */
-const storedReportSchema = insightReportSchema.extend({ findings: z.array(findingSchema.extend({ web: findingWebSchema.optional().catch(undefined) })).max(12) });
+const storedReportSchema = insightReportSchema.extend({ reflection: reflectionSchema.extend({
+  question: z.string().max(2000).optional(), instructions: z.array(z.object({
+    ref: z.string(), text: z.string().max(3000), truncated: z.boolean(),
+  })).max(3).optional(),
+}).optional(), findings: z.array(findingSchema.extend({ web: findingWebSchema.optional().catch(undefined) })).max(12) });
 /** Collected source excerpts matched to exact report references, not model-created quotations. */
 export const insightEvidenceSchema = z.object({
   ref: z.string().min(1).max(300),
@@ -111,9 +123,31 @@ export const insightSourceSchema = z.object({
   userTurns: z.number().int().nonnegative(), lastTurnId: z.string().nullable(),
   observedTurnCounter: z.number().int().nonnegative(),
   observedGeneration: z.number().int().nonnegative().optional(),
+  state: reflectionStateSchema.optional(),
 });
 export const findingFeedbackSchema = z.object({ status: z.enum(["open", "resolved", "false_positive"]), updatedAt: z.string() });
+const reflectSourceSchema = z.object({ provider: z.string(), model: z.string().nullable() });
+export const reflectReviewerSchema = z.object({
+  provider: z.string().max(120).regex(/^[\w.-]+$/), model: z.string().min(1).max(240).regex(/^[\w./:-]+$/),
+  account: z.string().max(48).regex(/^[\p{L}\p{N}_.-]+$/u), workspaceId: z.string().min(1).max(256),
+  thinkingOptionId: z.string().min(1).max(120).nullable(),
+});
+const reflectChoiceSchema = reflectReviewerSchema.extend({ source: reflectSourceSchema, confirmed: z.literal(true) });
+export type ReflectReviewer = z.infer<typeof reflectReviewerSchema>;
+export type ReflectChoice = z.infer<typeof reflectChoiceSchema>;
+export const listReflectReviewers = defineRpc({
+  name: "observatory.insights.reviewers", input: z.object({ agentId: z.string().min(1).max(256) }),
+  output: z.object({ source: reflectSourceSchema, choices: z.array(reflectReviewerSchema).max(16) }),
+});
+export function sameReflectReviewer(left: ReflectReviewer, right: ReflectReviewer): boolean {
+  return left.provider === right.provider && left.model === right.model && left.account === right.account
+    && left.workspaceId === right.workspaceId && left.thinkingOptionId === right.thinkingOptionId;
+}
+export function defaultReflectReviewer(source: ReflectChoice["source"], choices: ReflectReviewer[]) {
+  return choices.find(item => item.provider === source.provider && item.model === source.model) ?? null;
+}
 export const insightJobSchema = z.object({
+  reviewer: reflectReviewerSchema.optional(),
   id: z.string(), agentId: z.string(), agentTitle: z.string(), projectName: z.string(),
   /** `updatedAt` also moves when a finding's feedback is written; `completedAt` is when the report was written (#66). */
   createdAt: z.string(), updatedAt: z.string(), completedAt: z.string().optional(),
@@ -158,7 +192,9 @@ export const getInsightState = defineRpc({
 export const startInsight = defineRpc({
   name: "observatory.insights.start",
   /** `runner` overrides the configured runner for this one analysis. */
-  input: z.object({ agentId: z.string().min(1).max(256), question: z.string().max(2000).optional(), mode: z.enum(["full", "incremental"]).optional(), runner: insightRunnerSchema.optional() }),
+  input: z.object({ agentId: z.string().min(1).max(256), question: z.string().max(2000).optional(), mode: z.enum(["full", "incremental", "reflect"]).optional(),
+    runner: insightRunnerSchema.optional(), reviewer: reflectChoiceSchema.optional() })
+    .refine(input => input.mode === "reflect" ? !!input.reviewer && !input.runner : !input.reviewer),
   output: insightJobSchema,
 });
 export const cancelInsight = defineRpc({

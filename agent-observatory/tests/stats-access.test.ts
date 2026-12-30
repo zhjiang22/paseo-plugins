@@ -168,6 +168,11 @@ for (const way of ["fails", "hangs"] as const) test(`while the shared walk over 
   } finally { await plugin.stop(); }
 });
 
+for (const [name, contract, input] of [["telemetry", getTelemetry, {}], ["the live view", getTokenLive, { windowMinutes: 30, detail: "full", ...zone }]] as const) test(`${name} asks for the quick lists before the walk over the archive, which keeps the host busy`, async () => {
+  const order: string[] = [], plugin = await world({ unread: true, lists: async options => { order.push(options.filter?.includeArchived ? "walk" : "open"); } });
+  try { await plugin.call(contract, input); await until(() => order.includes("walk"), 1_000); assert.deepEqual(order.slice(0, 2), ["open", "walk"]); } finally { await plugin.stop(); }
+});
+
 test("right after a start a limited caller's live view waits for the first walk, as it tells whose the logs are", async () => {
   const plugin = await world({ unread: true, lists: async options => { if (options.filter?.includeArchived) await new Promise(resolve => setTimeout(resolve, 150)); } });
   try { assert.deepEqual((await plugin.live(ALPHA)).agents.map(row => row.agentId).filter(id => id === "two" || id === null), []); } finally { await plugin.stop(); }

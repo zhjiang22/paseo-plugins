@@ -38,10 +38,9 @@ export function registerTokens(server: PluginServerContext, deps: { directory: S
   server.handle(getTokens, async (input, context) => { const { paseo } = context; deps.zones?.note(input.timeZone); discover(paseo); return store.read(input, paseo, await access.scope(context)); });
   server.handle(getTokenLive, async (input, context) => {
     const { paseo } = context; deps.zones?.note(input.timeZone); discover(paseo);
-    void deps.directory.refresh(paseo);
-    const scope = await access.scope(context), now = Date.now();
+    const scope = await access.scope(context), now = Date.now(), walk = deps.directory.refresh(paseo);
     // Whose a provider session is, only the walk tells.
-    if (scope && !deps.directory.loaded) await deps.directory.refresh(paseo);
+    if (scope && !deps.directory.loaded) await walk;
     const { data, directory } = scope ? tokensInScope(store.data, deps.directory, scope, now - 2 * DAY) : { data: store.data, directory: deps.directory };
     return buildTokenLive(data, input, now, directory);
   });

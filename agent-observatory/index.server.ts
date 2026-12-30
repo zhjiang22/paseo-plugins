@@ -260,9 +260,11 @@ export default function contribute(host: PluginServerContext) {
   server.handle(getTelemetry, async (input, context) => {
     const { paseo } = context;
     void background.tracker.attach(own ?? paseo); tokens.discover(paseo);
-    // Neither this nor the usage of recent sessions below is waited for: a call's client would be closed before they are done.
+    const scope = await access.scope(context, telemetry.agentIds());
+    // Neither this nor the usage of recent sessions below is waited for: a call's client would be closed before they are done. After
+    // the scope's quick reads, as the walk this one may start keeps the host busy.
     void replyCheck.refresh(own ?? paseo);
-    return telemetry.read(input, await access.scope(context, telemetry.agentIds()));
+    return telemetry.read(input, scope);
   });
   // 已答复 / 待回复: take an Agent off 待回复 without sending it anything, or put it back.
   server.handle(setReplyAnswered, async ({ agentId, replyAt, answered }) => {

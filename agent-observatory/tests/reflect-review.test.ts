@@ -325,3 +325,27 @@ test("a relative file alone cannot establish the same read in an unknown directo
     else assert.equal(check.status, "uncertain");
   }
 });
+
+test("a full instruction stays authoritative when a busy window shortens its timeline row", async () => {
+  const task = { ...goal, text: "Check manifest. " + "Follow published constraints. ".repeat(85) };
+  const items = [task, failure, ...Array.from({ length: 165 }, () => shell("probe", 1, "waiting ".repeat(340)))];
+  const job = await report(items);
+  const live = host(items);
+  assert.equal((await reviewReflection(live, job)).status, "current");
+  job.report!.reflection!.evidence.shift();
+  job.evidence!.shift();
+  assert.equal((await reviewReflection(live, job)).status, "current");
+  const changed = await reviewReflection(host([{ ...task, text: task.text.replace("manifest", "archive") }, ...items.slice(1)]), job);
+  assert.ok(changed.status === "stale" && changed.reason === "goal");
+});
+
+test("a success followed by the same failure is no longer proof of recovery", async () => {
+  const retry = [goal, failure, shell("check package", 0, "found"), failure];
+  const job = await report();
+  const check = await reviewReflection(host(retry), job);
+  assert.equal(check.status, "uncertain");
+  assert.equal(check.suggestion, null);
+  const fixed = await reviewReflection(host([...retry, shell("check package", 0, "found")]), job);
+  assert.ok(fixed.status === "stale" && fixed.reason === "recovered");
+  assert.equal(fixed.evidenceRef, "main:E:5-5");
+});

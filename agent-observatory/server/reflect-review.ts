@@ -62,8 +62,9 @@ function compare(job: InsightJob, current: SessionTrajectory): ReflectionCheck {
   const byRef = new Map(current.rows.map(row => [row.ref, row]));
   for (const saved of advice.instructions ?? []) {
     const row = byRef.get(saved.ref);
-    if (!row || row.kind !== "user_message" || saved.truncated || row.seqEnd > source.endSeq) return uncertain("missing");
-    if (row.text.trim() !== saved.text) return stale("goal", row.ref);
+    const reserved = current.reflection?.instructions.find(item => item.ref === saved.ref);
+    if (!row || row.kind !== "user_message" || saved.truncated || reserved?.truncated || row.seqEnd > source.endSeq) return uncertain("missing");
+    if ((reserved?.text ?? row.text.trim()) !== saved.text) return stale("goal", row.ref);
   }
   const instruction = byRef.get(goal.ref);
   if (!instruction || instruction.turnId !== state.activeTurnId || instruction.seqEnd > source.endSeq) return uncertain("missing");
@@ -76,12 +77,12 @@ function compare(job: InsightJob, current: SessionTrajectory): ReflectionCheck {
   const delta = current.rows.filter(row => row.seqEnd > source.endSeq).sort((a, b) => a.seqEnd - b.seqEnd);
   if (delta.some(row => row.turnId !== state.activeTurnId)) return uncertain("activity");
   const failures = checks.filter(row => row.toolStatus === "failed" || (row.operation?.exitCode ?? 0) !== 0);
-  for (const row of current.rows) {
-    if (row.turnId !== state.activeTurnId) continue;
-    const identity = row.operation?.identity;
-    if (identity && succeeded(row)
-      && failures.some(failed => failed.seqEnd < row.seqStart && failed.operation?.identity === identity))
-      return stale("recovered", row.ref);
+  for (const failed of failures) {
+    const identity = failed.operation?.identity;
+    if (!identity) continue;
+    const retry = current.rows.findLast(row => row.turnId === state.activeTurnId
+      && row.seqStart > failed.seqEnd && row.operation?.identity === identity);
+    if (retry && succeeded(retry)) return stale("recovered", retry.ref);
   }
   // A cited live tool can acquire a longer sequence range. It cannot erase proof of recovery,
   // but every original citation must still match before a positive check.

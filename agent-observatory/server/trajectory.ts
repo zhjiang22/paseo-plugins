@@ -269,7 +269,9 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index], summary = summaries[index], excerpt = excerptText(summary.text, quotas[index]);
     const text = excerpt.text;
-    truncated ||= relevant(row) && (summary.truncated || excerpt.truncated);
+    // The recheck compares saved instructions against their reserved text, outside this rolling budget.
+    const reserved = recheck && row.item.type === "user_message" && instructions.some(item => item.ref === reference(row));
+    truncated ||= relevant(row) && (summary.truncated || (excerpt.truncated && !reserved));
     characters += text.length;
     evidence.push({ ref: reference(row), epoch: row.epoch,
       seqStart: row.seqStart, seqEnd: row.seqEnd, at: dateOrNull(row.timestamp), turnId: row.turnId ?? null,

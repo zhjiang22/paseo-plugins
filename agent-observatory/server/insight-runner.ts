@@ -4,7 +4,7 @@ import type { PaseoApi, PaseoAgent, PaseoAgentCreateOptions, PaseoAgentHandle, P
 import { z } from "zod";
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { reflectReviewerSchema, sameReflectReviewer, type ReflectReviewer } from "../shared/insights";
+import { reflectReviewerSchema, sameReflectReviewer, type ReflectProblem, type ReflectReviewer } from "../shared/insights";
 import { GROK_DEFAULT_EFFORT, GROK_DEFAULT_MODEL, grokRunnerLabel, type InsightJob, type InsightModelOption, type InsightRunner, type InsightRunnerInfo, type InsightRunnerOption, type InsightRunners } from "../shared/insights";
 import { findGrokBinary } from "./grok-runner";
 import { InsightReportError, redactSecrets } from "./insight-analysis";
@@ -106,12 +106,39 @@ async function catalogRequest<T>(request: Promise<T>): Promise<T> {
   finally { if (timer) clearTimeout(timer); }
 }
 
+const reflectPinSchema = reflectReviewerSchema.omit({ thinkingOptionId: true }).extend({ verifiedToolFree: z.literal(true) }).strict();
+type ReflectPin = z.infer<typeof reflectPinSchema>;
+/** The reviewers the host's operator approved, or why there are none. Reads this one file only: a page poll may ask. */
+export async function readReflectPins(directory: string): Promise<{ pins: ReflectPin[]; problem: ReflectProblem | null }> {
+  const file = join(directory, "reflect-reviewers.json"), none = (problem: ReflectProblem) => ({ pins: [], problem });
+  let raw: string;
+  try {
+    const stat = await lstat(file);
+    if (!stat.isFile()) return none("unreadable");
+    // Windows keeps permissions in ACLs. Node reports every writable file there as 0666, so these bits say nothing about who may write.
+    if (process.platform !== "win32" && stat.mode & 0o022) return none("permissions");
+    if (stat.size > 16384) return none("size");
+    raw = await readFile(file, "utf8");
+  } catch (error) { return none((error as { code?: string }).code === "ENOENT" ? "missing" : "unreadable"); }
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return none("json"); }
+  const parsed = z.array(reflectPinSchema).max(16).safeParse(value);
+  if (!parsed.success) return none("entries");
+  const pins = parsed.data;
+  if (!pins.length) return none("missing");
+  if (new Set(pins.map(pin => pin.provider + "/" + pin.model)).size !== pins.length) return none("duplicate");
+  if (pins.some(pin => pins.some(other => pin.provider === other.provider && pin.account !== other.account))) return none("accounts");
+  return { pins, problem: null };
+}
+
 /** One registry per daemon connection; no cwd/provider probing and shared in-flight reads. */
 export class InsightRunnerRegistry {
   private readonly now: () => number;
   private readonly cacheMs: number;
   private readonly findBinary: () => Promise<string | null>;
-  private catalogCache: { at: number; promise: Promise<Catalog>; textKey: string } | null = null;
+  private kept: { at: number; textKey: string; catalog: Catalog } | null = null;
+  private reading: { textKey: string; promise: Promise<Catalog> } | null = null;
+  private next: Promise<Catalog> | null = null;
   private binaryCache: { at: number; promise: Promise<boolean> } | null = null;
   constructor(private readonly paseo: PaseoApi, options: InsightRunnerRegistryOptions = {}) {
     this.now = options.now ?? Date.now; this.cacheMs = Math.max(60_000, options.cacheMs ?? 60_000); this.findBinary = options.findBinary ?? findGrokBinary;
@@ -120,30 +147,45 @@ export class InsightRunnerRegistry {
    * Kept for a minute once read. A failed or timed-out read is dropped as it fails: everyone waiting for it gets the error, the next
    * call reads again (#86: every job runs on one client, so a kept failure failed all of them for that minute). While a read is
    * under way it is the only one, so a daemon that does not answer is asked at most once per 12 s.
+   *
+   * `fresh` (a reflection) takes nothing the daemon may have said before the call: it waits for a read under way and shares the one
+   * after it with whoever else asks meanwhile. If that read fails, what is kept stays good for everybody else.
    */
   private catalog(fresh = false): Promise<Catalog> {
+    if (fresh) return this.next ??= (async () => {
+      // At least one turn of the loop, so that `next` is set before it is cleared.
+      do await this.reading?.promise.catch(() => {}); while (this.reading);
+      this.next = null;
+      return this.readCatalog();
+    })();
     const textKey = `${translator().language}:${translator().hash}`;
-    if (fresh || !this.catalogCache || this.catalogCache.textKey !== textKey || this.now() - this.catalogCache.at >= this.cacheMs) {
-      const promise: Promise<Catalog> = catalogRequest(Promise.all([this.paseo.config.get(), this.providerSnapshot()])).then(([{ config }, snapshot]) => {
-        const entries = snapshot.entries.length ? snapshot.entries : (snapshot.compactSnapshot?.entries ?? []);
-        return { profiles: (config.agentProfiles ?? []).filter(profile => validId(profile.id, 200)), entries: entries.filter(entry => validId(entry.provider, 120)).map(entry => {
-          const compact = snapshot.compactSnapshot?.entries.find(candidate => candidate.provider === entry.provider);
-          // Compact models have their thinking data stored once in thinkingSets.
-          const full = snapshot.entries.find(candidate => candidate.provider === entry.provider) ?? { ...entry, models: undefined };
-          const tools = (config as { tools?: { enabled?: boolean } }).tools;
-          const local = (config.providers?.[entry.provider] as { paseoTools?: { enabled?: boolean } } | undefined)?.paseoTools;
-          return { toolsDisabled: (local?.enabled ?? tools?.enabled) === false, provider: entry.provider, label: clipped(entry.label, 160) ?? entry.provider, description: clipped(entry.description, 400), enabled: entry.enabled !== false && config.providers?.[entry.provider]?.enabled !== false,
-            status: entry.status, error: entry.error ? safeError(entry.error) : null, modes: entry.modes ?? compact?.modes ?? [], models: normalizeModels(full, snapshot),
-            extends: validId((config.providers?.[entry.provider] as { extends?: unknown } | undefined)?.extends as string | undefined, 120) ?? null };
-        }) };
-      }).catch(error => {
-        // Only this read: a change of language may have started a newer one meanwhile.
-        if (this.catalogCache?.promise === promise) this.catalogCache = null;
-        throw new Error(t("serverInsightRunner.m011", { value1: safeError(error) }));
-      });
-      this.catalogCache = { at: this.now(), promise, textKey };
-    }
-    return this.catalogCache.promise;
+    if (this.kept?.textKey === textKey && this.now() - this.kept.at < this.cacheMs) return Promise.resolve(this.kept.catalog);
+    return this.reading?.textKey === textKey ? this.reading.promise : this.readCatalog();
+  }
+  private readCatalog(): Promise<Catalog> {
+    const at = this.now(), textKey = `${translator().language}:${translator().hash}`;
+    const promise: Promise<Catalog> = catalogRequest(Promise.all([this.paseo.config.get(), this.providerSnapshot()])).then(([{ config }, snapshot]) => {
+      const entries = snapshot.entries.length ? snapshot.entries : (snapshot.compactSnapshot?.entries ?? []);
+      return { profiles: (config.agentProfiles ?? []).filter(profile => validId(profile.id, 200)), entries: entries.filter(entry => validId(entry.provider, 120)).map(entry => {
+        const compact = snapshot.compactSnapshot?.entries.find(candidate => candidate.provider === entry.provider);
+        // Compact models have their thinking data stored once in thinkingSets.
+        const full = snapshot.entries.find(candidate => candidate.provider === entry.provider) ?? { ...entry, models: undefined };
+        const tools = (config as { tools?: { enabled?: boolean } }).tools;
+        const local = (config.providers?.[entry.provider] as { paseoTools?: { enabled?: boolean } } | undefined)?.paseoTools;
+        return { toolsDisabled: (local?.enabled ?? tools?.enabled) === false, provider: entry.provider, label: clipped(entry.label, 160) ?? entry.provider, description: clipped(entry.description, 400), enabled: entry.enabled !== false && config.providers?.[entry.provider]?.enabled !== false,
+          status: entry.status, error: entry.error ? safeError(entry.error) : null, modes: entry.modes ?? compact?.modes ?? [], models: normalizeModels(full, snapshot),
+          extends: validId((config.providers?.[entry.provider] as { extends?: unknown } | undefined)?.extends as string | undefined, 120) ?? null };
+      }) };
+    }).then(catalog => {
+      // Only the read under way: a change of language may have started a newer one meanwhile.
+      if (this.reading?.promise === promise) { this.reading = null; this.kept = { at, textKey, catalog }; }
+      return catalog;
+    }, error => {
+      if (this.reading?.promise === promise) this.reading = null;
+      throw new Error(t("serverInsightRunner.m011", { value1: safeError(error) }));
+    });
+    this.reading = { textKey, promise };
+    return promise;
   }
   /**
    * The providers as the daemon knows them. Right after it starts, discovery is lazy and entries still read `loading` with no
@@ -211,20 +253,11 @@ export class InsightRunnerRegistry {
    * pin a tool-free launch and one account per provider ID in a separate empty workspace. There is no RPC to do so.
    * Re-read both the pins and the public catalog on dispatch. Never use the ordinary auto runner for this path.
    */
-  async reflectReviewers(directory: string): Promise<ReflectReviewer[]> {
-    const file = join(directory, "reflect-reviewers.json");
-    const pins = await (async () => {
-      try {
-        const stat = await lstat(file);
-        if (!stat.isFile() || stat.size > 16384 || (stat.mode & 0o022)) return [];
-        return z.array(reflectReviewerSchema.omit({ thinkingOptionId: true }).extend({ verifiedToolFree: z.literal(true) }).strict())
-          .max(16).parse(JSON.parse(await readFile(file, "utf8")));
-      } catch { return []; }
-    })();
-    if (!pins.length || new Set(pins.map(pin => pin.provider + "/" + pin.model)).size !== pins.length
-      || pins.some(pin => pins.some(other => pin.provider === other.provider && pin.account !== other.account))) return [];
+  async reflectReviewers(directory: string): Promise<{ choices: ReflectReviewer[]; problem: ReflectProblem | null }> {
+    const { pins, problem } = await readReflectPins(directory);
+    if (problem) return { choices: [], problem };
     const { entries } = await this.catalog(true);
-    return pins.flatMap(({ verifiedToolFree: _, ...pin }) => {
+    const choices = pins.flatMap(({ verifiedToolFree: _, ...pin }) => {
       const entry = entries.find(item => item.provider === pin.provider);
       const model = entry?.models.find(item => item.id === pin.model);
       if (!entry?.enabled || entry.status !== "ready" || entry.error || !entry.toolsDisabled || !model || model.id === "default") return [];
@@ -236,9 +269,10 @@ export class InsightRunnerRegistry {
       const effort = (codex ? ["medium", "low"] : ["off", "low"]).find(id => model.thinking.some(option => option.id === id));
       return effort ? [{ ...pin, thinkingOptionId: effort }] : [];
     });
+    return { choices, problem: choices.length ? null : "ineligible" };
   }
   async resolveReflection(directory: string, requested: ReflectReviewer): Promise<InsightRunnerPlan> {
-    const route = (await this.reflectReviewers(directory)).find(item => sameReflectReviewer(item, requested));
+    const route = (await this.reflectReviewers(directory)).choices.find(item => sameReflectReviewer(item, requested));
     if (!route) throw new Error(t("reflect.unsafe"));
     const { provider, model, thinkingOptionId, account } = route;
     const harness = provider === "deepseek-harness-native";

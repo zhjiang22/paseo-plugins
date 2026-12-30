@@ -27,7 +27,7 @@ function host(items: object[], overrides = {}, page = {}) {
   return { agents: { ref(id: string) {
     assert.equal(id, "main");
     return { refresh: async () => ({ agent: snapshot }), timeline: { refetch: async () => ({
-      epoch: "E", entries: items.map((item, index) => ({ seq: index + 1, turnId: "T", item: { callId: String(index), ...item } })), ...page,
+      epoch: "E", entries: items.map((item, index) => ({ seq: index + 1, turnId: "T", item: { callId: String(index), ...item }, ...(item as { row?: object }).row })), ...page,
     }) } };
   } } } as unknown as PaseoApi;
 }
@@ -63,7 +63,7 @@ test("an ended, different or unidentifiable turn cannot authorize an old suggest
   for (const [change, reason] of [
     [{ status: "idle", activeTurn: null }, "ended"], [{ archivedAt: new Date().toISOString() }, "ended"],
     [{ activeTurn: { turnId: "new" } }, "turn"], [{ activeTurn: null }, "missing"],
-    [{ status: undefined }, "missing"], [{ pendingPermissions: [{}] }, "state"], [{ waitingOn: 1 }, "state"],
+    [{ status: undefined }, "missing"], [{ pendingPermissions: undefined }, "missing"], [{ waitingOn: undefined }, "missing"],
   ] as const) {
     const check = await reviewReflection(host([goal, failure], change), job);
     assert.equal(check.suggestion, null);
@@ -85,10 +85,129 @@ test("a changed goal is stale, and a gap, truncated goal or unavailable citation
   for (const changes of [[], [goal], [goal, shell("check package", 0, "ok")], [goal, { ...failure, name: "other" }]]) {
     assert.equal((await reviewReflection(host(changes), job)).suggestion, null);
   }
-  const truncated = await report([{ ...goal, text: "x".repeat(3500) }, failure]);
-  assert.equal((await reviewReflection(host([{ ...goal, text: "x".repeat(3500) }, failure]), truncated)).status, "uncertain");
   job.evidence!.pop();
   assert.equal((await reviewReflection(host([goal, failure]), job)).status, "uncertain");
+});
+
+test("a prompt of any length passes the recheck while it is unchanged, and a change anywhere in it is a changed goal", async () => {
+  // Cuts happen at 6000 characters when read, at 3000 for the report, and at 1300 for the request when escaping makes it long.
+  for (const text of ["x".repeat(3500), "y".repeat(7000), "z".repeat(40_000), "<".repeat(3600)]) {
+    const long = { ...goal, text: `Release 4.\n${text}\nDo not deploy.` }, items = [long, failure];
+    const job = await report(items);
+    const request = buildAnalysisRequest(await fetchTrajectory(host(items), "main", { reflect: true }), undefined, { reflect: true });
+    job.report!.reflection!.instructions = request.reviewInstructions;
+    assert.equal(request.reviewInstructions![0].truncated, true, "the report says that it holds an excerpt");
+    const check = await reviewReflection(host(items), insightJobSchema.parse(JSON.parse(JSON.stringify(job))));
+    assert.equal(check.status, "current", `${text.length} characters`);
+    assert.equal(check.suggestion, advice);
+    for (const changed of [`${text.slice(0, text.length / 2)}!${text.slice(text.length / 2 + 1)}`, `${text}!`]) {
+      const next = await reviewReflection(host([{ ...long, text: long.text.replace(text, changed) }, failure]), job);
+      assert.ok(next.status === "stale" && next.reason === "goal", `${text.length} characters, changed`);
+      assert.equal(next.suggestion, null);
+    }
+    const line = await reviewReflection(host([{ ...long, text: long.text.replaceAll("\n", "\r\n") }, failure]), job);
+    assert.equal(line.status, "current", "line endings are no change");
+  }
+  const job = await report([{ ...goal, text: "x".repeat(9000) }, failure]);
+  delete job.report!.reflection!.instructions![0].summaryHash;
+  assert.equal((await reviewReflection(host([{ ...goal, text: "x".repeat(9000) }, failure]), job)).suggestion, null, "without a fingerprint nothing tells");
+});
+
+test("a session that goes on keeps the advice, marked as moved on, with the new steps counted and the first one named", async () => {
+  const message = { type: "assistant_message", text: "Looking at a different manifest." }, long = shell("list everything", 0, "line\n".repeat(20_000));
+  for (const [verdict, nextAction] of [["STUCK", "suggest"], ["OFF_TRACK", "suggest"], ["BLOCKED", "human"]] as const) {
+    const job = await report();
+    Object.assign(job.report!.reflection!, { verdict, nextAction });
+    for (const steps of [[message], [long], [message, long, shell("other", 1, "no")], [{ ...long, status: "running" }],
+      [{ type: "tool_call", name: "agent_message", status: "completed", detail: { type: "plain_text", text: "Done here." } }], [{ ...message, row: { turnId: undefined } }]]) {
+      const check = checkReflection.output.parse(await reviewReflection(host([goal, failure, ...steps]), job));
+      assert.ok(check.status === "moved", `${verdict}: ${JSON.stringify(check)}`);
+      assert.equal(check.suggestion, advice);
+      assert.equal(check.newSteps, steps.length);
+      assert.equal(check.waitChanged, false);
+      assert.equal(check.evidenceRef, "main:E:3-3");
+    }
+  }
+});
+
+test("a changed wait or approval state is said beside the advice, with or without new steps", async () => {
+  const job = await report();
+  for (const change of [{ pendingPermissions: [{}] }, { waitingOn: 1 }]) {
+    const check = await reviewReflection(host([goal, failure], change), job);
+    assert.ok(check.status === "moved" && check.waitChanged);
+    assert.deepEqual([check.newSteps, check.evidenceRef, check.suggestion], [0, null, advice]);
+    const both = await reviewReflection(host([goal, failure, { type: "assistant_message", text: "Waiting." }], change), job);
+    assert.ok(both.status === "moved" && both.waitChanged && both.newSteps === 1);
+  }
+});
+
+test("long new output hides neither a changed goal nor a recovery nor the end of the turn", async () => {
+  const job = await report(), long = shell("list everything", 0, "line\n".repeat(20_000));
+  const recovered = await reviewReflection(host([goal, failure, long, shell("check package", 0, "found")]), job);
+  assert.ok(recovered.status === "stale" && recovered.reason === "recovered");
+  const told = await reviewReflection(host([goal, failure, long, { ...goal, text: "Something else" }]), job);
+  assert.ok(told.status === "stale" && told.reason === "goal");
+  const ended = await reviewReflection(host([goal, failure, long], { status: "idle", activeTurn: null }), job);
+  assert.ok(ended.status === "stale" && ended.reason === "ended");
+});
+
+test("a call cited while it still ran is new activity once it says more or ends, not lost evidence", async () => {
+  const running = { ...shell("npm test", 0, "1 of 90"), status: "running", callId: "tests", detail: { type: "shell", command: "npm test", cwd: "/work", output: "1 of 90" } };
+  const items = [goal, failure, running], job = await report(items);
+  const cite = (await fetchTrajectory(host(items), "main", { reflect: true })).rows[2];
+  job.report!.reflection!.evidence.push(cite.ref);
+  job.evidence!.push({ ...cite, text: cite.text.slice(0, 2000), unfinished: true });
+  assert.equal((await reviewReflection(host(items), job)).status, "current");
+  const later = (item: object) => host([...items, { ...item, callId: "tests" }]);
+  for (const next of [{ ...running, detail: { ...running.detail, output: "40 of 90" } }, shell("npm test", 0, "90 of 90"), shell("npm test", 1, "3 failed")]) {
+    const check = await reviewReflection(later(next), job);
+    assert.ok(check.status === "moved" && check.newSteps === 1, JSON.stringify(check));
+    assert.equal(check.evidenceRef, "main:E:3-4");
+  }
+  // It failed after it was cited, and the same call worked later.
+  const fixed = await reviewReflection(host([...items, { ...shell("npm test", 1, "3 failed"), callId: "tests" }, shell("npm test", 0, "ok")]), job);
+  assert.ok(fixed.status === "stale" && fixed.reason === "recovered");
+  // A call that had ended when it was cited does not change afterwards.
+  delete job.evidence!.at(-1)!.unfinished;
+  assert.equal((await reviewReflection(later(shell("npm test", 0, "90 of 90")), job)).suggestion, null);
+});
+
+test("on Claude Code, which records neither exit codes nor folders, the failed call working again withholds the advice too", async () => {
+  const bash = (command: string, status: string) => ({ type: "tool_call", name: "Bash", status, detail: { type: "shell", command },
+    error: status === "failed" ? { type: "tool_result", content: "Exit code 1\nmissing manifest" } : null });
+  const items = [goal, bash("npm test", "failed")], job = await report(items);
+  const again = await reviewReflection(host([...items, { type: "assistant_message", text: "Fixed it." }, bash("npm test", "completed")]), job);
+  assert.ok(again.status === "uncertain" && again.reason === "succeeded");
+  assert.deepEqual([again.suggestion, again.evidenceRef], [null, "main:E:4-4"]);
+  for (const other of [bash("npm test -- --watch", "completed"), bash("npm test", "failed"), bash("npm test", "running"), bash("npm test", "canceled")])
+    assert.equal((await reviewReflection(host([...items, other]), job)).status, "moved", JSON.stringify(other));
+});
+
+test("any kind of call that failed and works now retires the advice, not only commands and reads", async () => {
+  const mcp = (input: object, status: string) => ({ type: "tool_call", name: "tickets.get", status, detail: { type: "unknown", input, output: status } });
+  const edit = (newString: string, status: string) => ({ type: "tool_call", name: "Edit", status, detail: { type: "edit", filePath: "/work/a.ts", oldString: "a", newString } });
+  const fetch = (url: string, status: string) => ({ type: "tool_call", name: "WebFetch", status, detail: { type: "fetch", url } });
+  const long = (end: string, status: string) => ({ ...shell(`cat <<'E'\n${"x".repeat(3000)}\nE\n${end}`, status === "failed" ? 1 : 0, status) });
+  const token = (value: string, status: string) => shell(`curl -H 'Authorization: Bearer ${value.repeat(12)}' https://example.test`, status === "failed" ? 1 : 0, status);
+  for (const [bad, good, other] of [[mcp({ id: 1 }, "failed"), mcp({ id: 1 }, "completed"), mcp({ id: 2 }, "completed")], [edit("b", "failed"), edit("b", "completed"), edit("c", "completed")],
+    [fetch("https://a.test", "failed"), fetch("https://a.test", "completed"), fetch("https://b.test", "completed")], [long("one", "failed"), long("one", "completed"), long("two", "completed")],
+    // Masked alike, but another secret is another call.
+    [token("ab1", "failed"), token("ab1", "completed"), token("cd2", "completed")]]) {
+    const items = [goal, bad], job = await report(items);
+    assert.doesNotMatch(JSON.stringify(job), /ab1ab1|cd2cd2/);
+    const recovered = await reviewReflection(host([...items, good]), job);
+    assert.ok(recovered.status === "stale" && recovered.reason === "recovered", JSON.stringify(good).slice(0, 200));
+    assert.equal((await reviewReflection(host([...items, other]), job)).status, "moved", JSON.stringify(other).slice(0, 200));
+  }
+});
+
+test("a goal given in an earlier turn holds in a turn that a schedule or another agent started", async () => {
+  const earlier = { row: { turnId: "earlier" } };
+  const items = [{ ...goal, ...earlier }, { ...failure, ...earlier }, { type: "tool_call", name: "heartbeat", status: "completed", callId: "paseo-system:1", detail: { type: "plain_text", text: "Go on." } }, failure];
+  const job = await report(items);
+  assert.equal((await reviewReflection(host(items), job)).status, "current");
+  const recovered = await reviewReflection(host([...items, shell("check package", 0, "found")]), job);
+  assert.ok(recovered.status === "stale" && recovered.reason === "recovered");
 });
 
 test("the same failed operation succeeding within the same turn retires the advice, including after other activity", async () => {
@@ -99,10 +218,10 @@ test("the same failed operation succeeding within the same turn retires the advi
   assert.equal(check.evidenceRef, "main:E:4-4");
   assert.equal(check.suggestion, null);
   const different = await reviewReflection(host([goal, failure, shell("check different", 0, "ok")]), job);
-  assert.equal(different.status, "uncertain");
+  assert.equal(different.status, "moved");
 });
 
-test("unrelated progress is not a cursor veto, while relevant or ambiguous new information requires a fresh judgment", async () => {
+test("unrelated progress is not a cursor veto, while relevant or ambiguous new information is pointed out", async () => {
   const missing = { type: "tool_call", name: "read", status: "failed", detail: { type: "read", filePath: "/work/release/manifest.json" } };
   const read = (filePath: string) => ({ ...missing, status: "completed", detail: { type: "read", filePath, content: "ok" } });
   const job = await report([goal, missing]);
@@ -112,12 +231,12 @@ test("unrelated progress is not a cursor veto, while relevant or ambiguous new i
   assert.equal(later.suggestion, advice);
   for (const other of [read("backup/manifest.json"), { type: "assistant_message", text: "I found an alternative." },
     { type: "tool_call", name: "edit", status: "completed" }, { ...read("docs/design.txt"), status: "running" }])
-    assert.equal((await reviewReflection(host([goal, missing, other]), job)).status, "uncertain");
+    assert.equal((await reviewReflection(host([goal, missing, other]), job)).status, "moved");
   const retry = await reviewReflection(host([goal, missing, read("docs/design.txt"), missing]), job);
   assert.equal(retry.status, "current");
   assert.equal((await reviewReflection(host([goal, failure, failure]), await report())).status, "current");
   const changedFailure = await reviewReflection(host([goal, failure, shell("check package", 1, "different failure")]), await report());
-  assert.equal(changedFailure.status, "uncertain");
+  assert.equal(changedFailure.status, "moved");
 });
 
 test("missing state, a lost connection and a timeout release no advice or internal errors", async () => {
@@ -215,11 +334,11 @@ test("the target label is refreshed along with its stable ID", async () => {
   assert.equal(check.agentTitle, "Renamed");
 });
 
-test("only the goal, citations and new activity need a complete excerpt, not unrelated old output", async () => {
+test("no output needs a complete excerpt, neither unrelated old nor new", async () => {
   const longOutput = shell("unrelated", 0, "x".repeat(8000));
   const job = await report([goal, failure, longOutput]);
   assert.equal((await reviewReflection(host([goal, failure, longOutput]), job)).status, "current");
-  assert.equal((await reviewReflection(host([goal, failure, longOutput]), await report())).status, "uncertain");
+  assert.equal((await reviewReflection(host([goal, failure, longOutput]), await report())).status, "moved");
   const tail = host([goal, failure], {}, { hasOlder: true });
   const handle = tail.agents.ref("main"), read = handle.timeline.refetch.bind(handle.timeline);
   let count = 0;
@@ -251,8 +370,8 @@ test("inconsistent command status and exit data cannot prove a read succeeded", 
   const missing = read("release/manifest.json", "failed"), job = await report([goal, missing]);
   for (const path of ["release/manifest.json", "docs/background.md"]) {
     const check = await reviewReflection(host([goal, missing, read(path, "completed")]), job);
-    assert.equal(check.status, "uncertain");
-    assert.equal(check.suggestion, null);
+    assert.equal(check.status, "moved");
+    assert.equal(check.evidenceRef, "main:E:3-3");
   }
 });
 
@@ -265,8 +384,7 @@ test("an identical retry cannot erase intervening evidence that may change the d
     shell("check package", 1, "different reason"),
   ]) {
     const check = await reviewReflection(host([goal, failure, progress, failure]), job);
-    assert.equal(check.status, "uncertain");
-    assert.equal(check.suggestion, null);
+    assert.ok(check.status === "moved" && check.newSteps === 2);
     assert.equal(check.evidenceRef, "main:E:3-3");
   }
 });
@@ -301,11 +419,11 @@ test("the same shell command requires the same known working directory to establ
   const success = shell("check package", 0, "ok");
   const job = await report();
   for (const cwd of ["/other", "", undefined, "."]) {
-    for (const retry of [success, failure]) {
-      const check = await reviewReflection(host([goal, failure, at(retry, cwd)]), job);
-      assert.equal(check.status, "uncertain");
-      assert.equal(check.suggestion, null);
-    }
+    const check = await reviewReflection(host([goal, failure, at(success, cwd)]), job);
+    // In a folder known to be another one it is another check. In an unknown one it may be the same.
+    if (cwd === "/other") assert.equal(check.status, "moved");
+    else assert.ok(check.status === "uncertain" && check.reason === "succeeded" && check.suggestion === null);
+    assert.equal((await reviewReflection(host([goal, failure, at(failure, cwd)]), job)).status, "moved", "no proof of an identical retry");
   }
   const unknown = at(failure);
   const live = host([goal, unknown, at(success)], { cwd: "/work" });

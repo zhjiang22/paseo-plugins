@@ -11,16 +11,20 @@ import { isForeground, useForeground } from "./use-foreground";
 
 function description(check: ReflectionCheck) {
   if (check.status === "current") return t("reflect.reviewCurrent");
+  if (check.status === "moved") return [check.newSteps ? t("reflect.reviewMoved", { count: check.newSteps }) : null,
+    check.waitChanged ? t("reflect.reviewWaitChanged") : null, t("reflect.reviewMovedAdvice")].filter(Boolean).join("\n");
   const reason = {
     ended: t("reflect.reviewEnded"), turn: t("reflect.reviewTurn"), goal: t("reflect.reviewGoal"),
     recovered: t("reflect.reviewRecovered"), unavailable: t("reflect.reviewUnavailable"),
-    missing: t("reflect.reviewMissing"), activity: t("reflect.reviewActivity"), state: t("reflect.reviewState"),
+    missing: t("reflect.reviewMissing"), succeeded: t("reflect.reviewSucceeded"),
   };
   const status = check.status === "stale" ? t("reflect.reviewStale") : t("reflect.reviewUncertain");
   return status + " · " + reason[check.reason];
 }
+/** From advice that stands as it was to advice that is withheld. More steps of the same kind are no new warning. */
+const doubt = (check: ReflectionCheck) => check.suggestion === null ? 3 : check.status !== "moved" ? 0 : check.waitChanged ? 2 : 1;
 
-/** Only an explicit press can check or copy. Never cache a positive check across views or user actions. */
+/** Only an explicit press can check or copy. Never cache a check that shows the advice across views or user actions. */
 export function ReflectionReview({ job, theme }: { job: InsightJob; theme: PluginTheme }) {
   const read = useRpc(checkReflection), toast = useToast();
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false);
@@ -31,7 +35,7 @@ export function ReflectionReview({ job, theme }: { job: InsightJob; theme: Plugi
     pending.current = null;
     setBusy(false);
     setOpen(false);
-    setResult(previous => previous?.status === "current" ? null : previous);
+    setResult(previous => previous?.suggestion ? null : previous);
   };
   useEffect(() => {
     if (!foreground) close();
@@ -39,18 +43,19 @@ export function ReflectionReview({ job, theme }: { job: InsightJob; theme: Plugi
   }, [foreground]);
 
   const check = async (copy: boolean) => {
-    if (pending.current || !foreground || (copy && result?.status !== "current")) return;
+    if (pending.current || !foreground || (copy && !result?.suggestion)) return;
     const token = pending.current = Symbol();
     setOpen(true);
     setBusy(true);
     try {
       const next = await read({ jobId: job.id, agentId: job.agentId });
       if (token !== pending.current || !isForeground(AppState.currentState)) return;
-      if (next.jobId !== job.id || next.agentId !== job.agentId || (next.status === "current"
+      if (next.jobId !== job.id || next.agentId !== job.agentId || (next.suggestion !== null
         && (!next.activeTurnId || next.activeTurnId !== job.source?.state?.activeTurnId
           || next.suggestion !== job.report?.reflection?.suggestedSteer))) throw new Error();
       setResult(next);
-      if (!copy || next.status !== "current" || next.suggestion !== result?.suggestion) return;
+      // A result that speaks more against the advice than the preview did is shown first, and nothing is copied on this press.
+      if (!copy || !result || next.suggestion === null || next.suggestion !== result.suggestion || doubt(next) > doubt(result)) return;
       try {
         await copyText(next.suggestion);
         toast.show(t("reflect.reviewCopied"), { variant: "success" });
@@ -66,7 +71,7 @@ export function ReflectionReview({ job, theme }: { job: InsightJob; theme: Plugi
   const meta = { color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 };
   const body = { color: theme.colors.foreground, fontSize: fontSize.body, lineHeight: 21 };
   return <View style={{ gap: space.sm }}>
-    {!open && result && result.status !== "current" ? <Banner theme={theme} tone="warning" message={description(result)} /> : null}
+    {!open && result && !result.suggestion ? <Banner theme={theme} tone="warning" message={description(result)} /> : null}
     <Button theme={theme} icon="ScanLine" testID="reflect-review" label={t("reflect.reviewButton")} onPress={() => void check(false)} />
     <Sheet title={t("reflect.reviewTitle")} open={open} onClose={close}>
       <View style={{ gap: space.xs }}>
@@ -80,8 +85,8 @@ export function ReflectionReview({ job, theme }: { job: InsightJob; theme: Plugi
           <Banner theme={theme} tone={result.status === "current" ? "success" : "warning"} message={description(result)} />
           <Text selectable style={meta}>{t("reflect.reviewCheckedAt", { time: result.checkedAt })}{"\n"}
             {t("reflect.activeTurn")} · {result.activeTurnId ?? t("reflect.unknown")}
-            {result.evidenceRef ? "\n" + result.evidenceRef : ""}</Text>
-          {result.status === "current" ? <>
+            {result.evidenceRef ? "\n" + (result.status === "moved" ? t("reflect.reviewFirstStep") + " · " : "") + result.evidenceRef : ""}</Text>
+          {result.suggestion ? <>
             <Text testID="reflect-preview" style={[body, { backgroundColor: theme.colors.surface2, padding: space.md, borderRadius: radius.md }]}>{result.suggestion}</Text>
             <Banner theme={theme} tone="warning" message={t("reflect.reviewBoundary")} />
             <Button theme={theme} variant="primary" icon="Copy" testID="reflect-copy" label={t("reflect.reviewCopy")} onPress={() => void check(true)} />

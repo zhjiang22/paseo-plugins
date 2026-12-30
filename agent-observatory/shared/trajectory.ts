@@ -34,8 +34,11 @@ export type TrajectoryRow = z.infer<typeof trajectoryRowSchema> & {
   hasOutput?: true;
   /** Reflect only. Fingerprint of the masked evidence before variable excerpt budgets. */
   summaryHash?: string;
-  /** Local recheck only. Never infer a tool invocation by parsing untrusted output. */
-  operation?: { kind: "shell" | "read"; target: string; identity?: string; exitCode?: number };
+  /**
+   * Local recheck only, never stored or sent. `call`: a hash of what the call asked for. `folder`: where it ran, "" when that makes no
+   * difference, null when the provider does not say. Never infer a tool invocation by parsing untrusted output.
+   */
+  operation?: { kind: string; target: string; call: string; folder: string | null; exitCode?: number };
 };
 export const reflectionStateSchema = z.object({
   status: z.string().nullable(), activeTurnId: z.string().nullable(),
@@ -44,5 +47,5 @@ export const reflectionStateSchema = z.object({
 export type SessionTrajectory = Omit<z.infer<typeof sessionTrajectorySchema>, "rows"> & {
   rows: TrajectoryRow[];
   /** Server-only. Reserve instructions separately from the rolling evidence budget. */
-  reflection?: { state: z.infer<typeof reflectionStateSchema>; instructions: { ref: string; text: string; truncated: boolean }[] };
+  reflection?: { state: z.infer<typeof reflectionStateSchema>; instructions: { ref: string; text: string; truncated: boolean; summaryHash: string }[] };
 };

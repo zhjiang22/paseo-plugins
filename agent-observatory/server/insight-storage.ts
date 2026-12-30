@@ -8,6 +8,9 @@ import { excerptText } from "../shared/evidence";
 import { ensurePrivateDirectory } from "./paseo-home";
 
 export const MAX_SUCCESSFUL_REPORTS = 60;
+/** Reflections have a limit of their own, so that they never push out an ordinary report or status. Everything together stays under the 140 of the list and the index. */
+export const MAX_REFLECTIONS = 8;
+const MAX_REFLECTION_STATUSES = 2;
 export const MAX_REPORT_BYTES = 768 * 1024;
 export const MAX_REPORT_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_INDEX_BYTES = 8 * 1024 * 1024;
@@ -47,20 +50,17 @@ export function fitInsightReport(job: InsightJob): InsightJob {
 }
 /** Status noise has its own budget and can never evict a successful report. */
 export function retainInsightJobs(jobs: InsightJob[]): InsightJob[] {
-  let reports = 0, statuses = 0, totalBytes = 0;
+  let reports = 0, statuses = 0, totalBytes = 0, reflections = 0, reflectionStatuses = 0;
   const skips = new Set<string>();
   return [...jobs].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).filter(job => {
     if (active.has(job.status)) return true;
+    if (job.reviewer) return job.status === "completed" && job.report ? reflections++ < MAX_REFLECTIONS : reflectionStatuses++ < MAX_REFLECTION_STATUSES;
     if (job.status === "completed" && job.report) {
       const size = bytes({ version: 1, job });
       if (reports >= MAX_SUCCESSFUL_REPORTS || totalBytes + size > MAX_REPORT_TOTAL_BYTES) return false;
       reports++; totalBytes += size; return true;
     }
-    if (job.status === "skipped") {
-      const key = (job.reviewer ? "reflect/" : "analysis/") + job.agentId;
-      if (skips.has(key)) return false;
-      skips.add(key);
-    }
+    if (job.status === "skipped") { if (skips.has(job.agentId)) return false; skips.add(job.agentId); }
     return statuses++ < 60;
   });
 }

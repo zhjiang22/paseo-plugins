@@ -14,7 +14,7 @@ import { earlierWebRows } from "./web-evidence";
 import { telemetryDirectory } from "./telemetry";
 import { fitInsightReport, InsightStorage, retainInsightJobs, summarizeInsight, type InsightActivity, type InsightCooldown } from "./insight-storage";
 
-import { AUTO_RUNNER_LABEL, BUILTIN_INSIGHT_RUNNER, InsightRunnerRegistry, NO_RUNNER_ERROR, cleanupInsightAgents, grokPlan, runPaseoStructured } from "./insight-runner";
+import { AUTO_RUNNER_LABEL, BUILTIN_INSIGHT_RUNNER, InsightRunnerRegistry, NO_RUNNER_ERROR, cleanupInsightAgents, grokPlan, readReflectPins, runPaseoStructured } from "./insight-runner";
 import { isInsightAgent, isKnownInsightAgent, markInsightAgent } from "./insight-runner-lifecycle";
 import { turnRead } from "./lifecycle-hub";
 import { hookTimeline, isTurnStart, turnTimeline } from "./turn-timeline";
@@ -26,6 +26,11 @@ import { collectSuggestionContext, buildSuggestionPrompt, parseSuggestionText, s
 import { SuggestionStorage, retainSuggestionJobs } from "./insight-suggestions-storage";
 
 const ACTIVE = new Set<InsightJob["status"]>(["queued", "collecting", "analyzing"]);
+/** The turn an Agent is running, or null. A reflection is about that turn: once it has ended, its advice is never shown. */
+const runningTurn = (agent: PaseoAgent | null) => {
+  const { status, activeTurn } = (agent ?? {}) as { status?: string; activeTurn?: { turnId?: string } | null };
+  return status === "running" ? activeTurn?.turnId ?? null : null;
+};
 const defaults: InsightSettings = { autoEnabled: false, minTurns: 3, minTools: 3, cooldownHours: 6, runner: { kind: "auto" } };
 type ReportQueueEntry = { kind: "report"; id: string; paseo: PaseoApi; question?: string; mode: "full" | "incremental" | "reflect"; runner?: InsightRunner; reviewer?: ReflectChoice };
 /**
@@ -172,9 +177,9 @@ export class InsightManager {
   async reviewers(paseo: PaseoApi, agentId: string) {
     const agent = await this.agentSnapshot(paseo, agentId);
     if (!agent || isKnownInsightAgent(agentId) || agent.labels?.["observatory.role"] === "insight") throw new Error(t("reflect.unsafe"));
-    const choices = await this.registry(this.own ?? paseo).reflectReviewers(this.directory);
-    return { source: { provider: agent.provider, model: agent.model ?? null },
-      choices: choices.filter(route => route.workspaceId !== agent.workspaceId) };
+    const found = await this.registry(this.own ?? paseo).reflectReviewers(this.directory);
+    const choices = found.choices.filter(route => route.workspaceId !== agent.workspaceId);
+    return { source: { provider: agent.provider, model: agent.model ?? null }, choices, problem: choices.length ? null : found.problem ?? "workspace" as const };
   }
   /** The built-in Grok option carries the saved model and effort when it is the configured runner, so picking it keeps them. */
   async runners(paseo: PaseoApi) {
@@ -251,8 +256,8 @@ export class InsightManager {
     const relevant = this.jobs.filter(job => !agentId || job.agentId === agentId);
     const due = [...this.autoDue].filter(([id]) => !agentId || id === agentId);
     // Together, so that a poll asks the daemon once even while its answer fails and is not kept.
-    const [runnerLabel, available] = await Promise.all([this.runnerLabel(), this.available()]);
-    const content = { settings: this.settings, runnerLabel, jobs: relevant.map(job => summarizeInsight(this.decorate(job))), persistenceError: this.storage.error ?? this.suggestionStorage.error, available,
+    const [runnerLabel, available, { pins }] = await Promise.all([this.runnerLabel(), this.available(), readReflectPins(this.directory)]);
+    const content = { settings: this.settings, runnerLabel, reflectReady: !!pins.length, jobs: relevant.map(job => summarizeInsight(this.decorate(job))), persistenceError: this.storage.error ?? this.suggestionStorage.error, available,
       activeCount: relevant.filter(job => ACTIVE.has(job.status)).length, nextScheduledAt: due.length ? new Date(Math.min(...due.map(([, at]) => at))).toISOString() : null };
     // A content revision (a 48-bit integer): turn activity of Agents without reports and other
     // scopes no longer resend the list, while any visible change still does.
@@ -294,12 +299,14 @@ export class InsightManager {
     await this.ready;
     if (mode === "reflect" ? trigger !== "manual" || !reviewer?.confirmed || runner : !!reviewer) throw new Error(t("reflect.unsafe"));
     if (reviewer && this.own && paseo !== this.own && !await this.workspaceUsable(paseo, reviewer.workspaceId)) throw new Error(t("reflect.unsafe"));
-    question = question?.trim() || undefined;
+    if (reviewer) question = question?.trim() || undefined;
     paseo = await this.jobClient(paseo, agentId);
     if (this.closed) throw new Error(t("serverInsights.m014"));
     if (trigger === "auto" && !this.settings.autoEnabled) throw new Error(t("serverInsights.m015"));
     this.attach(paseo);
-    const existing = this.jobs.find(job => job.agentId === agentId && ACTIVE.has(job.status));
+    // An automatic analysis waits its turn behind a reflection of the same session, as behind any other job. It is not lost.
+    const inTheWay = (job: InsightJob) => job.agentId === agentId && ACTIVE.has(job.status) && (trigger === "manual" || !job.reviewer);
+    const existing = this.jobs.find(inTheWay);
     if (existing) {
       if (existing.reviewer || reviewer) {
         const active = this.current?.entry?.id === existing.id ? this.current.entry : this.queue.find(item => item.id === existing.id);
@@ -320,12 +327,13 @@ export class InsightManager {
         return this.skip(agentId, t("serverInsights.m017", { value1: new Date(Date.parse(last.analyzedAt) + this.settings.cooldownHours * 3600000).toISOString() }));
     }
     if (!reviewer) await this.refreshBinary();
+    else if (!runningTurn(await this.agentSnapshot(paseo, agentId))) throw new Error(t("reflect.notRunning"));
     if (this.closed) throw new Error(t("serverInsights.m018"));
     if (trigger === "auto" && !this.settings.autoEnabled) throw new Error(t("serverInsights.m019"));
     const selection: InsightRunner = reviewer ? { kind: "provider", provider: reviewer.provider, model: reviewer.model, thinkingOptionId: reviewer.thinkingOptionId } : runner ?? this.settings.runner;
     if (selection.kind === "grok" && !this.binary) throw new Error(t("serverInsights.m020"));
     if (selection.kind === "auto" && !this.binary) await this.registry(paseo).resolve(selection).catch(error => { throw error instanceof Error && error.message === NO_RUNNER_ERROR ? error : new Error(t("serverInsights.m021", { NO_RUNNER_ERROR: NO_RUNNER_ERROR, value2: error instanceof Error ? error.message : String(error) })); });
-    if (this.jobs.some(job => job.agentId === agentId && ACTIVE.has(job.status))) return this.start(paseo, agentId, trigger, question, mode, runner, reviewer);
+    if (this.jobs.some(inTheWay)) return this.start(paseo, agentId, trigger, question, mode, runner, reviewer);
     if (this.queue.length >= 8) throw new Error(t("serverInsights.m022"));
     const job = this.newJob(agentId, trigger, selection);
     if (reviewer) { job.reviewer = reflectReviewerSchema.parse(reviewer); job.model = reviewer.model; job.effort = reviewer.thinkingOptionId; }
@@ -403,8 +411,10 @@ export class InsightManager {
             onSession: async runner => {
               markInsightAgent(runner.sessionAgentId!);
               this.update(job.id, { runner });
-              // Launching even an empty session may take time. Check for revocation before sending the only prompt.
-              if (reviewer) await registry.resolveReflection(this.directory, reviewer);
+              if (!reviewer) return;
+              // Launching even an empty session may take time. Check for revocation, and that the turn still runs, before sending the only prompt.
+              await registry.resolveReflection(this.directory, reviewer);
+              if (runningTurn(await this.agentSnapshot(entry.paseo, job.agentId)) !== trajectory.reflection!.state.activeTurnId) throw new Error(t("reflect.notRunning"));
             },
             onRetry: () => this.update(job.id, { stage: t("serverInsights.m031") }) });
           parsed = { ...result.value, usage: result.usage };
@@ -430,9 +440,12 @@ export class InsightManager {
           diagnosis.instructions = request.reviewInstructions;
         }
         const cited = new Set(diagnosis?.evidence ?? parsed.report.findings.flatMap(finding => finding.evidence));
+        // The last message may have been cut off in the middle, as a call may still have run.
+        const newest = trajectory.rows.at(-1)?.ref, unfinished = (row: TrajectoryRow) => row.toolStatus === "running" || row.kind === "assistant_message" && row.ref === newest;
         const evidence = request.evidence.filter(row => cited.has(row.ref)).slice(0, 80).map(row => ({
           ref: row.ref, at: row.at, kind: row.kind.slice(0, 100), toolName: row.toolName?.slice(0, 200) ?? null,
           text: excerptText(row.text, 2000).text, ...(reflect && row.summaryHash ? { summaryHash: row.summaryHash } : {}),
+          ...(reflect && unfinished(row) ? { unfinished: true as const } : {}),
         }));
         this.update(job.id, { status: "completed", stage: t("serverInsights.m037"), report: parsed.report, evidence, usage: parsed.usage, error: null, completedAt: this.iso() });
         if (reflect) continue;

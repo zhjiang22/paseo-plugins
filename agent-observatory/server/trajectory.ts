@@ -29,6 +29,10 @@ function dateOrNull(value: unknown): string | null {
 const WEB_RESULTS = { count: 10, title: 200, url: 300 };
 const FETCH_URL = 400;
 const normalized = (text: string) => text.replace(/\r\n?/g, "\n").normalize("NFC");
+/** Identifies a message by its masked text. Two texts that differ only where an excerpt was cut must not look alike. */
+const textFingerprint = (row: Pick<TimelineRow, "turnId" | "item">, text: string) => createHash("sha256").update(JSON.stringify([row.turnId, row.item.type, normalized(text)])).digest("hex");
+/** A row's reference without its end: a call that was still running keeps its start and gets a later end. */
+export const referenceStart = (ref: string) => ref.slice(0, ref.lastIndexOf("-"));
 /** Text from the web on one line, masked whole before it is cut, so that it cannot start an evidence line of its own. */
 function webLine(value: unknown, limit: number): { text: string; cut: boolean } {
   const line = redactSecrets(string(value)).replace(/[\s\p{Cc}]+/gu, " ").trim(), cut = line.length > limit;
@@ -45,7 +49,11 @@ function webLine(value: unknown, limit: number): { text: string; cut: boolean } 
  */
 export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) => number, reflect = false): { text: string; truncated: boolean; web?: WebRow; hasOutput?: true; summaryHash?: string } {
   const item = row.item;
-  if ((!reflect || item.type !== "tool_call") && typeof item.text === "string") return excerptText(redactSecrets(item.text), item.type === "reasoning" ? 1500 : 6000);
+  if ((!reflect || item.type !== "tool_call") && typeof item.text === "string") {
+    const text = redactSecrets(item.text), excerpt = excerptText(text, item.type === "reasoning" ? 1500 : 6000);
+    // An instruction is compared as a whole, before this cut and the shorter ones of the request and the report.
+    return reflect && item.type === "user_message" ? { ...excerpt, summaryHash: textFingerprint(row, text) } : excerpt;
+  }
   if ((!reflect || item.type !== "tool_call") && typeof item.message === "string") return excerptText(redactSecrets(item.message), 6000);
   // Attachment metadata, errors and other raw payloads cannot stand in for missing user instructions.
   if (reflect && item.type !== "tool_call") return { text: "", truncated: true };
@@ -63,7 +71,8 @@ export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) 
   };
   // Hash only the masked fields we summarize. A localized excerpt or a smaller report budget
   // must not change the identity of a citation, or conceal a changed result in the middle.
-  const digest = reflect ? createHash("sha256").update(JSON.stringify([row.turnId, item.type, reviewOperation(item)?.identity])) : undefined;
+  const { offset, limit: length } = object(item.detail), folder = reflect ? reviewOperation(item)?.folder : undefined;
+  const digest = reflect ? createHash("sha256").update(JSON.stringify([row.turnId, item.type, folder && redactSecrets(folder), offset, length])) : undefined;
   const lines: string[] = [];
   const add = (label: string, value: unknown, limit = 1200) => {
     if (value === undefined || value === null || value === "") return;
@@ -123,18 +132,16 @@ export function summarizeTrajectoryRow(row: TimelineRow, pageOf?: (url: string) 
 }
 function reviewOperation(item: TimelineRow["item"]): TrajectoryRow["operation"] {
   if (item.type !== "tool_call") return;
-  const detail = object(item.detail);
-  const kind = detail.type;
-  if (kind !== "shell" && kind !== "read") return;
-  const target = string(kind === "shell" ? detail.command : detail.filePath);
-  if (!target.trim() || target.length > 1400 || redactSecrets(target) !== target) return;
+  const detail = object(item.detail), command = string(detail.command), file = string(detail.filePath);
+  const request = [command, file, detail.url, detail.query, detail.input ?? item.input ?? item.arguments, detail.oldString, detail.newString];
+  if (!request.some(value => typeof value === "string" ? value.trim() : value)) return;
   // A host may be remote. Compare exact absolute paths without resolving them against the plugin's cwd.
   const cwd = string(detail.cwd);
   const absolute = (path: string) => /^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/.test(path) && !path.includes("\0");
-  const needsCwd = kind === "shell" || !absolute(target);
-  const identity = !needsCwd || (absolute(cwd) && redactSecrets(cwd) === cwd)
-    ? JSON.stringify([kind, string(item.name), target, needsCwd ? cwd : null, detail.offset, detail.limit]) : undefined;
-  return { kind, target, identity, ...(typeof detail.exitCode === "number" ? { exitCode: detail.exitCode } : {}) };
+  const needsCwd = !!command || !!file && !absolute(file);
+  return { kind: string(detail.type), target: command || file, folder: !needsCwd ? "" : absolute(cwd) ? cwd : null,
+    call: createHash("sha256").update(JSON.stringify([item.name, ...request, detail.offset, detail.limit])).digest("hex"),
+    ...(typeof detail.exitCode === "number" ? { exitCode: detail.exitCode } : {}) };
 }
 
 function mergePageRows(existing: TimelineRow[], incoming: TimelineRow[]): TimelineRow[] {
@@ -168,9 +175,8 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
   const reasons: string[] = [];
   const visited = new Set<string>();
   const reference = (row: TimelineRow) => `${agentId}:${row.epoch}:${row.seqStart}-${row.seqEnd}`;
-  // Only historical citations checked by fingerprint can safely use a shorter excerpt.
-  const relevant = (row: TimelineRow) => !recheck || row.seqEnd > recheck.reviewedThrough
-    || (recheck.required.has(reference(row)) && !recheck.fingerprinted.has(reference(row)));
+  // A recheck compares fingerprints: only a saved row without one needs its whole text. New rows are counted, not compared.
+  const relevant = (row: TimelineRow) => !recheck || recheck.required.has(reference(row)) && !recheck.fingerprinted.has(reference(row));
   // Pages are told apart by the exact URL Paseo recorded, masked or cut in the text or not. The URLs end with this read.
   const urls = new Map<string, number>(), pageOf = (url: string) => urls.get(url) ?? (urls.set(url, urls.size + 1), urls.size);
   for (;;) {
@@ -235,7 +241,10 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
       if (!options.reflect || goal || !page.hasOlder || direction === "after") break;
     }
     // Rechecks start at the live tail. Stop once every saved instruction and citation is in view.
-    if (recheck && [...recheck.required].every(ref => rows.some(row => reference(row) === ref))) break;
+    if (recheck) {
+      const inView = new Set(rows.map(row => referenceStart(reference(row))));
+      if ([...recheck.required].every(ref => inView.has(referenceStart(ref)))) break;
+    }
     const nextCursor = direction === "after" ? page.endCursor : page.startCursor;
     if (!(direction === "after" ? hasNewer : hasOlder) || !nextCursor || !page.rows.length) break;
     const nextKey = `${nextCursor.epoch}:${nextCursor.seq}`;
@@ -254,7 +263,7 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
     const users = rows.filter(row => row.item.type === "user_message");
     for (const row of new Set([...(!hasOlder && users.length ? [users[0]] : []), ...users.slice(-2)])) {
       const cut = excerptText(string(row.item.text).trim(), 3000);
-      instructions.push({ ref: reference(row), text: cut.text, truncated: !!row.item.truncated || cut.truncated });
+      instructions.push({ ref: reference(row), text: cut.text, truncated: !!row.item.truncated || cut.truncated, summaryHash: string(row.item.summaryHash) });
     }
   }
   const evidence: TrajectoryRow[] = [];
@@ -275,8 +284,7 @@ export async function fetchTrajectory(paseo: PaseoApi, agentId: string, options:
       seqStart: row.seqStart, seqEnd: row.seqEnd, at: dateOrNull(row.timestamp), turnId: row.turnId ?? null,
       kind: row.item.type, text, toolName: row.item.type === "tool_call" ? textOrNull(row.item.name) : null,
       toolStatus: row.item.type === "tool_call" ? textOrNull(row.item.status) : null,
-      ...(options.reflect ? { summaryHash: string(row.item.summaryHash) ||
-        createHash("sha256").update(JSON.stringify([row.turnId, row.item.type, normalized(string(row.item.text))])).digest("hex") } : {}),
+      ...(options.reflect ? { summaryHash: string(row.item.summaryHash) || textFingerprint(row, string(row.item.text)) } : {}),
       ...(row.item.hasOutput ? { hasOutput: true } : {}),
       ...(row.item.operation ? { operation: row.item.operation as TrajectoryRow["operation"] } : {}),
       ...(row.item.web ? { web: row.item.web as WebRow } : {}) });

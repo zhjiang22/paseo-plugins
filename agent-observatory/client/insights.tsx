@@ -1,13 +1,13 @@
 import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, AppState, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { FlatList, Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { cancelInsight, getInsightReport, listInsightJobs, setFindingFeedback, startInsight, hasReflectionAdvice, defaultReflectReviewer, listReflectReviewers, sameReflectReviewer, type ReflectReviewer, type ReflectChoice, type EvidenceTarget, type FindingFeedback, type FindingWeb, type InsightEvidence, type InsightJob, type InsightJobSummary, type InsightListState, type InsightReport, type InsightRunner } from "../shared/insights";
+import { cancelInsight, getInsightReport, listInsightJobs, setFindingFeedback, startInsight, hasReflectionAdvice, defaultReflectReviewer, listReflectReviewers, sameReflectReviewer, type ReflectProblem, type ReflectReviewer, type ReflectChoice, type EvidenceTarget, type FindingFeedback, type FindingWeb, type InsightEvidence, type InsightJob, type InsightJobSummary, type InsightListState, type InsightReport, type InsightRunner } from "../shared/insights";
 import { formatTokens, normalizeAgent, type AgentRecord } from "../shared/model";
 import { ActionMenu, Badge, Banner, Button, Chip, EmptyState, IconButton, MetaLine, Row, SearchField, Segmented, Sheet, Skeleton, SplitView, StatusDot, TextField, Toolbar, fontSize, hairline, hue, radius, relativeTime, space, toneColor, type MenuAction, type Tone } from "./kit";
 import { PaneLabel, StateDot, monoFont } from "./ui";
@@ -239,6 +239,11 @@ function ListSection({ theme, title, items }: { theme: PluginTheme; title: strin
   </View>;
 }
 
+/** The daemon says a turn is running, also while it waits for an approval. The server asks again before it starts anything. */
+const canReflect = (agent: AgentRecord) => agent.rawStatus === "running" && !agent.archivedAt;
+const reflectProblems: Record<ReflectProblem, string> = { get missing() { return t("reflect.unconfigured"); }, get unreadable() { return t("reflect.fileUnreadable"); }, get permissions() { return t("reflect.filePermissions"); },
+  get size() { return t("reflect.fileSize"); }, get json() { return t("reflect.fileJson"); }, get entries() { return t("reflect.fileEntries"); }, get duplicate() { return t("reflect.fileDuplicate"); },
+  get accounts() { return t("reflect.fileAccounts"); }, get ineligible() { return t("reflect.fileIneligible"); }, get workspace() { return t("reflect.fileWorkspace"); } };
 function ReflectSheet({ agent, theme, busy, onClose, onStart }: {
   agent: AgentRecord; theme: PluginTheme; busy: boolean; onClose: () => void; onStart: (reviewer: ReflectChoice, question?: string) => void;
 }) {
@@ -247,7 +252,7 @@ function ReflectSheet({ agent, theme, busy, onClose, onStart }: {
     gcTime: 0, retry: false, refetchOnWindowFocus: false });
   const [picked, setPicked] = useState<ReflectReviewer | null>(null), [question, setQuestion] = useState("");
   const match = data && defaultReflectReviewer(data.source, data.choices);
-  const overLimit = question.length > 2000;
+  const overLimit = question.length > 2000, running = canReflect(agent);
   const selected = picked ? data?.choices.find(item => sameReflectReviewer(item, picked)) : match;
   const text = { color: theme.colors.foreground, fontSize: fontSize.body, lineHeight: 20 };
   return <Sheet title={t("reflect.button")} open onClose={onClose}>
@@ -255,7 +260,10 @@ function ReflectSheet({ agent, theme, busy, onClose, onStart }: {
       <Text selectable style={[text, { fontWeight: "600" }]}>{agent.title}</Text>
       {data ? <Text selectable style={text}>{agent.id}{"\n"}{data.source.provider} · {data.source.model ?? t("reflect.unknown")}</Text> : null}
       {isPending ? <Skeleton theme={theme} rows={2} /> : error ? <Banner theme={theme} tone="danger" message={error.message} />
-        : !data?.choices.length ? <Banner theme={theme} tone="warning" message={t("reflect.unconfigured")} /> : <>
+        : !data?.choices.length ? <>
+          <Banner theme={theme} tone="warning" message={reflectProblems[data?.problem ?? "missing"]} />
+          <Text testID="reflect-setup" selectable style={text}>{t("reflect.setup")}</Text>
+        </> : <>
           <PaneLabel theme={theme}>{t("reflect.choose")}</PaneLabel>
           {!match && !picked ? <Text style={text}>{t("reflect.noMatch")}</Text> : null}
           {data.choices.map(item => <Row key={item.provider + "/" + item.model} theme={theme} title={item.model} selected={item === selected}
@@ -264,9 +272,9 @@ function ReflectSheet({ agent, theme, busy, onClose, onStart }: {
           </Row>)}
           <TextField theme={theme} label={t("reflect.question")} value={question} onChangeText={setQuestion} hint={question.length > 1600 ? question.length + " / 2000" : undefined}
             multiline minHeight={68} placeholder={t("reflect.placeholder")} />
-          <Banner theme={theme} tone="warning" message={[selected && selected !== match ? t("reflect.sensitive") : "", t("reflect.boundary")].filter(Boolean).join(" ")} />
-          <Button theme={theme} testID="reflect-confirm" variant="primary" label={t("reflect.confirm")} disabled={!selected || busy || overLimit}
-            onPress={() => { if (selected && !busy && !overLimit) onStart({ ...selected, confirmed: true, source: data.source }, question.trim() || undefined); }} />
+          <Banner theme={theme} tone="warning" message={running ? [selected && selected !== match ? t("reflect.sensitive") : "", t("reflect.boundary")].filter(Boolean).join(" ") : t("reflect.notRunning")} />
+          <Button theme={theme} testID="reflect-confirm" variant="primary" label={t("reflect.confirm")} disabled={!selected || busy || overLimit || !running}
+            onPress={() => { if (selected && !busy && !overLimit && running) onStart({ ...selected, confirmed: true, source: data.source }, question.trim() || undefined); }} />
         </>}
     </View>
   </Sheet>;
@@ -349,20 +357,35 @@ function Report({ theme, job, onFeedback, feedbackPending, onOpenEvidence, onSen
   </View>;
 }
 
+/** An attempt that ended without a report, and why. */
+function AttemptNote({ theme, job, label, action }: { theme: PluginTheme; job: InsightJobSummary; label: string; action?: ReactNode }) {
+  return <View style={{ gap: space.sm, padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: theme.colors.border }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}><StateDot theme={theme} tone={jobTone(job)} /><Text style={{ flex: 1, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{label}</Text>
+      {action}</View>
+    <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize.small, lineHeight: 20 }}>{job.error || (job.status === "skipped" ? job.stage || job.eligibility?.reason : job.stage) || job.eligibility?.reason}</Text>
+    {job.eligibility ? <MetaLine theme={theme} parts={[t("coreInsights.detectedConversationTurnsToolCalls", { value1: job.eligibility.turnCount, value2: job.eligibility.toolCount })]} /> : null}
+  </View>;
+}
+
 export function InsightsPanel({ agent, theme, navigation, initialJobId, onOpenEvidence, showAutoSetting = true }: { agent: AgentRecord; theme: PluginTheme; compact: boolean; navigation?: PluginSurfaceProps["navigation"]; initialJobId?: string; onOpenEvidence?: (target: EvidenceTarget) => void; showAutoSetting?: boolean }) {
   const { query, startJob, cancelJob } = useInsights(agent.id);
   const toast = useToast();
   const [selectedId, setSelectedId] = useState<string | null>(initialJobId ?? null);
   useEffect(() => { setSelectedId(initialJobId ?? null); }, [agent.id, initialJobId]);
   const jobs = useMemo(() => [...(query.data?.jobs ?? [])].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)), [query.data]);
-  const explicit = jobs.find(item => item.id === selectedId);
-  const attempt = explicit ?? jobs[0];
-  const reflecting = !!attempt?.reviewer;
-  const selectedReport = attempt?.reportAvailable ? attempt : reflecting || selectedId && !explicit ? undefined
-    : jobs.find(item => !item.reviewer && item.status === "completed" && item.reportAvailable);
+  const chosen = jobs.find(item => item.id === selectedId);
+  // A reflection, once it has ended, only takes the place of the report on screen: when it is the chosen job, or none is and it is the
+  // newest. All of ordinary analysis goes by the ordinary jobs alone, whichever report is shown.
+  const shown = chosen ?? jobs[0], reflection = shown?.reviewer && !busyStatuses.includes(shown.status) ? shown : undefined;
+  const ordinary = jobs.filter(item => !item.reviewer), reflections = jobs.filter(item => item.reviewer);
+  const explicit = chosen?.reviewer ? undefined : chosen;
+  const latestReport = explicit?.reportAvailable ? explicit : ordinary.find(item => item.status === "completed" && item.reportAvailable);
+  const selectedReport = !reflection ? latestReport : reflection.reportAvailable ? reflection : undefined;
   const detail = useInsightReport(selectedReport);
   let job = detail.job;
-  if (!reflecting && job?.source && agent.lastUserMessageAt && Date.parse(agent.lastUserMessageAt) > Date.parse(job.source.capturedAt) && job.freshness?.state !== "new_activity") job = { ...job, freshness: { state: "new_activity", newTurns: null, latestTurnAt: agent.lastUserMessageAt } };
+  if (!reflection && job?.source && agent.lastUserMessageAt && Date.parse(agent.lastUserMessageAt) > Date.parse(job.source.capturedAt) && job.freshness?.state !== "new_activity") job = { ...job, freshness: { state: "new_activity", newTurns: null, latestTurnAt: agent.lastUserMessageAt } };
+  const attempt = explicit && !explicit.reportAvailable ? explicit : ordinary[0];
+  const analyzed = reflection ? !!latestReport : !!job;
   const [reflectId, setReflectId] = useState<string | null>(null);
   const active = jobs.find(item => busyStatuses.includes(item.status));
   const mutationError = startJob.error ?? cancelJob.error;
@@ -372,19 +395,19 @@ export function InsightsPanel({ agent, theme, navigation, initialJobId, onOpenEv
   const [menuOpen, setMenuOpen] = useState(false), [pickOpen, setPickOpen] = useState(false);
   const [sendFinding, setSendFinding] = useState<InsightReport["findings"][number] | null>(null);
   // Findings sent to this Agent through the ledger: queued for the end of its turn, waiting for the user, or just out.
-  const deferred = useDeferredQueue(agent.id, !reflecting);
-  const chooseLabel = reflecting ? t("reflect.ordinary") : t("coreInsights.analyzeWithAnotherModel");
+  const deferred = useDeferredQueue(agent.id);
+  const reflectReady = !!query.data?.reflectReady, reflectNow = reflectReady && canReflect(agent);
   const menu: MenuAction[] = [
-    { key: "runner", label: chooseLabel, icon: "Shuffle", hint: t("coreInsights.appliesOnlyThisTimeDoesNotChange"), disabled: busy, onPress: () => setPickOpen(true) },
-    ...(selectedReport && !reflecting ? [{ key: "full", label: t("coreInsights.fullRecap"), icon: "ScanLine", hint: t("coreInsights.rereadTheFullTraceAndEstablishA"), disabled: busy, onPress: () => start("full") }] : []),
+    { key: "runner", label: t("coreInsights.analyzeWithAnotherModel"), icon: "Shuffle", hint: t("coreInsights.appliesOnlyThisTimeDoesNotChange"), disabled: busy, onPress: () => setPickOpen(true) },
+    ...(latestReport ? [{ key: "full", label: t("coreInsights.fullRecap"), icon: "ScanLine", hint: t("coreInsights.rereadTheFullTraceAndEstablishA"), disabled: busy, onPress: () => start("full") }] : []),
+    ...(query.data && !reflectNow ? [{ key: "reflect", label: t("reflect.button"), icon: "ScanLine", hint: reflectReady ? t("reflect.notRunning") : t("reflect.setupHint"), disabled: reflectReady, onPress: () => setReflectId(agent.id) }] : []),
     { key: "refresh", label: t("coreInsights.refreshAnalysis"), icon: "RefreshCw", disabled: query.isFetching, onPress: () => { void query.refetch(); } },
   ];
   return <View testID="insights-panel" style={{ gap: space.lg }}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-      {!reflecting ? <Button theme={theme} variant="primary" icon="Sparkles" label={startJob.isPending ? t("coreInsights.starting") : active ? t("coreInsights.analysisInProgress") : job ? t("coreInsights.analyzeAgain") : t("coreInsights.analyzeCurrentAgent")} onPress={() => start()} disabled={busy || unavailable || !query.data} /> : null}
-      <Button theme={theme} variant={reflecting ? "primary" : "secondary"} testID="reflect-open" icon="ScanLine" label={t("reflect.button")} disabled={busy || !query.data}
-        onPress={() => setReflectId(agent.id)} />
-      {selectedReport && !reflecting ? <Button theme={theme} label={t("coreInsights.incrementalFollowUp")} icon="GitCompare" onPress={() => start("incremental")} disabled={busy} /> : null}
+      <Button theme={theme} variant="primary" icon="Sparkles" label={startJob.isPending ? t("coreInsights.starting") : active ? t("coreInsights.analysisInProgress") : analyzed ? t("coreInsights.analyzeAgain") : t("coreInsights.analyzeCurrentAgent")} onPress={() => start()} disabled={busy || unavailable || !query.data} />
+      {reflectNow ? <Button theme={theme} testID="reflect-open" icon="ScanLine" label={t("reflect.button")} disabled={busy} onPress={() => setReflectId(agent.id)} /> : null}
+      {latestReport ? <Button theme={theme} label={t("coreInsights.incrementalFollowUp")} icon="GitCompare" onPress={() => start("incremental")} disabled={busy} /> : null}
       <IconButton theme={theme} icon="Ellipsis" label={t("coreInsights.moreAnalysisActions")} onPress={() => setMenuOpen(true)} />
     </View>
     {reflectId === agent.id ? <ReflectSheet key={agent.id} theme={theme} agent={agent} busy={busy} onClose={() => setReflectId(null)}
@@ -392,30 +415,27 @@ export function InsightsPanel({ agent, theme, navigation, initialJobId, onOpenEv
         setReflectId(null);
         startJob.mutate({ id: agent.id, mode: "reflect", reviewer, question }, { onSuccess: created => setSelectedId(created.id) });
       }} /> : null}
-    {!reflecting && query.data?.runnerLabel ? <MetaLine theme={theme} parts={[t("coreInsights.analyzedBy", { value1: query.data.runnerLabel }), t("coreInsights.chooseAnotherModelForThisAnalysisUnder")]} /> : null}
+    {query.data?.runnerLabel ? <MetaLine theme={theme} parts={[t("coreInsights.analyzedBy", { value1: query.data.runnerLabel }), t("coreInsights.chooseAnotherModelForThisAnalysisUnder")]} /> : null}
     <ActionMenu theme={theme} title={t("coreInsights.moreAnalysisActions")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menu} />
-    <InsightSettingsSheet theme={theme} open={pickOpen} onClose={() => setPickOpen(false)} settings={query.data?.settings} pick={{ title: chooseLabel, onPick: runner => start(selectedReport && !reflecting ? "incremental" : "full", runner) }} />
-    {!reflecting ? <SendToAgentSheet theme={theme} open={!!sendFinding} onClose={() => setSendFinding(null)} agentId={agent.id} agentTitle={agent.title} finding={sendFinding} /> : null}
-    {unavailable && !reflecting ? <Banner theme={theme} tone="warning" message={t("coreInsights.theCurrentAnalysisModelIsUnavailableChoose", { value1: query.data?.runnerLabel ?? t("coreInsights.analysisModel") })} /> : null}
+    <InsightSettingsSheet theme={theme} open={pickOpen} onClose={() => setPickOpen(false)} settings={query.data?.settings} pick={{ title: t("coreInsights.analyzeWithAnotherModel"), onPick: runner => start(latestReport ? "incremental" : "full", runner) }} />
+    <SendToAgentSheet theme={theme} open={!!sendFinding} onClose={() => setSendFinding(null)} agentId={agent.id} agentTitle={agent.title} finding={sendFinding} />
+    {unavailable ? <Banner theme={theme} tone="warning" message={t("coreInsights.theCurrentAnalysisModelIsUnavailableChoose", { value1: query.data?.runnerLabel ?? t("coreInsights.analysisModel") })} /> : null}
     {query.error ? <Banner theme={theme} tone="danger" message={t("coreInsights.couldNotLoadAnalysisStatus", { value1: query.error.message })} action={{ label: t("coreInsights.retry"), onPress: () => void query.refetch() }} /> : null}
     {query.data?.persistenceError ? <Banner theme={theme} tone="warning" message={query.data.persistenceError} /> : null}
     {mutationError ? <Banner theme={theme} tone="danger" message={mutationError.message} /> : null}
     {detail.query.error ? <Banner theme={theme} tone="danger" message={t("coreInsights.couldNotLoadReport", { value1: detail.query.error.message })} /> : null}
     {detail.updateFeedback.error ? <Banner theme={theme} tone="danger" message={t("coreInsights.couldNotSaveFeedback", { value1: detail.updateFeedback.error.message })} /> : null}
     {active ? <JobProgress theme={theme} job={active} cancelPending={cancelJob.isPending} onCancel={() => cancelJob.mutate(active.id)} /> : null}
-    {jobs.length > 1 ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>{jobs.slice(0, 8).map(item => <Chip key={item.id} theme={theme} tone={jobTone(item)} label={t("coreInsights.reportHistory", { state: (item.reviewer ? t("reflect.button") + " · " : "") + stateNames[item.status], time: new Date(item.createdAt).toLocaleTimeString(currentLanguage(), { hour: "2-digit", minute: "2-digit", hour12: false }) })} selected={(job?.id ?? attempt?.id) === item.id} onPress={() => setSelectedId(item.id)} />)}</View> : null}
-    {attempt && !busyStatuses.includes(attempt.status) && attempt.status !== "completed" ? <View style={{ gap: space.sm, padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: theme.colors.border }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}><StateDot theme={theme} tone={jobTone(attempt)} /><Text style={{ flex: 1, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{stateNames[attempt.status]}</Text>
-        {!reflecting && (attempt.status === "failed" || attempt.status === "canceled") ? <Button theme={theme} label={t("coreInsights.retryAnalysis")} icon="RefreshCw" size="sm" onPress={() => start()} disabled={busy || unavailable} /> : null}</View>
-      <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize.small, lineHeight: 20 }}>{attempt.error || (attempt.status === "skipped" ? attempt.stage || attempt.eligibility?.reason : attempt.stage) || attempt.eligibility?.reason}</Text>
-      {attempt.eligibility ? <MetaLine theme={theme} parts={[t("coreInsights.detectedConversationTurnsToolCalls", { value1: attempt.eligibility.turnCount, value2: attempt.eligibility.toolCount })]} /> : null}
-    </View> : null}
-    {!reflecting && attempt?.nextAutoAt && Date.parse(attempt.nextAutoAt) > Date.now() ? <MetaLine theme={theme} parts={[t("coreInsights.automaticAnalysisCooldownUntil", { value1: new Date(attempt.nextAutoAt).toLocaleString(currentLanguage(), { hour12: false }) }), t("coreInsights.manualRecapIsStillAvailable")]} /> : null}
+    {jobs.length > 1 ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>{jobs.filter(item => item.reviewer ? reflections.indexOf(item) < 4 : ordinary.indexOf(item) < 8).map(item => <Chip key={item.id} theme={theme} tone={jobTone(item)} label={t("coreInsights.reportHistory", { state: (item.reviewer ? t("reflect.button") + " · " : "") + stateNames[item.status], time: new Date(item.createdAt).toLocaleTimeString(currentLanguage(), { hour: "2-digit", minute: "2-digit", hour12: false }) })} selected={(job?.id ?? reflection?.id ?? attempt?.id) === item.id} onPress={() => setSelectedId(item.id)} />)}</View> : null}
+    {attempt && !busyStatuses.includes(attempt.status) && attempt.status !== "completed" ? <AttemptNote theme={theme} job={attempt} label={stateNames[attempt.status]}
+      action={attempt.status === "failed" || attempt.status === "canceled" ? <Button theme={theme} label={t("coreInsights.retryAnalysis")} icon="RefreshCw" size="sm" onPress={() => start()} disabled={busy || unavailable} /> : null} /> : null}
+    {reflection && !reflection.reportAvailable ? <AttemptNote theme={theme} job={reflection} label={t("reflect.button") + " · " + stateNames[reflection.status]} /> : null}
+    {attempt?.nextAutoAt && Date.parse(attempt.nextAutoAt) > Date.now() ? <MetaLine theme={theme} parts={[t("coreInsights.automaticAnalysisCooldownUntil", { value1: new Date(attempt.nextAutoAt).toLocaleString(currentLanguage(), { hour12: false }) }), t("coreInsights.manualRecapIsStillAvailable")]} /> : null}
     {selectedReport && detail.query.isPending ? <Skeleton theme={theme} rows={3} /> : null}
     {/* Findings sent from another report (or under a title since changed): beside the report, as their own findings' are beside them. */}
-    {!reflecting ? <DeferredList theme={theme} queue={deferred} only={view => isFindingMessage(view) && !job?.report?.findings.some(finding => findingSource(finding) === view.source)} /> : null}
+    <DeferredList theme={theme} queue={deferred} only={view => isFindingMessage(view) && !job?.report?.findings.some(finding => findingSource(finding) === view.source)} />
     {job?.report ? <Report key={job.id} queue={deferred} theme={theme} job={job} onFeedback={(findingId, status) => detail.updateFeedback.mutate({ findingId, status })} feedbackPending={detail.updateFeedback.isPending} onOpenEvidence={onOpenEvidence}
-      onSend={reflecting || agent.archivedAt ? undefined : setSendFinding} onOpenSession={navigation ? agentId => { try { navigation.openAgent({ agentId }); } catch (error) { toast.error(error instanceof Error ? error.message : t("coreInsights.couldNotOpenSession")); } } : undefined} /> : null}
+      onSend={agent.archivedAt ? undefined : setSendFinding} onOpenSession={navigation ? agentId => { try { navigation.openAgent({ agentId }); } catch (error) { toast.error(error instanceof Error ? error.message : t("coreInsights.couldNotOpenSession")); } } : undefined} /> : null}
     {!jobs.length && !query.isPending ? <EmptyState theme={theme} icon="Sparkles" title={t("coreInsights.noAnalysisReportsYet")} message={t("coreInsights.analysisSendsExcerptsFromThisSessionS")} /> : null}
     {query.isPending ? <Skeleton theme={theme} rows={2} /> : null}
     {navigation && job?.report ? <View style={{ alignItems: "flex-start", marginLeft: -space.sm }}><Button theme={theme} label={t("coreInsights.returnToTheSessionToViewOriginal")} icon="ArrowUpRight" variant="ghost" size="sm" onPress={() => { try { navigation.openAgent({ agentId: agent.id }); } catch (error) { toast.error(error instanceof Error ? error.message : t("coreInsights.couldNotOpenSession")); } }} /></View> : null}

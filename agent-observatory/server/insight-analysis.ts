@@ -84,7 +84,8 @@ export function assessTrajectory(trajectory: SessionTrajectory, trigger: "manual
     const current = trajectory.rows.find(row => row.ref === goal?.ref);
     const missing = !goal?.text || !current || trajectory.coverage.hasNewer || trajectory.coverage.gap;
     const execution = trajectory.rows.some(row => isExecutionAfter(row, current));
-    const reason = missing ? t("reflect.missingGoal") : !execution ? t("reflect.missingTool") : null;
+    const { status, activeTurnId } = trajectory.reflection?.state ?? {};
+    const reason = status !== "running" || !activeTurnId ? t("reflect.notRunning") : missing ? t("reflect.missingGoal") : !execution ? t("reflect.missingTool") : null;
     if (reason) return { eligible: false, turnCount, toolCount, reason };
   }
   const turnsNeeded = trigger === "reflect" ? 1 : trigger === "manual" ? 2 : minimumTurns;
@@ -180,7 +181,7 @@ export function buildAnalysisRequest(trajectory: SessionTrajectory, question?: s
       return { ...row, text: excerpt.text };
     });
     const data = { ...(reflect ? {
-      agentId: trajectory.agent.id, capturedAt: trajectory.capturedAt, state: trajectory.reflection!.state, instructions: reviewInstructions,
+      agentId: trajectory.agent.id, capturedAt: trajectory.capturedAt, state: trajectory.reflection!.state, instructions: reviewInstructions!.map(({ ref, text, truncated }) => ({ ref, text, truncated })),
       question: question ? redactSecrets(question).slice(0, 2000) : null,
       coverage: { ...trajectory.coverage, reason: undefined }, counts: trajectory.counts,
     } : { agent: safeMetadata(trajectory.agent), project: safeMetadata(trajectory.project), capturedAt: trajectory.capturedAt,

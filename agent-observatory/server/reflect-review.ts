@@ -1,22 +1,33 @@
 import { hasReflectionAdvice, type InsightJob, type ReflectionCheck } from "../shared/insights";
 import type { SessionTrajectory, TrajectoryRow } from "../shared/trajectory";
 import type { PaseoApi } from "./paseo-types";
-import { fetchTrajectory } from "./trajectory";
+import { fetchTrajectory, referenceStart } from "./trajectory";
 
-function succeeded(row: TrajectoryRow) {
-  const op = row.operation;
-  return row.toolStatus === "completed" && !!op && (op.exitCode === 0 || (op.kind === "read" && op.exitCode === undefined));
-}
+const failed = (row: TrajectoryRow) => row.toolStatus === "failed" || !!row.operation?.exitCode;
 
 function separateRead(row: TrajectoryRow, failures: TrajectoryRow[]) {
   // Only a completed read of a distinct file can be set aside. A rename, edit or shell command is ambiguous.
-  if (row.operation?.kind !== "read" || !succeeded(row) || !failures.length) return false;
+  if (row.operation?.kind !== "read" || row.toolStatus !== "completed" || row.operation.exitCode || !failures.length) return false;
   const stem = (path: string) => path.split(/[\\/]/).at(-1)?.split(".")[0]?.toLowerCase();
   const name = stem(row.operation.target);
-  return !!name && failures.every(failed => {
-    const op = failed.operation;
+  return !!name && failures.every(failure => {
+    const op = failure.operation;
     return op?.kind === "read" && !!stem(op.target) && stem(op.target) !== name;
   });
+}
+
+/**
+ * Whether `later` is the call that failed in `failure`, now working. "unsure": the same call, but the provider does not say where one
+ * of them ran (Claude Code and ACP agents) or how the later one ended. In a folder known to be another one it is another check.
+ */
+function recovery(failure: TrajectoryRow, later: TrajectoryRow): "yes" | "unsure" | null {
+  const before = failure.operation, after = later.operation;
+  if (!before || !after || before.call !== after.call || later.seqStart <= failure.seqEnd || later.toolStatus !== "completed" || after.exitCode) return null;
+  const known = before.folder !== null && after.folder !== null;
+  if (known && before.folder !== after.folder) return null;
+  // Claude Code records no exit codes: its "failed" and "completed" tell. A code that is missing only now tells nothing.
+  const ended = after.exitCode === 0 || after.kind !== "shell" || before.exitCode === undefined;
+  return known && ended ? "yes" : "unsure";
 }
 
 /** Read through the caller, without an execution client, a model request, or a queue entry. */
@@ -24,9 +35,9 @@ export async function reviewReflection(paseo: PaseoApi, job: InsightJob, timeout
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const advice = job.report?.reflection;
-    const required = new Set([...(advice?.evidence ?? []), ...(advice?.instructions ?? []).map(item => item.ref)]);
-    const fingerprinted = new Set(job.evidence?.filter(row => row.summaryHash).map(row => row.ref));
+    const advice = job.report?.reflection, instructions = advice?.instructions ?? [];
+    const required = new Set([...(advice?.evidence ?? []), ...instructions.map(item => item.ref)]);
+    const fingerprinted = new Set([...(job.evidence ?? []), ...instructions].filter(row => row.summaryHash).map(row => row.ref));
     const current = await fetchTrajectory(paseo, job.agentId, {
       reflect: { reviewedThrough: job.source?.endSeq ?? 0, capturedAt: job.source?.capturedAt ?? job.createdAt, required, fingerprinted },
       signal: controller.signal,
@@ -38,6 +49,11 @@ export async function reviewReflection(paseo: PaseoApi, job: InsightJob, timeout
   } finally { clearTimeout(timer); }
 }
 
+/**
+ * The advice is withheld once its premise is gone or cannot be checked: the turn ended or changed, the goal changed, a cited failure
+ * works now, or the cited evidence is not what it was. Anything else the session did since only makes it `moved`: a running session
+ * always moves on while it is being reviewed, so the reader gets the advice with a warning and decides.
+ */
 function compare(job: InsightJob, current: SessionTrajectory): ReflectionCheck {
   const { id: jobId, agentId, source } = job;
   const advice = job.report?.reflection;
@@ -53,47 +69,47 @@ function compare(job: InsightJob, current: SessionTrajectory): ReflectionCheck {
   if (current.agent.archivedAt || ["idle", "closed", "canceled", "error"].includes(state.status)) return stale("ended");
   if (!before.activeTurnId || !state.activeTurnId || before.status !== "running" || state.status !== "running") return uncertain("missing");
   if (before.activeTurnId !== state.activeTurnId) return stale("turn");
-  if (state.pendingPermissions == null || state.waitingOn == null || state.pendingPermissions !== before.pendingPermissions || state.waitingOn !== before.waitingOn) return uncertain("state");
+  if (state.pendingPermissions == null || state.waitingOn == null) return uncertain("missing");
   const { epoch, hasNewer, gap, truncated, endSeq } = current.coverage;
   const goal = advice.instructions?.at(-1), latest = current.reflection?.instructions.at(-1);
-  if (!goal?.text || !latest?.text || goal.truncated || latest.truncated || epoch === "legacy" || epoch !== source.epoch
+  if (!goal?.text || !latest?.text || epoch === "legacy" || epoch !== source.epoch
     || hasNewer || gap || truncated || endSeq == null || endSeq < source.endSeq) return uncertain("missing");
-  if (goal.ref !== latest.ref || goal.text !== latest.text) return stale("goal", latest.ref);
-  const byRef = new Map(current.rows.map(row => [row.ref, row]));
+  if (goal.ref !== latest.ref) return stale("goal", latest.ref);
+  const rows = new Map(current.rows.map(row => [referenceStart(row.ref), row]));
   for (const saved of advice.instructions ?? []) {
-    const row = byRef.get(saved.ref);
-    if (!row || row.kind !== "user_message" || saved.truncated || row.seqEnd > source.endSeq) return uncertain("missing");
-    if (row.text.trim() !== saved.text) return stale("goal", row.ref);
+    const row = rows.get(referenceStart(saved.ref));
+    if (!row || row.ref !== saved.ref || row.kind !== "user_message" || !saved.summaryHash) return uncertain("missing");
+    if (row.summaryHash !== saved.summaryHash) return stale("goal", row.ref);
   }
-  const instruction = byRef.get(goal.ref);
-  if (!instruction || instruction.turnId !== state.activeTurnId || instruction.seqEnd > source.endSeq) return uncertain("missing");
-  const cited = advice.evidence.map(ref => byRef.get(ref)).filter((row): row is TrajectoryRow =>
-    !!row && row.seqEnd <= source.endSeq && !!job.evidence?.some(saved =>
-      saved.ref === row.ref && saved.kind === row.kind && saved.toolName === row.toolName
-      && (saved.summaryHash ? saved.summaryHash === row.summaryHash : saved.text === row.text)));
-  const checks = cited.filter(row => row.kind === "tool_call" && row.turnId === state.activeTurnId && row.seqStart > instruction.seqEnd);
+  const instruction = rows.get(referenceStart(goal.ref))!;
+  const cited = advice.evidence.flatMap(ref => {
+    const saved = job.evidence?.find(item => item.ref === ref), row = rows.get(referenceStart(ref));
+    if (!saved || !row || saved.kind !== row.kind || saved.toolName !== row.toolName) return [];
+    // A call cited while it ran is still that call once it has said more or ended, and so is a message. What came since is new activity.
+    if (row.ref !== ref) return saved.unfinished ? [row] : [];
+    return (saved.summaryHash ? saved.summaryHash === row.summaryHash : saved.text === row.text) ? [row] : [];
+  });
+  const checks = cited.filter(row => row.kind === "tool_call" && row.seqStart > instruction.seqEnd);
   if (!checks.length) return uncertain("missing");
-  const delta = current.rows.filter(row => row.seqEnd > source.endSeq).sort((a, b) => a.seqEnd - b.seqEnd);
-  if (delta.some(row => row.turnId !== state.activeTurnId)) return uncertain("activity");
-  const failures = checks.filter(row => row.toolStatus === "failed" || (row.operation?.exitCode ?? 0) !== 0);
-  for (const row of current.rows) {
-    if (row.turnId !== state.activeTurnId) continue;
-    const identity = row.operation?.identity;
-    if (identity && succeeded(row)
-      && failures.some(failed => failed.seqEnd < row.seqStart && failed.operation?.identity === identity))
-      return stale("recovered", row.ref);
+  const failures = checks.filter(failed);
+  let unsure: string | undefined;
+  for (const row of current.rows) for (const failure of failures) {
+    const recovered = recovery(failure, row);
+    if (recovered === "yes") return stale("recovered", row.ref);
+    if (recovered) unsure ??= row.ref;
   }
-  // A cited live tool can acquire a longer sequence range. It cannot erase proof of recovery,
-  // but every original citation must still match before a positive check.
+  if (unsure) return uncertain("succeeded", unsure);
+  // Finding a recovery takes one cited failure, but showing the advice takes every original citation.
   if (cited.length !== advice.evidence.length) return uncertain("missing");
+  const delta = current.rows.filter(row => row.seqEnd > source.endSeq).sort((a, b) => a.seqEnd - b.seqEnd);
   // A retry only explains its own row. It cannot clear an intervening change in the diagnosis.
   const changed = delta.find(row => {
     if (advice.verdict === "OFF_TRACK") return true;
     if (separateRead(row, failures)) return false;
-    const identity = row.operation?.identity;
-    return row.toolStatus !== "failed" || !identity || !failures.some(failed =>
-      failed.operation?.identity === identity && failed.summaryHash === row.summaryHash);
+    return row.toolStatus !== "failed" || !row.operation || row.operation.folder === null || !failures.some(failure => failure !== row
+      && failure.operation?.call === row.operation!.call && failure.summaryHash === row.summaryHash);
   });
-  if (changed) return uncertain("activity", changed.ref);
-  return { ...snapshot, status: "current", suggestion: advice.suggestedSteer };
+  const waitChanged = state.pendingPermissions !== before.pendingPermissions || state.waitingOn !== before.waitingOn;
+  if (!changed && !waitChanged) return { ...snapshot, status: "current", suggestion: advice.suggestedSteer };
+  return { ...snapshot, status: "moved", newSteps: delta.length, waitChanged, evidenceRef: changed?.ref ?? null, suggestion: advice.suggestedSteer };
 }

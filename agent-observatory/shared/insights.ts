@@ -108,6 +108,8 @@ export const findingWebSchema = z.object({
 const storedReportSchema = insightReportSchema.extend({ reflection: reflectionSchema.extend({
   question: z.string().max(2000).optional(), instructions: z.array(z.object({
     ref: z.string(), text: z.string().max(3000), truncated: z.boolean(),
+    /** Of the whole masked instruction, taken before any cut. */
+    summaryHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   })).max(3).optional(),
 }).optional(), findings: z.array(findingSchema.extend({ web: findingWebSchema.optional().catch(undefined) })).max(12) });
 /** Collected source excerpts matched to exact report references, not model-created quotations. */
@@ -118,6 +120,8 @@ export const insightEvidenceSchema = z.object({
   toolName: z.string().max(200).nullable(),
   text: z.string().max(2000),
   summaryHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  /** Reflect only: a call that still ran, or a message that may still have been written, when it was cited. */
+  unfinished: z.literal(true).optional(),
 });
 export const insightSourceSchema = z.object({
   epoch: z.string(), endSeq: z.number().int().nonnegative(), capturedAt: z.string(),
@@ -136,9 +140,13 @@ export const reflectReviewerSchema = z.object({
 const reflectChoiceSchema = reflectReviewerSchema.extend({ source: reflectSourceSchema, confirmed: z.literal(true) });
 export type ReflectReviewer = z.infer<typeof reflectReviewerSchema>;
 export type ReflectChoice = z.infer<typeof reflectChoiceSchema>;
+/** Why reflect-reviewers.json offers nobody: there is none, the file as a whole is refused, or no entry can be used now. */
+export const REFLECT_PROBLEMS = ["missing", "unreadable", "permissions", "size", "json", "entries", "duplicate", "accounts", "ineligible", "workspace"] as const;
+export type ReflectProblem = (typeof REFLECT_PROBLEMS)[number];
 export const listReflectReviewers = defineRpc({
   name: "observatory.insights.reviewers", input: z.object({ agentId: z.string().min(1).max(256) }),
-  output: z.object({ source: reflectSourceSchema, choices: z.array(reflectReviewerSchema).max(16) }),
+  /** `problem`: set when there are no choices. */
+  output: z.object({ source: reflectSourceSchema, choices: z.array(reflectReviewerSchema).max(16), problem: z.enum(REFLECT_PROBLEMS).nullable() }),
 });
 export function sameReflectReviewer(left: ReflectReviewer, right: ReflectReviewer): boolean {
   return left.provider === right.provider && left.model === right.model && left.account === right.account
@@ -176,8 +184,8 @@ export const insightJobSummarySchema = insightJobSchema.omit({ report: true, evi
 });
 export const listInsightJobs = defineRpc({
   name: "observatory.insights.list", input: z.object({ agentId: z.string().min(1).max(256).optional(), revision: z.number().int().nonnegative().optional() }),
-  /** `runnerLabel`: the configured runner's display label (2.7). */
-  output: z.object({ settings: insightSettingsSchema, runnerLabel: z.string().max(160).optional(), jobs: z.array(insightJobSummarySchema).max(140),
+  /** `runnerLabel`: the configured runner's display label (2.7). `reflectReady`: the host's reviewer file has an approved entry. */
+  output: z.object({ settings: insightSettingsSchema, runnerLabel: z.string().max(160).optional(), reflectReady: z.boolean().optional(), jobs: z.array(insightJobSummarySchema).max(140),
     persistenceError: z.string().nullable(), available: z.boolean(), revision: z.number().int().nonnegative(), unchanged: z.boolean(), activeCount: z.number().int().nonnegative(), nextScheduledAt: z.string().nullable().optional() }),
 });
 export const getInsightReport = defineRpc({ name: "observatory.insights.report", input: z.object({ jobId: z.string().min(1).max(128) }),
@@ -208,8 +216,10 @@ export const checkReflection = defineRpc({
   input: z.object({ jobId: z.string().min(1).max(256), agentId: z.string().min(1).max(256) }).strict(),
   output: z.discriminatedUnion("status", [
     reflectionCheckSchema.extend({ status: z.literal("current"), suggestion: z.string().min(1).max(1200) }),
+    /** The premise still stands, but the session did something since. `evidenceRef`: the first new step that could matter, if any. */
+    reflectionCheckSchema.extend({ status: z.literal("moved"), newSteps: z.number().int().nonnegative(), waitChanged: z.boolean(), suggestion: z.string().min(1).max(1200) }),
     reflectionCheckSchema.extend({ status: z.literal("stale"), reason: z.enum(["ended", "turn", "goal", "recovered"]), suggestion: z.null() }),
-    reflectionCheckSchema.extend({ status: z.literal("uncertain"), reason: z.enum(["unavailable", "missing", "activity", "state"]), suggestion: z.null() }),
+    reflectionCheckSchema.extend({ status: z.literal("uncertain"), reason: z.enum(["unavailable", "missing", "succeeded"]), suggestion: z.null() }),
   ]),
 });
 export type ReflectionCheck = z.infer<typeof checkReflection.output>;

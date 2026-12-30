@@ -260,8 +260,8 @@ export default function contribute(host: PluginServerContext) {
   server.handle(getTelemetry, async (input, context) => {
     const { paseo } = context;
     void background.tracker.attach(own ?? paseo); tokens.discover(paseo);
-    // Not where a call has a client of its own (Paseo 0.23): closed by then, it reads no reply.
-    if (!own) void replyCheck.refresh(paseo);
+    // Neither this nor the usage of recent sessions below is waited for: a call's client would be closed before they are done.
+    void replyCheck.refresh(own ?? paseo);
     return telemetry.read(input, await access.scope(context, telemetry.agentIds()));
   });
   // 已答复 / 待回复: take an Agent off 待回复 without sending it anything, or put it back.
@@ -270,7 +270,7 @@ export default function contribute(host: PluginServerContext) {
     const message = result.status === "stale" ? t("serverTelemetry.replyAnsweredStale") : answered ? t("serverTelemetry.replyMarkedAnswered") : t("serverTelemetry.replyMarkedAwaiting");
     return { ...result, message };
   });
-  server.handle(getAnalytics, async (input, context) => { zones.note(input.timeZone); analytics.refreshRecent(context.paseo); return telemetry.analyticsRead(input, await access.scope(context)); });
+  server.handle(getAnalytics, async (input, context) => { zones.note(input.timeZone); analytics.refreshRecent(own ?? context.paseo); return telemetry.analyticsRead(input, await access.scope(context)); });
   return async () => {
     locales.dispose();
     deferred.stop();

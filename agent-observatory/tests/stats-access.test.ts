@@ -205,3 +205,32 @@ test("an older host has one client for everyone and is asked nothing more", asyn
     assert.equal(terminals, 0);
   } finally { await plugin.stop(); }
 });
+
+for (const older of [false, true]) test(`a reply the hooks missed is found and marked as waiting, for whoever may see its session (${older ? "older host" : "Paseo 0.23"})`, async () => {
+  const plugin = await world({ older }), ref = plugin.daemon.paseo.agents.ref, waiting = async (caller?: Caller) => (await plugin.telemetry(caller)).agents.filter(agent => agent.replyAsks).map(agent => agent.agentId).sort();
+  try {
+    // Both turns were stopped after the reply was written: the end says nothing of it.
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    plugin.daemon.paseo.agents.ref = ((id: string) => ({ ...ref(id), timeline: { refetch: async () => (await gate, { epoch: "e", hasOlder: false, hasNewer: false, entries: [
+      { seqStart: 1, seqEnd: 1, timestamp: at(-30), turnId: "t", item: { type: "user_message", messageId: "u", text: "go" } }, { seqStart: 2, seqEnd: 2, timestamp: at(-28), turnId: "t", item: { type: "assistant_message", messageId: "a", text: "The first part is in place. Shall I go on with the second?" } }] }) } })) as unknown as typeof ref;
+    for (const id of ["one", "two"]) { const agent = { ...session(id), projectId: FOLDER[id], projectName: id, projectRootPath: null }; await plugin.hook("agent.turn_started", { agent, turnId: `cut-${id}` }); await plugin.hook("agent.turn_ended", { agent, turnId: `cut-${id}`, outcome: { kind: "canceled" }, timeline: [{ type: "user_message", messageId: "u", text: "go" }] }); }
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const before = await waiting(); assert.deepEqual(before.filter(id => id === "one" || id === "two"), [], "the answer does not wait for the check"); release();
+    assert.ok(await until(async () => (await waiting()).filter(id => id === "one" || id === "two").length === 2, 3_000), "both replies are found");
+    if (!older) { assert.deepEqual((await waiting(ALPHA)).filter(id => id === "one" || id === "two"), ["one"]); assert.deepEqual(await waiting(NOTHING), []); }
+    assert.equal((await plugin.stats()).totals.sessions, 3, "and the statistics have every session meanwhile");
+  } finally { await plugin.stop(); }
+});
+
+for (const older of [false, true]) test(`the usage of sessions that ended before the plugin started is counted, for whoever may see them (${older ? "older host" : "Paseo 0.23"})`, async () => {
+  const early = ["one", "two", "early"], daemon = sessionsDaemon(...early.map(id => session(id, { lastUsage: { inputTokens: 100 + id.length, outputTokens: 7 } }))), plugin = await world({ older, daemon });
+  // On a real host the list takes longer than the call that asked for it.
+  const list = daemon.paseo.agents.list; daemon.paseo.agents.list = (async options => { if (options?.sort?.[0]?.key === "updated_at") await new Promise(resolve => setTimeout(resolve, 80)); return list(options); }) as typeof list;
+  const reported = async (caller?: Caller) => (await plugin.analytics(caller)).usage.map(sample => sample.agentId).sort();
+  try {
+    await reported(); assert.ok(await until(async () => (await reported()).length === 3, 3_000), "all three are counted");
+    assert.deepEqual(await reported(), ["early", "one", "two"]);
+    if (!older) { assert.deepEqual(await reported({ sessionId: "limited", hidden: ["two", "early"] }), ["one"]); assert.deepEqual(await reported({ sessionId: "none", hidden: early }), []); }
+    assert.equal((await plugin.stats()).totals.sessions, 3);
+  } finally { await plugin.stop(); }
+});

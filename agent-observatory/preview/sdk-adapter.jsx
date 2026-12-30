@@ -43,6 +43,7 @@ globalThis.__previewGetAgent = id => structuredClone(rawAgents.find(agent => age
 globalThis.__previewTimelineActive = id => timelineListeners.get(id)?.size ?? 0;
 globalThis.__previewEmitTimeline = (id,event) => {for(const listener of timelineListeners.get(id)??[])listener({agentId:id,event});};
 const scenarioName=()=>new URLSearchParams(globalThis.location?.search??"").get("scenario");
+const reflectReady=()=>!!scenarioName()?.startsWith("reflect")&&scenarioName()!=="reflect-setup";
 if(scenarioName()==="attention-states")applyAttentionScenario();
 /**
  * ?scenario=approvals: in-place approvals (opus-B12) and quick replies (opus-B26) with the host's real request shapes. 审查数据库迁移
@@ -73,7 +74,11 @@ function applyApprovalScenario() {
 if(["approvals","send-unknown","send-lost-reply"].includes(scenarioName()))applyApprovalScenario();
 // ?scenario=deferred: 重构支付服务 runs on a provider that cannot take a message mid-turn, so a send to it would interrupt the turn.
 // ?scenario=deferred-held: the same, and the host never tells whether a send arrived (a message queued once the turn ended is held).
-if(["deferred","deferred-held"].includes(scenarioName()))Object.assign(rawAgents.find(agent=>agent.id==="payment-root"),{provider:"my-acp",activeTurn:{turnId:"payment-turn",startedAt:rawAgents.find(agent=>agent.id==="payment-root").activeTurn.startedAt}});
+// ?scenario=reflect…: the host has an approved reviewer and 准备移动端测试 is running a turn. reflect-deferred: 重构支付服务 as in deferred.
+// reflect-failed: ordinary analyses fail. reflect-setup: the reviewer file is refused.
+if(["deferred","deferred-held","reflect-deferred"].includes(scenarioName()))Object.assign(rawAgents.find(agent=>agent.id==="payment-root"),{provider:"my-acp",activeTurn:{turnId:"payment-turn",startedAt:rawAgents.find(agent=>agent.id==="payment-root").activeTurn.startedAt}});
+if (scenarioName()?.startsWith("reflect")) Object.assign(rawAgents.find(agent => agent.id === "mobile-bootstrap"),
+  { status: "running", activeTurn: { turnId: "device-check", startedAt: new Date().toISOString() } });
 // The daemon's message receipts (message-receipts/index.js): a retry of a delivered id succeeds without a second copy, a changed retry is refused.
 const deliveredMessages=new Map();const flakyMessages=new Set();
 if(richInsightScenarios.has(scenarioName()))fixtureInsightState.jobs.push(...fixtureReportJobs());
@@ -221,7 +226,25 @@ export function useRpc(contract) {
       }
       case "observatory.insights.list": {
         const jobs=fixtureInsightState.jobs.filter(job=>!input.agentId||job.agentId===input.agentId).map(({report,evidence,...job})=>({...job,reportAvailable:!!report,summary:report?.summary??null,health:report?.health??null,findings:report?.findings.length??0,resolvedFindings:Object.values(job.findingFeedback??{}).filter(f=>f.status==="resolved").length}));
-        result={...fixtureInsightState,runnerLabel:runnerLabelFor(fixtureInsightState.settings.runner),jobs,revision:insightSequence,unchanged:false,activeCount:jobs.filter(j=>["queued","collecting","analyzing"].includes(j.status)).length,nextScheduledAt:null};break;
+        result={...fixtureInsightState,runnerLabel:runnerLabelFor(fixtureInsightState.settings.runner),reflectReady:reflectReady(),jobs,revision:insightSequence,unchanged:false,activeCount:jobs.filter(j=>["queued","collecting","analyzing"].includes(j.status)).length,nextScheduledAt:null};break;
+      }
+      case "observatory.insights.recheck": {
+        await globalThis.__previewBeforeRecheck?.();
+        const job = fixtureInsightState.jobs.find(item => item.id === input.jobId && item.agentId === input.agentId);
+        const agent = rawAgents.find(item => item.id === input.agentId);
+        const activeTurnId = agent.activeTurn?.turnId ?? null;
+        const base = { ...input, agentTitle: agent.title, activeTurnId, checkedAt: new Date().toISOString(), endSeq: 5, evidenceRef: null };
+        // __previewRecheck: what the session did since, on top of a turn that still runs.
+        result = activeTurnId && activeTurnId === job.source.state.activeTurnId
+          ? { ...base, status: "current", suggestion: job.report.reflection.suggestedSteer, ...globalThis.__previewRecheck }
+          : { ...base, status: "stale", reason: activeTurnId ? "turn" : "ended", suggestion: null };
+        break;
+      }
+      case "observatory.insights.reviewers": {
+        const agent = rawAgents.find(item => item.id === input.agentId);
+        result = { source: { provider: agent.provider, model: agent.model }, choices: reflectReady() ? [{ provider: "codex-fixture", model: "fixture-review",
+          account: "Fixture", workspaceId: "empty", thinkingOptionId: "medium" }] : [], problem: reflectReady() ? null : scenarioName() === "reflect-setup" ? "permissions" : "missing" };
+        break;
       }
       case "observatory.insights.runners": {
         // Like the server: the built-in Grok option carries the saved model and effort while it is the configured runner.
@@ -342,9 +365,22 @@ export function useRpc(contract) {
             thinkingOptionId: runner.kind === "provider" ? runner.thinkingOptionId : runner.kind === "grok" || runner.kind === "auto" ? "xhigh" : null, modeId: null,
             sessionAgentId: runner.kind === "grok" || runner.kind === "auto" ? null : "fixture-analysis-session" } };
         const scenario = new URLSearchParams(globalThis.location?.search ?? "").get("scenario");
-        if (input.agentId === "mobile-bootstrap") result = { ...result, status: "skipped", report: null, stage: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。", eligibility: { eligible: false, turnCount: 1, toolCount: 1, reason: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。" } };
+        if (input.mode === "reflect") {
+          const { provider, model, account, workspaceId, thinkingOptionId } = input.reviewer;
+          const agent = rawAgents.find(item => item.id === input.agentId);
+          result = { ...result, model, effort: thinkingOptionId, reviewer: { provider, model, account, workspaceId, thinkingOptionId },
+            runner: { kind: "provider", label: model, provider, model, thinkingOptionId, modeId: "auto", sessionAgentId: "fixture-reviewer" },
+            eligibility: { eligible: true, turnCount: 1, toolCount: 1, reason: "模拟单轮执行" },
+            source: { epoch: "fixture-" + agent.id, endSeq: 5, capturedAt: result.createdAt, lastTurnId: null, userTurns: 1, observedTurnCounter: 1,
+              state: { status: agent.status, activeTurnId: agent.activeTurn?.turnId ?? null, waitingOn: 0, pendingPermissions: 0 } },
+            evidence: [{ ...result.evidence[0], text: "adb devices: 0 devices" }],
+            report: { ...result.report, health: "blocked", summary: "没有可用于测试的设备。", findings: [], strengths: [], nextActions: [],
+              reflection: { question: input.question, verdict: "BLOCKED", objective: "验证移动端构建", facts: "未连接测试设备。",
+                evidence: [result.evidence[0].ref], nextAction: "human", suggestedSteer: scenario === "reflect-long"
+                  ? "若仍无设备，请先连接测试设备。\n".padEnd(1198, "x") + "结束" : "若仍无设备，请先连接测试设备。" } } };
+        } else if (input.agentId === "mobile-bootstrap") result = { ...result, status: "skipped", report: null, stage: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。", eligibility: { eligible: false, turnCount: 1, toolCount: 1, reason: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。" } };
         else if (scenario === "insights-progress") result = { ...result, status: "analyzing", report: null, stage: "正在结合工具结果分析执行轨迹" };
-        else if (scenario === "insights-failed") result = { ...result, status: "failed", report: null, error: "模拟分析进程中断，请重试。", stage: "分析进程已退出" };
+        else if (scenario === "insights-failed" || scenario === "reflect-failed") result = { ...result, status: "failed", report: null, error: "模拟分析进程中断，请重试。", stage: "分析进程已退出" };
         fixtureInsightState.jobs.unshift(result);
         break;
       }

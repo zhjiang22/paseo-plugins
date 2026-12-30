@@ -28,5 +28,24 @@ export interface WebPage { page: number; title: string; url: string; link: boole
  * page's recorded text that the evidence keeps. It stays in the server's memory, beside the row: never in a prompt, a report or a log.
  */
 export interface WebRow { query: string | null; pages: WebPage[]; text: string[] }
-export type TrajectoryRow = z.infer<typeof trajectoryRowSchema> & { web?: WebRow };
-export type SessionTrajectory = Omit<z.infer<typeof sessionTrajectorySchema>, "rows"> & { rows: TrajectoryRow[] };
+export type TrajectoryRow = z.infer<typeof trajectoryRowSchema> & {
+  web?: WebRow;
+  /** A running tool may have emitted a partial result. Keep this independent of the text of its command. */
+  hasOutput?: true;
+  /** Reflect only. Fingerprint of the masked evidence before variable excerpt budgets. */
+  summaryHash?: string;
+  /**
+   * Local recheck only, never stored or sent. `call`: a hash of what the call asked for. `folder`: where it ran, "" when that makes no
+   * difference, null when the provider does not say. Never infer a tool invocation by parsing untrusted output.
+   */
+  operation?: { kind: string; target: string; call: string; folder: string | null; exitCode?: number };
+};
+export const reflectionStateSchema = z.object({
+  status: z.string().nullable(), activeTurnId: z.string().nullable(),
+  waitingOn: z.number().int().nonnegative().nullable(), pendingPermissions: z.number().int().nonnegative().nullable(),
+});
+export type SessionTrajectory = Omit<z.infer<typeof sessionTrajectorySchema>, "rows"> & {
+  rows: TrajectoryRow[];
+  /** Server-only. Reserve instructions separately from the rolling evidence budget. */
+  reflection?: { state: z.infer<typeof reflectionStateSchema>; instructions: { ref: string; text: string; truncated: boolean; summaryHash: string }[] };
+};

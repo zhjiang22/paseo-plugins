@@ -94,7 +94,7 @@ export function collectSuggestionContext(jobs: readonly InsightJob[], days: Over
   const latest = new Map<string, InsightJob>();
   for (const job of jobs) {
     const at = Date.parse(reportTime(job));
-    if (job.status !== "completed" || !job.report || !Number.isFinite(at) || at < from || at > now || job.id.length > 128 || job.agentId.length > 256) continue;
+    if (job.reviewer || job.status !== "completed" || !job.report || !Number.isFinite(at) || at < from || at > now || job.id.length > 128 || job.agentId.length > 256) continue;
     if (!latest.has(job.id) || stamp(reportTime(latest.get(job.id)!)) < at) latest.set(job.id, job);
   }
   const newest = [...latest.values()].sort((a, b) => stamp(reportTime(b)) - stamp(reportTime(a)) || a.id.localeCompare(b.id));

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**Reflect: one independent review of a session while it runs** (PR #94, by XUJiahua)
+- Asks a reviewer that the host's operator has verified to have no tools, in an empty session of its own, whether a running turn is healthy, stuck, off track or blocked. One user prompt and one tool call are enough. The advice can only be copied: nothing is sent, queued or interrupted.
+- The advice is checked against the session before it is shown and again before it is copied, without a model request. A session that has moved on since still gets it, with a warning, the number of new steps and the first one that may matter. It is withheld when the turn ended or changed, the goal changed, a cited failure works now, or the evidence no longer matches.
+- Prompts of any length pass that check: they are compared by a fingerprint of the whole masked text. A call that failed and works now is recognized on every provider, by its latest finished retry: one that fails again brings the advice back. Claude Code and ACP agents do not record the folder it ran in, so there the advice is withheld with a note to look at the result.
+- Offered only while the session is running a turn. The server refuses it otherwise, and stops before the model request if the turn ends meanwhile.
+- The button shows on hosts whose `reflect-reviewers.json` has an approved reviewer. Elsewhere Reflect is in the analysis menu, where it says what is missing or why the file was refused. On Windows the file's write permissions are not checked, because Node does not report them.
+- Ordinary analysis, its reports and the messages queued for the session stay where they were beside a reflection. Reflections have a limit of their own (the latest 8), and an automatic analysis that comes due meanwhile waits its turn.
+- Needs a Paseo version that can refuse tools for one session. Checked on 0.22.4, 0.23.1 and 0.23.2 with a real Codex CLI and a simulated model service.
+
 **All hosts compares what each host has** (PR #80, by stevenvo780)
 - All hosts has two views now: Sessions (as before) and Setup. Setup shows a card per host (connection, what needs you and what runs, providers, the fullest usage window of every account) and, below, the providers that differ between hosts. **Only differences** is on by default; narrow screens list each value with its hosts instead of a table.
 - A host that is offline or cannot be read is Unknown, never Missing, and does not count as a difference.

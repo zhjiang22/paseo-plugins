@@ -2,6 +2,9 @@ import { onTextChange, translator } from "../shared/i18n";
 import { t } from "../shared/text";
 import type { PaseoApi, PaseoAgent, PaseoAgentCreateOptions, PaseoAgentHandle, PaseoAgentRunResult, PaseoProviderSnapshotResult, AgentMode } from "./paseo-types";
 import { z } from "zod";
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { reflectReviewerSchema, sameReflectReviewer, type ReflectProblem, type ReflectReviewer } from "../shared/insights";
 import { GROK_DEFAULT_EFFORT, GROK_DEFAULT_MODEL, grokRunnerLabel, type InsightJob, type InsightModelOption, type InsightRunner, type InsightRunnerInfo, type InsightRunnerOption, type InsightRunners } from "../shared/insights";
 import { findGrokBinary } from "./grok-runner";
 import { InsightReportError, redactSecrets } from "./insight-analysis";
@@ -36,10 +39,10 @@ const INSIGHT_FEATURES = new Set(["fast_mode", "fast", "service_tier", "reasonin
 const AUTO_ACCEPT_BASES = new Set(["acp", "copilot", "opencode"]);
 type Access = InsightRunnerOption["access"];
 type Profile = NonNullable<Awaited<ReturnType<PaseoApi["config"]["get"]>>["config"]["agentProfiles"]>[number];
-interface CatalogEntry { provider: string; label: string; description: string | null; enabled: boolean; status: string; error: string | null; modes: AgentMode[]; models: InsightModelOption[];
+interface CatalogEntry { toolsDisabled: boolean; provider: string; label: string; description: string | null; enabled: boolean; status: string; error: string | null; modes: AgentMode[]; models: InsightModelOption[];
   /** The built-in provider a custom one extends, from the daemon config. */ extends: string | null }
 interface Catalog { entries: CatalogEntry[]; profiles: Profile[] }
-export interface InsightRunnerPlan { info: InsightRunnerInfo; model: string; effort: string | null; access: Access; featureValues: Record<string, unknown>; providerOptions?: Record<string, unknown> }
+export interface InsightRunnerPlan { reflectWorkspaceId?: string; info: InsightRunnerInfo; model: string; effort: string | null; access: Access; featureValues: Record<string, unknown>; providerOptions?: Record<string, unknown> }
 export interface InsightRunnerRegistryOptions { now?: () => number; findBinary?: () => Promise<string | null>; cacheMs?: number }
 const clipped = (value: string | undefined | null, length: number) => value?.trim().slice(0, length) || null;
 const safeError = (value: unknown, length = 300) => redactSecrets(value instanceof Error ? value.message : String(value)).slice(0, length);
@@ -103,12 +106,39 @@ async function catalogRequest<T>(request: Promise<T>): Promise<T> {
   finally { if (timer) clearTimeout(timer); }
 }
 
+const reflectPinSchema = reflectReviewerSchema.omit({ thinkingOptionId: true }).extend({ verifiedToolFree: z.literal(true) }).strict();
+type ReflectPin = z.infer<typeof reflectPinSchema>;
+/** The reviewers the host's operator approved, or why there are none. Reads this one file only: a page poll may ask. */
+export async function readReflectPins(directory: string): Promise<{ pins: ReflectPin[]; problem: ReflectProblem | null }> {
+  const file = join(directory, "reflect-reviewers.json"), none = (problem: ReflectProblem) => ({ pins: [], problem });
+  let raw: string;
+  try {
+    const stat = await lstat(file);
+    if (!stat.isFile()) return none("unreadable");
+    // Windows keeps permissions in ACLs. Node reports every writable file there as 0666, so these bits say nothing about who may write.
+    if (process.platform !== "win32" && stat.mode & 0o022) return none("permissions");
+    if (stat.size > 16384) return none("size");
+    raw = await readFile(file, "utf8");
+  } catch (error) { return none((error as { code?: string }).code === "ENOENT" ? "missing" : "unreadable"); }
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return none("json"); }
+  const parsed = z.array(reflectPinSchema).max(16).safeParse(value);
+  if (!parsed.success) return none("entries");
+  const pins = parsed.data;
+  if (!pins.length) return none("missing");
+  if (new Set(pins.map(pin => pin.provider + "/" + pin.model)).size !== pins.length) return none("duplicate");
+  if (pins.some(pin => pins.some(other => pin.provider === other.provider && pin.account !== other.account))) return none("accounts");
+  return { pins, problem: null };
+}
+
 /** One registry per daemon connection; no cwd/provider probing and shared in-flight reads. */
 export class InsightRunnerRegistry {
   private readonly now: () => number;
   private readonly cacheMs: number;
   private readonly findBinary: () => Promise<string | null>;
-  private catalogCache: { at: number; promise: Promise<Catalog>; textKey: string } | null = null;
+  private kept: { at: number; textKey: string; catalog: Catalog } | null = null;
+  private reading: { textKey: string; promise: Promise<Catalog> } | null = null;
+  private next: Promise<Catalog> | null = null;
   private binaryCache: { at: number; promise: Promise<boolean> } | null = null;
   constructor(private readonly paseo: PaseoApi, options: InsightRunnerRegistryOptions = {}) {
     this.now = options.now ?? Date.now; this.cacheMs = Math.max(60_000, options.cacheMs ?? 60_000); this.findBinary = options.findBinary ?? findGrokBinary;
@@ -117,28 +147,45 @@ export class InsightRunnerRegistry {
    * Kept for a minute once read. A failed or timed-out read is dropped as it fails: everyone waiting for it gets the error, the next
    * call reads again (#86: every job runs on one client, so a kept failure failed all of them for that minute). While a read is
    * under way it is the only one, so a daemon that does not answer is asked at most once per 12 s.
+   *
+   * `fresh` (a reflection) takes nothing the daemon may have said before the call: it waits for a read under way and shares the one
+   * after it with whoever else asks meanwhile. If that read fails, what is kept stays good for everybody else.
    */
-  private catalog(): Promise<Catalog> {
+  private catalog(fresh = false): Promise<Catalog> {
+    if (fresh) return this.next ??= (async () => {
+      // At least one turn of the loop, so that `next` is set before it is cleared.
+      do await this.reading?.promise.catch(() => {}); while (this.reading);
+      this.next = null;
+      return this.readCatalog();
+    })();
     const textKey = `${translator().language}:${translator().hash}`;
-    if (!this.catalogCache || this.catalogCache.textKey !== textKey || this.now() - this.catalogCache.at >= this.cacheMs) {
-      const promise: Promise<Catalog> = catalogRequest(Promise.all([this.paseo.config.get(), this.providerSnapshot()])).then(([{ config }, snapshot]) => {
-        const entries = snapshot.entries.length ? snapshot.entries : (snapshot.compactSnapshot?.entries ?? []);
-        return { profiles: (config.agentProfiles ?? []).filter(profile => validId(profile.id, 200)), entries: entries.filter(entry => validId(entry.provider, 120)).map(entry => {
-          const compact = snapshot.compactSnapshot?.entries.find(candidate => candidate.provider === entry.provider);
-          // Compact models have their thinking data stored once in thinkingSets.
-          const full = snapshot.entries.find(candidate => candidate.provider === entry.provider) ?? { ...entry, models: undefined };
-          return { provider: entry.provider, label: clipped(entry.label, 160) ?? entry.provider, description: clipped(entry.description, 400), enabled: entry.enabled !== false && config.providers?.[entry.provider]?.enabled !== false,
-            status: entry.status, error: entry.error ? safeError(entry.error) : null, modes: entry.modes ?? compact?.modes ?? [], models: normalizeModels(full, snapshot),
-            extends: validId((config.providers?.[entry.provider] as { extends?: unknown } | undefined)?.extends as string | undefined, 120) ?? null };
-        }) };
-      }).catch(error => {
-        // Only this read: a change of language may have started a newer one meanwhile.
-        if (this.catalogCache?.promise === promise) this.catalogCache = null;
-        throw new Error(t("serverInsightRunner.m011", { value1: safeError(error) }));
-      });
-      this.catalogCache = { at: this.now(), promise, textKey };
-    }
-    return this.catalogCache.promise;
+    if (this.kept?.textKey === textKey && this.now() - this.kept.at < this.cacheMs) return Promise.resolve(this.kept.catalog);
+    return this.reading?.textKey === textKey ? this.reading.promise : this.readCatalog();
+  }
+  private readCatalog(): Promise<Catalog> {
+    const at = this.now(), textKey = `${translator().language}:${translator().hash}`;
+    const promise: Promise<Catalog> = catalogRequest(Promise.all([this.paseo.config.get(), this.providerSnapshot()])).then(([{ config }, snapshot]) => {
+      const entries = snapshot.entries.length ? snapshot.entries : (snapshot.compactSnapshot?.entries ?? []);
+      return { profiles: (config.agentProfiles ?? []).filter(profile => validId(profile.id, 200)), entries: entries.filter(entry => validId(entry.provider, 120)).map(entry => {
+        const compact = snapshot.compactSnapshot?.entries.find(candidate => candidate.provider === entry.provider);
+        // Compact models have their thinking data stored once in thinkingSets.
+        const full = snapshot.entries.find(candidate => candidate.provider === entry.provider) ?? { ...entry, models: undefined };
+        const tools = (config as { tools?: { enabled?: boolean } }).tools;
+        const local = (config.providers?.[entry.provider] as { paseoTools?: { enabled?: boolean } } | undefined)?.paseoTools;
+        return { toolsDisabled: (local?.enabled ?? tools?.enabled) === false, provider: entry.provider, label: clipped(entry.label, 160) ?? entry.provider, description: clipped(entry.description, 400), enabled: entry.enabled !== false && config.providers?.[entry.provider]?.enabled !== false,
+          status: entry.status, error: entry.error ? safeError(entry.error) : null, modes: entry.modes ?? compact?.modes ?? [], models: normalizeModels(full, snapshot),
+          extends: validId((config.providers?.[entry.provider] as { extends?: unknown } | undefined)?.extends as string | undefined, 120) ?? null };
+      }) };
+    }).then(catalog => {
+      // Only the read under way: a change of language may have started a newer one meanwhile.
+      if (this.reading?.promise === promise) { this.reading = null; this.kept = { at, textKey, catalog }; }
+      return catalog;
+    }, error => {
+      if (this.reading?.promise === promise) this.reading = null;
+      throw new Error(t("serverInsightRunner.m011", { value1: safeError(error) }));
+    });
+    this.reading = { textKey, promise };
+    return promise;
   }
   /**
    * The providers as the daemon knows them. Right after it starts, discovery is lazy and entries still read `loading` with no
@@ -200,6 +247,40 @@ export class InsightRunnerRegistry {
     const { modeId, access, providerOptions } = analysisModeOf(entry);
     const label = runner.kind === "profile" ? profile!.name : [entry.label, entry.label.includes(provider) ? null : provider, model?.label ?? modelId, thinkingLabel].filter(Boolean).join(" · ");
     return { info: { kind: runner.kind, label: clipped(label, 160) ?? provider, provider, model: modelId, thinkingOptionId, modeId, sessionAgentId: null }, model: modelId ?? provider, effort: thinkingOptionId, access, featureValues: { ...filterInsightFeatures(profile?.featureValues), ...lockedFeatures(entry) }, ...(providerOptions ? { providerOptions } : {}) };
+  }
+  /**
+   * Mode metadata cannot attest to native tools, hooks, MCP or account identity. A host operator must verify and
+   * pin a tool-free launch and one account per provider ID in a separate empty workspace. There is no RPC to do so.
+   * Re-read both the pins and the public catalog on dispatch. Never use the ordinary auto runner for this path.
+   */
+  async reflectReviewers(directory: string): Promise<{ choices: ReflectReviewer[]; problem: ReflectProblem | null }> {
+    const { pins, problem } = await readReflectPins(directory);
+    if (problem) return { choices: [], problem };
+    const { entries } = await this.catalog(true);
+    const choices = pins.flatMap(({ verifiedToolFree: _, ...pin }) => {
+      const entry = entries.find(item => item.provider === pin.provider);
+      const model = entry?.models.find(item => item.id === pin.model);
+      if (!entry?.enabled || entry.status !== "ready" || entry.error || !entry.toolsDisabled || !model || model.id === "default") return [];
+      const codex = lineage(entry).includes("codex") && analysisModeOf(entry).modeId === "auto";
+      // A dedicated no-tools DSH profile has no plan-mode tool. Ordinary build/plan profiles are never eligible on their own.
+      const harness = entry.provider === "deepseek-harness-native" && !entry.extends && pin.model.startsWith("deepseek-account/")
+        && entry.modes.some(mode => mode.id === "build" && mode.colorTier === "moderate" && !(mode as AgentMode & { isUnattended?: boolean }).isUnattended);
+      if (!codex && !harness) return [];
+      const effort = (codex ? ["medium", "low"] : ["off", "low"]).find(id => model.thinking.some(option => option.id === id));
+      return effort ? [{ ...pin, thinkingOptionId: effort }] : [];
+    });
+    return { choices, problem: choices.length ? null : "ineligible" };
+  }
+  async resolveReflection(directory: string, requested: ReflectReviewer): Promise<InsightRunnerPlan> {
+    const route = (await this.reflectReviewers(directory)).choices.find(item => sameReflectReviewer(item, requested));
+    if (!route) throw new Error(t("reflect.unsafe"));
+    const { provider, model, thinkingOptionId, account } = route;
+    const harness = provider === "deepseek-harness-native";
+    return { reflectWorkspaceId: route.workspaceId, model, effort: thinkingOptionId, access: "read", featureValues: {},
+      info: { kind: "provider", provider, model, thinkingOptionId, modeId: harness ? "build" : "auto", sessionAgentId: null,
+        label: [provider, model, account, thinkingOptionId].filter(Boolean).join(" · ").slice(0, 160) },
+      ...(harness ? {} : { providerOptions: { ...CODEX_READ_ONLY_OPTIONS, web_search: "disabled", features: { multi_agent_v2: false } } }),
+    };
   }
   async runners(): Promise<InsightRunners> {
     const [catalog, available] = await Promise.all([this.catalog(), this.binaryAvailable()]);
@@ -284,6 +365,7 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
   if (!plan.info.modeId || (plan.access !== "read" && plan.access !== "ask")) throw new Error(UNVERIFIED_MODE_ERROR);
   if (signal.aborted) throw new Error(t("serverInsightRunner.m023"));
   const provider = plan.info.provider, request = plainJsonPrompt(options.prompt, options.schema);
+  const isolated = plan.reflectWorkspaceId;
   let structured = !plainJsonProviders.get(paseo)?.has(provider);
   /** From now on this provider gets no output schema; returns this run's request. */
   const plainJson = () => {
@@ -302,7 +384,7 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
   signal.addEventListener("abort", cancel, { once: true });
   const remaining = () => { if (signal.aborted) cancel(); if (now() >= deadline) terminate(t("serverInsightRunner.m026")); if (terminated) throw terminated; return Math.max(1, deadline - now()); };
   const guarded = async <V>(operation: Promise<V>): Promise<V> => { remaining(); return Promise.race([operation, stop]); };
-  const archive = async (target: PaseoAgentHandle) => { try { await boundedCleanup(target.archive(), timers); } catch (error) { const failure = new Error(t("serverInsightRunner.m027", { value1: safeError(error) })); if (options.onCleanupError) options.onCleanupError(failure); else console.warn(failure.message); } };
+  const archive = async (target: PaseoAgentHandle) => { if (target.id === parent.id) return; try { await boundedCleanup(target.archive(), timers); } catch (error) { const failure = new Error(t("serverInsightRunner.m027", { value1: safeError(error) })); if (options.onCleanupError) options.onCleanupError(failure); else console.warn(failure.message); } };
   const wait = async (initial?: PaseoAgentRunResult): Promise<PaseoAgentRunResult> => {
     let result = initial;
     for (;;) {
@@ -323,17 +405,23 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
   };
   try {
     remaining();
+    // The bundled 0.11 types predate unmatched. Paseo rejects the policy on unsupported hosts.
+    const deny = { preapproved: [], unmatched: "deny" as const };
     const config: PaseoAgentCreateOptions["config"] = { provider: providerModelId(plan.info.provider, plan.info.model),
+      ...(isolated ? { mcpServers: {}, toolPolicy: deny } : {}),
       modeId: plan.info.modeId, ...(plan.info.thinkingOptionId ? { thinkingOptionId: plan.info.thinkingOptionId } : {}), featureValues: filterInsightFeatures(plan.featureValues),
       ...(plan.providerOptions ? { options: plan.providerOptions as NonNullable<PaseoAgentCreateOptions["config"]["options"]> } : {}), systemPrompt: options.systemPrompt };
-    const title = (options.title ?? t("serverInsightRunner.m033", { value1: parent.title })).slice(0, 60);
+    const title = isolated ? "Reflect" : (options.title ?? t("serverInsightRunner.m033", { value1: parent.title })).slice(0, 60);
     // `subagent-notifications: off` is the subagent-notifications plugin's per-agent opt-out. The helper is labelled as the analysed
     // Agent's sub-agent, so without it the plugin's "finished" note starts a new turn of that Agent, which gets the next recap.
     const labels = { "observatory.role": "insight", "observatory.job": options.jobId, "subagent-notifications": "off" };
     const start = (prompt: string, outputSchema?: PaseoAgentCreateOptions["outputSchema"]) => {
       const common = { config, title, prompt, ...(outputSchema ? { outputSchema } : {}), labels };
       let creation: Promise<PaseoAgentHandle>;
-      if (parent.archived) {
+      if (isolated) {
+        if (isolated === parent.workspaceId) throw new Error(t("reflect.unsafe"));
+        creation = paseo.workspaces.ref(isolated).agents.create({ config, title, labels });
+      } else if (parent.archived) {
         if (!parent.workspaceId) throw new Error(WORKSPACE_ERROR);
         creation = paseo.workspaces.ref(parent.workspaceId).agents.create(common).catch(error => { throw refusesOutputSchema(error) ? error : new Error(WORKSPACE_ERROR); });
       } else if (parent.workspaceId && parent.id) {
@@ -348,6 +436,26 @@ export async function runPaseoStructured<T>(options: PaseoStructuredRunOptions<T
       void creation.then(async created => { if (terminated && !handle) await archive(created); }).catch(() => {});
       return guarded(creation);
     };
+    if (isolated) {
+      // The public SDK can start an empty session. Check what actually opened before disclosing any evidence.
+      // One request only, also on providers without output_schema. Never retry or fall back to another session.
+      handle = await start("");
+      if (handle.id === parent.id) throw new Error(t("reflect.unsafe"));
+      const snapshot = (await guarded(handle.refresh()))?.agent;
+      const actual = snapshot as (PaseoAgent & { options?: Record<string, unknown>; effectiveThinkingOptionId?: string | null }) | undefined;
+      const features = actual?.options?.features as { multi_agent_v2?: boolean } | undefined;
+      if (!actual || actual.id !== handle.id || actual.status !== "idle" || actual.activeTurn || actual.pendingPermissions?.length
+        || actual.workspaceId !== isolated || actual.labels?.["observatory.job"] !== options.jobId || actual.labels?.["paseo.parent-agent-id"]
+        || actual.provider !== provider || actual.model !== plan.model || actual.currentModeId !== config.modeId
+        || (actual.effectiveThinkingOptionId ?? actual.thinkingOptionId ?? null) !== plan.effort
+        || (plan.providerOptions && (actual.options?.sandbox_mode !== "read-only" || actual.options.approval_policy !== "never"
+          || actual.options.web_search !== "disabled" || features?.multi_agent_v2 !== false))) throw new Error(t("reflect.unsafe"));
+      const runner = { ...plan.info, sessionAgentId: handle.id };
+      if (options.onSession) await guarded(Promise.resolve(options.onSession(runner)));
+      const result = await wait(await guarded(handle.run(request, { timeoutMs: remaining() })));
+      remaining();
+      return { value: options.parse(result.lastMessage ?? ""), usage: snapshotUsage(result.final ?? handle.current()), runner };
+    }
     try { handle = await start(request, structured ? paseoOutputSchema(options.schema) : undefined); }
     catch (error) {
       // Paseo 0.11 rejects the create request (the helper it registered is left to the startup cleanup): create one without a schema.

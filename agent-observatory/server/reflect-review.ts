@@ -17,17 +17,20 @@ function separateRead(row: TrajectoryRow, failures: TrajectoryRow[]) {
 }
 
 /**
- * Whether `later` is the call that failed in `failure`, now working. "unsure": the same call, but the provider does not say where one
- * of them ran (Claude Code and ACP agents) or how the later one ended. In a folder known to be another one it is another check.
+ * The retry that shows the call in `failure` working now, by how its latest finished retry ended: one that failed again takes an earlier
+ * success back, one that still runs or was canceled tells nothing. A call in a folder known to be another one is another check.
+ * `sure` is false when the provider does not say where one of the two ran (Claude Code and ACP agents) or how the retry ended.
  */
-function recovery(failure: TrajectoryRow, later: TrajectoryRow): "yes" | "unsure" | null {
-  const before = failure.operation, after = later.operation;
-  if (!before || !after || before.call !== after.call || later.seqStart <= failure.seqEnd || later.toolStatus !== "completed" || after.exitCode) return null;
-  const known = before.folder !== null && after.folder !== null;
-  if (known && before.folder !== after.folder) return null;
+function recovery(failure: TrajectoryRow, rows: readonly TrajectoryRow[]): { ref: string; sure: boolean } | null {
+  const before = failure.operation;
+  if (!before) return null;
+  const known = (row: TrajectoryRow) => before.folder !== null && row.operation!.folder !== null;
+  const retry = rows.filter(row => row.operation?.call === before.call && row.seqStart > failure.seqEnd && ["completed", "failed"].includes(row.toolStatus ?? "")
+    && (!known(row) || row.operation.folder === before.folder)).sort((a, b) => a.seqEnd - b.seqEnd).at(-1);
+  if (!retry || failed(retry)) return null;
+  const { exitCode, kind } = retry.operation!;
   // Claude Code records no exit codes: its "failed" and "completed" tell. A code that is missing only now tells nothing.
-  const ended = after.exitCode === 0 || after.kind !== "shell" || before.exitCode === undefined;
-  return known && ended ? "yes" : "unsure";
+  return { ref: retry.ref, sure: known(retry) && (exitCode === 0 || kind !== "shell" || before.exitCode === undefined) };
 }
 
 /** Read through the caller, without an execution client, a model request, or a queue entry. */
@@ -91,14 +94,10 @@ function compare(job: InsightJob, current: SessionTrajectory): ReflectionCheck {
   });
   const checks = cited.filter(row => row.kind === "tool_call" && row.seqStart > instruction.seqEnd);
   if (!checks.length) return uncertain("missing");
-  const failures = checks.filter(failed);
-  let unsure: string | undefined;
-  for (const row of current.rows) for (const failure of failures) {
-    const recovered = recovery(failure, row);
-    if (recovered === "yes") return stale("recovered", row.ref);
-    if (recovered) unsure ??= row.ref;
-  }
-  if (unsure) return uncertain("succeeded", unsure);
+  const failures = checks.filter(failed), recovered = failures.flatMap(failure => recovery(failure, current.rows) ?? []);
+  const proven = recovered.find(retry => retry.sure);
+  if (proven) return stale("recovered", proven.ref);
+  if (recovered.length) return uncertain("succeeded", recovered[0].ref);
   // Finding a recovery takes one cited failure, but showing the advice takes every original citation.
   if (cited.length !== advice.evidence.length) return uncertain("missing");
   const delta = current.rows.filter(row => row.seqEnd > source.endSeq).sort((a, b) => a.seqEnd - b.seqEnd);

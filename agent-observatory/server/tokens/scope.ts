@@ -1,4 +1,5 @@
 import { addTokenCounts, emptyTokenCounts, type TokenSource } from "../../shared/tokens";
+import { t } from "../../shared/text";
 import type { Scope } from "../caller-access";
 import type { StatsDirectory } from "../stats-directory";
 import type { StatsDirectoryAgent } from "../stats-types";
@@ -10,9 +11,11 @@ export type TokenDirectory = Pick<StatsDirectory, "agents" | "loaded">;
  * The ledger for a caller who may see only the sessions of `scope`: what their calls add up to, and the directory with their Agents.
  * A provider session is theirs when its Agent is (of several Agents with one provider session the newest has it, as on the page). Runs
  * outside Paseo and those of deleted Agents have none and are left out. So is what the ledger does not keep per session: calls older
- * than 91 days, and the fastest and longest ones. `since`: only hours from then on (the live view needs today's).
+ * than 91 days, and the fastest and longest ones. `since`: only hours from then on (the live view needs today's). Fails while the Agents
+ * have not been listed yet: no call could be told to be theirs, which is not the same as none.
  */
 export function tokensInScope(data: TokenData, directory: TokenDirectory, scope: Scope, since = -Infinity): { data: TokenData; directory: TokenDirectory } {
+  if (!directory.loaded) throw new Error(t("serverStatsDirectory.m002"));
   const agents = new Map<string, StatsDirectoryAgent>(), known = new Map<string, boolean>();
   for (const agent of directory.agents) if (agent.sessionId) {
     const prior = agents.get(agent.sessionId);

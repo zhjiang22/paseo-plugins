@@ -45,18 +45,19 @@ type Caller = { sessionId?: string; hidden?: readonly string[]; root?: boolean; 
 const OWNER: Caller = { sessionId: "owner" }, ALPHA: Caller = { sessionId: "alpha", hidden: ["two"] }, BETA: Caller = { sessionId: "beta", hidden: ["one", "archived"] }, NOTHING: Caller = { sessionId: "nothing", hidden: ["one", "two", "archived"] };
 
 /** The plugin after those turns; `older`: a host with one client. `call` answers as the app would get it, `asPlugin` as a call on the plugin's own client. */
-async function world(options: { older?: boolean; daemon?: ReturnType<typeof sessionsDaemon>; /** Nobody asked for anything yet. */ unread?: boolean } = {}) {
+async function world(options: { older?: boolean; daemon?: ReturnType<typeof sessionsDaemon>; /** Nobody asked for anything yet. */ unread?: boolean; /** Stands in the way of the plugin's own session lists. */ lists?: (options: { filter?: { includeArchived?: boolean } }) => Promise<void> } = {}) {
   rmSync(data, { recursive: true, force: true }); logs(); mkdirSync(data, { recursive: true, mode: 0o700 });
   mkdirSync(paseoHome, { recursive: true }); writeFileSync(join(paseoHome, "config.json"), JSON.stringify({ agents: { providers: { clo: { extends: "claude" } } } }));
   writeFileSync(join(data, "recaps.json"), JSON.stringify({ version: 1, recaps: ["one", "two"].map(agentId => ({ agentId, summary: `recap-${agentId}`, next: null, reply: null, at: at(-5), roundAt: null, endedAt: null, stale: false, runner: null })) }));
   const daemon = options.daemon ?? sessionsDaemon(session("one"), session("two"), session("archived", { archivedAt: at(-2) }));
   const { default: contribute } = await import("../index.server");
-  const host = pluginHost(options.older ? undefined : daemon.paseo);
+  const { lists } = options, own = (lists ? { ...daemon.paseo, agents: { ...daemon.paseo.agents, list: async (query: never) => { await lists(query); return daemon.paseo.agents.list(query); } } } : daemon.paseo) as typeof daemon.paseo;
+  const host = pluginHost(options.older ? undefined : own);
   Object.assign(host.server, { registerSettings: ({ id }: { id: string }) => ({ read: async () => id === recapSettings.id ? { status: "ready", values: { ...RECAP_DEFAULTS, enabled: true } } : { status: "missing" }, subscribe: () => () => {} }) });
   const stop = contribute(host.server) as () => Promise<void>;
   // The board counts hooks from its first moment on; its own are registered a little later.
   await until(() => (host.hooks.get("agent.turn_started")?.length ?? 0) > 0, 5_000); await new Promise(resolve => setTimeout(resolve, 60));
-  const hook = async (name: string, event: object) => { for (const handler of host.hooks.get(name) ?? []) await handler(event as never, { paseo: daemon.paseo }); };
+  const hook = async (name: string, event: object) => { for (const handler of host.hooks.get(name) ?? []) await handler(event as never, { paseo: own }); };
   const turn = async (id: string, turnId: string, count = 1) => {
     const agent = { ...session(id), projectId: FOLDER[id], projectName: FOLDER[id]?.slice(6) ?? id, projectRootPath: FOLDER[id] ?? null };
     await hook("agent.turn_started", { agent, turnId });
@@ -70,7 +71,7 @@ async function world(options: { older?: boolean; daemon?: ReturnType<typeof sess
   const telemetry = (caller?: Caller, input: object = {}) => call<TelemetrySnapshot & { mode: string; revision: string }>(getTelemetry, input, caller), tokens = (caller?: Caller, range = "7d") => call<TokenSnapshot & { revision: string }>(getTokens, { ...week, range }, caller);
   const live = (caller?: Caller) => call<TokenLive>(getTokenLive, { windowMinutes: 30, detail: "full", ...zone }, caller), recaps = async (caller?: Caller) => (await call<RecapList>(getRecaps, {}, caller)).recaps.flatMap(recap => recap.summary ?? []).sort();
   if (!options.unread) await until(async () => (await tokens()).coverage.backfill.done, 5_000);
-  return { daemon, host, call, turn, hook, stats, analytics, telemetry, tokens, live, recaps, stop };
+  return { daemon, own, host, call, turn, hook, stats, analytics, telemetry, tokens, live, recaps, stop };
 }
 async function until(check: () => boolean | Promise<boolean>, ms: number) { const end = Date.now() + ms; while (Date.now() < end) { if (await check()) return true; await new Promise(resolve => setTimeout(resolve, 25)); } return false; }
 const sum = <T>(rows: readonly T[], value: (row: T) => number) => rows.reduce((total, row) => total + value(row), 0);
@@ -112,10 +113,11 @@ test("every caller's statistics are counted from the sessions they may see, whoe
   } finally { await plugin.stop(); }
 });
 
+/** An answer without what only the clock moves between two reads. */
+const CLOCK = new Set(["generatedAt", "coveredMs", "coverageIntervals"]), still = (value: object) => JSON.parse(JSON.stringify(value, (key, item: unknown) => CLOCK.has(key) ? undefined : item)) as object;
+
 test("a caller who may see everything gets what a call on the plugin's own client gets, to the letter", async () => {
-  const plugin = await world(), own = <T>(contract: { name: string }, input: unknown) => plugin.host.raw<T>(contract, input, plugin.daemon.paseo);
-  // Only the clock moves between the two reads.
-  const clock = new Set(["generatedAt", "coveredMs", "coverageIntervals"]), still = (value: object) => JSON.parse(JSON.stringify(value, (key, item: unknown) => clock.has(key) ? undefined : item)) as object;
+  const plugin = await world(), own = <T>(contract: { name: string }, input: unknown) => plugin.host.raw<T>(contract, input, plugin.own);
   try {
     await plugin.stats();
     for (const [contract, input] of [[getStats, week], [getStats, { ...week, range: "90d" }], [getAnalytics, zone], [getAnalytics, { ...zone, projectId: "/work/beta" }], [getTelemetry, {}], [getTokens, week], [getTokens, { ...week, range: "90d" }], [getRecaps, {}]] as const) {
@@ -146,6 +148,37 @@ test("a caller whose own client cannot be asked gets an error, not zeros", async
     for (const [contract, input] of [[getStats, week], [getAnalytics, zone], [getTelemetry, {}], [getTokens, week], [getTokenLive, { windowMinutes: 30, detail: "full", ...zone }], [getRecaps, {}]] as const)
       await assert.rejects(plugin.host.call(contract, input, refused, { sessionId: "blind" }), /not authorized/, contract.name);
     assert.equal((await plugin.stats({ sessionId: "blind" })).totals.sessions, 3, "a failure is not kept");
+  } finally { await plugin.stop(); }
+});
+
+const within = <T>(work: Promise<T>, ms = 2_000): Promise<T> => Promise.race([work, new Promise<never>((_, reject) => { setTimeout(() => reject(new Error("no answer in time")), ms).unref(); })]);
+for (const way of ["fails", "hangs"] as const) test(`while the shared walk over the archive ${way}, everyone gets what does not need it, as before`, async () => {
+  const plugin = await world({ unread: true, lists: async options => { if (options.filter?.includeArchived) await (way === "fails" ? Promise.reject(new Error("too slow")) : new Promise(() => {})); } });
+  const plain = [[getTelemetry, {}], [getAnalytics, zone], [getRecaps, {}]] as const, walked = [[getStats, week], [getTokens, week]] as const;
+  try {
+    // Started, and failed or still under way.
+    void plugin.call(getStats, week).catch(() => {}); await new Promise(resolve => setTimeout(resolve, 60));
+    for (const [contract, input] of [...plain, ...(way === "fails" ? walked : [])]) assert.deepEqual(still(await within(plugin.call<object>(contract, input))), still(await within(plugin.host.raw<object>(contract, input, plugin.own))), contract.name);
+    assert.equal((await within(plugin.telemetry())).agents.length, 4); assert.deepEqual(await within(plugin.recaps()), ["recap-one", "recap-two"]);
+    await within(plugin.live());
+    const theirs = [await within(plugin.telemetry(ALPHA)), await within(plugin.analytics(ALPHA))];
+    assert.deepEqual(theirs.map(answer => answer.agents.map(agent => agent.agentId).sort()), [["archived", "one"], ["archived", "one"]]); assert.deepEqual(await within(plugin.recaps(ALPHA)), ["recap-one"]);
+    // Which logs are theirs only the walk can tell: an error rather than nothing used.
+    if (way === "fails") for (const [contract, input] of [...walked, [getTokenLive, { windowMinutes: 30, detail: "full", ...zone }]] as const) await assert.rejects(within(plugin.call(contract, input, ALPHA)), /timed out|超时/, contract.name);
+  } finally { await plugin.stop(); }
+});
+
+test("right after a start a limited caller's live view waits for the first walk, as it tells whose the logs are", async () => {
+  const plugin = await world({ unread: true, lists: async options => { if (options.filter?.includeArchived) await new Promise(resolve => setTimeout(resolve, 150)); } });
+  try { assert.deepEqual((await plugin.live(ALPHA)).agents.map(row => row.agentId).filter(id => id === "two" || id === null), []); } finally { await plugin.stop(); }
+});
+
+test("the plugin's own list of open sessions failing is an error for everyone, and is asked for again at the next poll", async () => {
+  let broken = true; const plugin = await world({ unread: true, lists: async options => { if (broken && !options.filter?.includeArchived) throw new Error("daemon busy"); } });
+  try {
+    for (const caller of [OWNER, ALPHA]) for (const [contract, input] of [[getTelemetry, {}], [getAnalytics, zone], [getStats, week], [getRecaps, {}]] as const) await assert.rejects(within(plugin.call(contract, input, caller)), /daemon busy/, contract.name);
+    broken = false;
+    assert.equal((await plugin.telemetry()).agents.length, 4); assert.equal((await plugin.telemetry(ALPHA)).agents.length, 2);
   } finally { await plugin.stop(); }
 });
 

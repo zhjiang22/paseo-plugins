@@ -222,6 +222,8 @@ export class StatsStore {
   async read(input: { range: StatsRange; utcOffsetMinutes: number; timeZone?: string; revision?: string }, paseo: PaseoApi, scope?: Scope | null): Promise<StatsResponse> {
     await this.ready;
     await this.directoryCache.refresh(paseo);
+    // A limited caller's sessions are only known from it: without it they would seem to have none.
+    if (scope && !this.directoryCache.loaded) throw new Error(t("serverStatsDirectory.m002"));
     if (this.background) await settleWithin(this.background.sync(this.directoryCache.agents, this.directoryCache.refreshedAt), 4_000);
     const now = this.now();
     // Commit the partial advance once. A later read/end starts at this new boundary.

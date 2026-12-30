@@ -31,7 +31,7 @@ export const digestTokenSources = (): ReadonlySet<TokenSource> => new Set(digest
  * and clock for tests. `access`: a caller who may not see every session gets only what theirs add up to.
  */
 export function registerTokens(server: PluginServerContext, deps: { directory: StatsDirectory; zones?: { note(zone: unknown): void }; store?: Omit<TokenStoreOptions, "agents">; access?: CallerAccess }): TokenModule {
-  const access = deps.access ?? new CallerAccess(server, undefined, deps.directory);
+  const access = deps.access ?? new CallerAccess(server);
   const store = new TokenStore({ ...deps.store, agents: deps.directory }), own = ownClient(server);
   // Not waited for, so it can outlive the call that asked; it reads the provider config only, which stays on the server.
   const discover = (paseo: PaseoApi) => { void store.discover(own ?? paseo); };
@@ -40,6 +40,8 @@ export function registerTokens(server: PluginServerContext, deps: { directory: S
     const { paseo } = context; deps.zones?.note(input.timeZone); discover(paseo);
     void deps.directory.refresh(paseo);
     const scope = await access.scope(context), now = Date.now();
+    // Whose a provider session is, only the walk tells.
+    if (scope && !deps.directory.loaded) await deps.directory.refresh(paseo);
     const { data, directory } = scope ? tokensInScope(store.data, deps.directory, scope, now - 2 * DAY) : { data: store.data, directory: deps.directory };
     return buildTokenLive(data, input, now, directory);
   });

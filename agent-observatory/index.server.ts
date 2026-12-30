@@ -91,7 +91,7 @@ export default function contribute(host: PluginServerContext) {
   const bridge = createProcessBridge();
   const directory = new StatsDirectory(undefined, undefined, own);
   // What the plugin knows of every session is cut to the ones each caller can see (Paseo 0.23 can limit one).
-  const access = new CallerAccess(host, undefined, directory);
+  const access = new CallerAccess(host);
   // The devices' time zone (clients report it with their reads): a limit notice without a zone, a background analysis's day
   // window and the token days are read in it, not in the daemon's (grok-F2).
   const zones = new DeviceZone();

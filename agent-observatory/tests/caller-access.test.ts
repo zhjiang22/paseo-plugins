@@ -190,15 +190,16 @@ test("the label status counts the workspaces the caller can see, and keeps an er
   } finally { await labels.close(); }
 });
 
-/** `scope` for one caller at a time on a 0.23 host; `ask` is one poll: the sessions they may see, or "everything". */
+/** `scope` on a 0.23 host; `ask` is one poll: the sessions they may see, or "everything"; `count`: how often the plugin's own list was read. */
 function limits(daemon: ReturnType<typeof sessionsDaemon>) {
-  const clock = { now: T0 }, own = { ...daemon.paseo, agents: { ...daemon.paseo.agents } } as PaseoApi, directory = new StatsDirectory(() => clock.now, undefined, own), { server } = pluginHost(own), access = new CallerAccess(server, () => clock.now, directory);
+  const clock = { now: T0 }, own = { ...daemon.paseo, agents: { ...daemon.paseo.agents } } as PaseoApi, { server } = pluginHost(own), access = new CallerAccess(server, () => clock.now), count = { reads: 0 };
+  own.agents.list = (options => { if (!options?.page?.cursor) count.reads++; return daemon.paseo.agents.list(options); }) as typeof own.agents.list;
   const ask = async (caller: { sessionId?: string; hidden?: readonly string[]; root?: boolean; used?: string[]; api?: PaseoApi; ids?: readonly string[] } = {}) => {
     const { paseo, used, close } = callerClient(caller.api ?? daemon.paseo, caller.hidden, caller.root);
     try { const scope = await access.scope({ paseo, origin: { sessionId: caller.sessionId } } as { paseo: PaseoApi }, caller.ids); return scope ? [...daemon.agents.keys(), ...caller.ids ?? []].filter((id, index, all) => all.indexOf(id) === index && scope.has(id)).sort() : "everything"; }
     finally { close(); caller.used?.push(...used); }
   };
-  return { access, clock, directory, own, ask };
+  return { access, clock, count, own, ask };
 }
 
 test("who sees everything: every open session is on their own list, and the host lets them ask about the root folder", async () => {
@@ -221,7 +222,7 @@ test("with no session open any limit covers all of them, and still hides the res
 
 test("sessions that start, end or go between the two reads never make an owner look limited", async () => {
   const daemon = sessionsDaemon(finished("one"), finished("two"), finished("three")), { access, clock, ask } = limits(daemon);
-  // Their list was read for the badge, and a session started before the plugin's own walk.
+  // Their list was read for the badge, and a session started before the plugin's own.
   await access.of({ paseo: callerClient(daemon.paseo).paseo, origin: { sessionId: "owner" } } as { paseo: PaseoApi })!.sessions(["one"]);
   daemon.change(finished("new", 1));
   assert.equal(await ask({ sessionId: "owner" }), "everything");
@@ -229,32 +230,48 @@ test("sessions that start, end or go between the two reads never make an owner l
   await access.of({ paseo: callerClient(daemon.paseo).paseo, origin: { sessionId: "busy" } } as { paseo: PaseoApi })!.sessions(["one"]);
   clock.now += 61_000; daemon.change(finished("quiet", -500)); for (let n = 0; n < 260; n++) daemon.change(finished(`busy${n}`, 10 + n));
   assert.equal(await ask({ sessionId: "busy" }), "everything");
-  // The walk is up to a minute old: one was archived since, one deleted.
-  daemon.change(finished("two", 0, { archivedAt: at(2) })); daemon.agents.delete("three");
-  assert.equal(await ask({ sessionId: "another-device" }), "everything");
   assert.notEqual(await ask({ sessionId: "limited", hidden: ["one"] }), "everything");
 });
 
-test("an answer waits for the plugin's own walk only when the last one is old", async () => {
-  const daemon = sessionsDaemon(finished("one")), { ask, clock, own, directory } = limits(daemon);
-  await ask({ sessionId: "app" });
-  const list = own.agents.list; let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
-  own.agents.list = (async options => { await gate; return list(options); }) as typeof list;
-  clock.now += 61_000; assert.equal(await ask({ sessionId: "app" }), "everything", "the walk is still under way");
-  release(); await directory.refresh(own);
-  // Hours without a poll: a session opened since is part of the question.
-  clock.now += 3_600_000; daemon.change(finished("later", 60));
-  assert.deepEqual(await ask({ sessionId: "root-workspace", hidden: ["later"], root: true }), ["one"]);
+test("a session archived or deleted between the plugin's list and theirs is not one they may not see", async () => {
+  const daemon = sessionsDaemon(finished("one"), finished("two"), finished("three")), { own, ask } = limits(daemon), list = own.agents.list;
+  let meanwhile = () => {};
+  own.agents.list = (async options => { const page = await list(options); meanwhile(); meanwhile = () => {}; return page; }) as typeof list;
+  meanwhile = () => { daemon.change(finished("two", 0, { archivedAt: at(2) })); daemon.agents.delete("three"); };
+  assert.equal(await ask({ sessionId: "owner" }), "everything");
+  // The same while one is hidden from them.
+  daemon.change(finished("four")); daemon.change(finished("five")); meanwhile = () => { daemon.agents.delete("four"); };
+  assert.deepEqual(await ask({ sessionId: "limited", hidden: ["five"], root: true }), ["one", "two"]);
+});
+
+test("the plugin's own list is read once for all who ask at once, and again for who asks later", async () => {
+  const { ask, count } = limits(sessionsDaemon(finished("one"), finished("two")));
+  const together = await Promise.all([...["a", "b", "c"].map(sessionId => ask({ sessionId })), ask({ sessionId: "a" })]);
+  assert.deepEqual([together, count.reads], [["everything", "everything", "everything", "everything"], 1]);
+  assert.equal(await ask({ sessionId: "a" }), "everything"); assert.equal(count.reads, 1, "kept for a minute per connection");
+  assert.equal(await ask({ sessionId: "d" }), "everything"); assert.equal(count.reads, 2);
 });
 
 test("who sees everything is asked once a minute, and a limit set meanwhile holds by then", async () => {
   const { ask, clock } = limits(sessionsDaemon(finished("one"), finished("two"))), poll = async (caller: Parameters<typeof ask>[0]) => { const used: string[] = []; const seen = await ask({ ...caller, used }); return [seen, used]; };
   assert.deepEqual(await poll({ sessionId: "app" }), ["everything", ["agents.list", "terminals.list"]]);
   for (let n = 0; n < 3; n++) assert.deepEqual(await poll({ sessionId: "app" }), ["everything", []]);
-  assert.deepEqual(await poll({ sessionId: "limited", hidden: ["two"] }), [["one"], ["agents.list", "agents.list", "agents.list"]], "and the refused folder is not asked about: the host would log it");
+  assert.deepEqual(await poll({ sessionId: "limited", hidden: ["two"] }), [["one"], ["agents.list", "agents.list"]], "and the refused folder is not asked about: the host would log it");
   assert.deepEqual(await poll({ sessionId: "limited", hidden: ["two"] }), [["one"], []]);
   clock.now += CALLER_KEEP_MS;
   assert.deepEqual((await poll({ sessionId: "app", hidden: ["two"] }))[0], ["one"]);
+});
+
+test("an archive that takes long holds up neither the badge nor the next poll twice", async () => {
+  const daemon = sessionsDaemon(finished("one"), finished("two"), finished("old", 0, { archivedAt: at(1) })), { access, ask } = limits(daemon), list = daemon.paseo.agents.list;
+  let archives = 0, end!: (error: Error) => void; const stuck = new Promise<never>((_, reject) => { end = reject; });
+  const slow = { ...daemon.paseo, agents: { ...daemon.paseo.agents, list: async (options: { filter?: { includeArchived?: boolean } }) => { if (options.filter?.includeArchived) { archives++; await stuck; } return list(options as never); } } } as unknown as PaseoApi;
+  const polls = [1, 2, 3].map(() => ask({ sessionId: "limited", hidden: ["two"], api: slow }).catch((error: Error) => error.message));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const badge = access.of({ paseo: callerClient(daemon.paseo, ["two"]).paseo, origin: { sessionId: "limited" } } as { paseo: PaseoApi })!.sessions(["one", "two"]);
+  assert.deepEqual([...await Promise.race([badge, new Promise<string[]>(resolve => { setTimeout(() => resolve(["held up"]), 500); })])], ["one"]);
+  end(new Error("No response after 12000ms")); assert.deepEqual(await Promise.all(polls), Array(3).fill("No response after 12000ms")); assert.equal(archives, 1);
+  assert.deepEqual(await ask({ sessionId: "limited", hidden: ["two"] }), ["old", "one"], "asked for again at the next poll");
 });
 
 test("a limited caller's new session is theirs at the next poll; two callers with the same sessions share a key", async () => {
@@ -267,13 +284,15 @@ test("a limited caller's new session is theirs at the next poll; two callers wit
 });
 
 test("a host that cannot answer is no verdict: the read fails, and an error past the host's check is none of it", async () => {
-  const daemon = sessionsDaemon(finished("one")), { ask, clock, own, directory } = limits(daemon), terminals = (error: Error) => ({ ...daemon.paseo, terminals: { list: async () => { throw error; } } }) as unknown as PaseoApi;
+  const daemon = sessionsDaemon(finished("one")), { ask, own } = limits(daemon), terminals = (error: Error) => ({ ...daemon.paseo, terminals: { list: async () => { throw error; } } }) as unknown as PaseoApi;
   await assert.rejects(ask({ sessionId: "a", api: terminals(new Error("Daemon client closed")) }), /closed/);
   assert.equal(await ask({ sessionId: "a" }), "everything", "a failure is not kept");
   assert.equal(await ask({ sessionId: "b", api: terminals(Object.assign(new Error("Terminal manager not available"), { code: "handler_error" })) }), "everything");
-  // The plugin's own list could never be read: nothing to compare with.
+  // The plugin's own list cannot be read: nothing to compare with.
   const list = own.agents.list; own.agents.list = async () => { throw new Error("busy"); };
-  const fresh = new StatsDirectory(() => clock.now, undefined, own), access = new CallerAccess(pluginHost(own).server, () => clock.now, fresh);
-  await assert.rejects(access.scope({ paseo: callerClient(daemon.paseo).paseo, origin: { sessionId: "c" } } as { paseo: PaseoApi }), /timed out|超时/);
-  own.agents.list = list; assert.equal(directory.loaded, true);
+  for (const caller of [{ sessionId: "c" }, { sessionId: "d", hidden: ["one"] }]) await assert.rejects(ask(caller), /busy/);
+  own.agents.list = list; assert.equal(await ask({ sessionId: "c" }), "everything"); assert.deepEqual(await ask({ sessionId: "d", hidden: ["one"] }), []);
+  // Nor when only the second look at it fails.
+  let reads = 0; own.agents.list = (async options => { if (reads++) throw new Error("busy again"); return list(options); }) as typeof list;
+  await assert.rejects(ask({ sessionId: "e", hidden: ["one"], root: true }), /busy again/);
 });

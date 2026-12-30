@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { t } from "../shared/text";
 import type { PaseoApi } from "./paseo-types";
 import { ownClient } from "./own-client";
 import { contentRevision } from "./revision";
-import type { StatsDirectory } from "./stats-directory";
 
 /** The sessions of a caller who may not see all of them. `key` is the same for the same sessions. */
 export interface Scope { has(agentId: string): boolean; readonly key: string }
@@ -23,13 +21,13 @@ export interface Viewer {
   scope(ids?: readonly string[]): Promise<Scope | null>;
 }
 interface View {
-  at: number; whole: boolean; archive: boolean; all: boolean | undefined; sessions: Map<string, boolean>; workspaces: Set<string>;
+  at: number; whole: boolean; archive: Promise<void> | null; all: boolean | undefined; sessions: Map<string, boolean>; workspaces: Set<string>;
   schedules: ReadonlySet<string> | null; scope: (Scope & { size: number }) | null; turn: Promise<unknown>;
 }
 
 /** How long an answer of the host stands: a limit changed while the session is connected holds here within a minute. */
 export const CALLER_KEEP_MS = 60_000;
-/** As far as the plugin's own walk goes (server/stats-directory.ts). */
+/** 4,000 sessions, as far as the shared walk goes (server/stats-directory.ts). */
 const PAGE = 200, PAGES = 20, RECENT = 50;
 /** Errors of the listing itself: it got past the host's check. */
 const PAST_CHECK = new Set<unknown>(["handler_error", "terminal_worker_incompatible"]);
@@ -46,8 +44,8 @@ const PAST_CHECK = new Set<unknown>(["handler_error", "terminal_worker_incompati
 export class CallerAccess {
   private readonly own: PaseoApi | undefined;
   private readonly views = new Map<string, View>();
-  /** `directory`: the plugin's own list of sessions, needed for `scope`. */
-  constructor(server: object, private readonly now: () => number = Date.now, private readonly directory?: Pick<StatsDirectory, "agents" | "loaded" | "refreshedAt" | "refresh">) { this.own = ownClient(server); }
+  private reading: Promise<ReadonlySet<string>> | null = null;
+  constructor(server: object, private readonly now: () => number = Date.now) { this.own = ownClient(server); }
 
   /** `Viewer.scope` of the caller; null as well where no caller is limited. */
   async scope(context: { paseo: PaseoApi }, ids?: readonly string[]): Promise<Scope | null> { return await this.of(context)?.scope(ids) ?? null; }
@@ -82,43 +80,38 @@ export class CallerAccess {
       workspaces: () => inTurn(async () => { await whole(); return view.workspaces; }),
       schedules: () => inTurn(async () => view.schedules ??= new Set((await (paseo as unknown as { schedules: { list(): Promise<Array<{ id: string }>> } }).schedules.list()).map(schedule => schedule.id))),
       scope: async (ids = []) => {
-        // The walk comes round once a minute: the last one will do, or every answer would wait for it that often. None recent, after a
-        // quiet time: wait, but outside the turn, so that the badge's reads do not.
-        const walk = this.directory?.refresh(own);
-        if (!this.directory?.loaded || this.now() - this.directory.refreshedAt > 2 * CALLER_KEEP_MS) await walk;
-        return inTurn(async () => {
-          if (view.all ??= await whole().then(() => this.seesAll(own, paseo, view))) return null;
-          const read = !view.archive;
-          if (read) { await this.list(paseo, view, "created_at", PAGE, PAGES, true); view.archive = true; }
-          await settle(ids, read, true);
-          return this.scopeOf(view);
-        });
+        // Not in turn, like the archive below: the badge's reads do not wait for either.
+        const open = view.all === undefined ? await this.openShared(own) : null;
+        if (await inTurn(async () => view.all ??= await this.seesAll(own, paseo, view, open!, whole))) return null;
+        // The archive can take long: one read for all polls that come meanwhile. The call it belongs to waits too, so its client stays.
+        const read = !view.archive;
+        await (view.archive ??= this.list(paseo, view, "created_at", PAGE, PAGES, true).catch(error => { view.archive = null; throw error; }));
+        return inTurn(async () => { await settle(ids, read, true); return this.scopeOf(view); });
       },
     };
   }
 
   /**
    * Whether nothing is hidden from the caller. Two questions, as either alone lets some limited callers through:
-   * - Does their own list have every open session the plugin's list has? With no other session open, any limit does.
+   * - Does their own list have every session in `open`, the plugin's own list? With no other session open, any limit does.
    * - May they ask about the root folder? Listing its terminals only asks: it is the host's check of a folder, and starts nothing. Any
    *   limit is refused there, unless it takes in the root itself (a workspace or project opened at `/`).
    * So a caller limited to such a workspace while no session outside it is open is taken for one who sees everything. Its files are the
    * whole host's anyway.
    *
-   * The two lists are read at different times (the plugin's may be two minutes old). A session theirs lacks is looked up in a fresh one,
-   * which must have it if it is not hidden, and then in the plugin's: it may have been archived or deleted. So neither makes an owner
-   * look limited.
+   * The two lists are read at different times. A session theirs lacks is looked up in one read after the plugin's, which must have it if
+   * it is not hidden, and then in the plugin's again: it may have been archived or deleted. So neither makes an owner look limited.
+   *
+   * Not from the shared walk (server/stats-directory.ts): that reads the archive too, which can take long or fail on a large host, and
+   * the owner's answers must not depend on it.
    */
-  private async seesAll(own: PaseoApi, paseo: PaseoApi, view: View): Promise<boolean> {
-    // The plugin's own list could not be read either.
-    if (!this.directory?.loaded) throw new Error(t("serverStatsDirectory.m002"));
-    const missing = () => this.directory!.agents.filter(agent => !agent.archivedAt && !view.sessions.get(agent.id));
-    if (missing().length) await this.list(paseo, view, "created_at", PAGE, PAGES);
+  private async seesAll(own: PaseoApi, paseo: PaseoApi, view: View, open: ReadonlySet<string>, whole: () => Promise<boolean>): Promise<boolean> {
+    const read = await whole(), missing = () => [...open].filter(id => !view.sessions.get(id));
+    if (!read && missing().length) await this.list(paseo, view, "created_at", PAGE, PAGES);
     const hidden = missing();
     if (hidden.length) {
-      const open = this.blank();
-      await this.list(own, open, "created_at", PAGE, PAGES);
-      if (hidden.some(agent => open.sessions.has(agent.id))) return false;
+      const still = await this.open(own);
+      if (hidden.some(id => still.has(id))) return false;
     }
     try { await (paseo as unknown as { terminals: { list(options: { cwd: string }): Promise<unknown> } }).terminals.list({ cwd: "/" }); return true; }
     catch (error) {
@@ -129,6 +122,15 @@ export class CallerAccess {
     }
   }
 
+  /** Every open session, as the plugin's own client lists them. */
+  private async open(own: PaseoApi): Promise<ReadonlySet<string>> {
+    const view = this.blank();
+    await this.list(own, view, "created_at", PAGE, PAGES);
+    return new Set(view.sessions.keys());
+  }
+  /** The same, one read for all who ask while it is under way. */
+  private openShared(own: PaseoApi): Promise<ReadonlySet<string>> { return this.reading ??= this.open(own).finally(() => { this.reading = null; }); }
+
   private scopeOf(view: View): Scope {
     const ids = new Set([...view.sessions].filter(([, theirs]) => theirs).map(([id]) => id));
     // A list only grows until it is read again.
@@ -136,7 +138,7 @@ export class CallerAccess {
     return view.scope;
   }
 
-  private blank(): View { return { at: this.now(), whole: false, archive: false, all: undefined, sessions: new Map(), workspaces: new Set(), schedules: null, scope: null, turn: Promise.resolve() }; }
+  private blank(): View { return { at: this.now(), whole: false, archive: null, all: undefined, sessions: new Map(), workspaces: new Set(), schedules: null, scope: null, turn: Promise.resolve() }; }
 
   private view(sessionId: string | undefined): View {
     const now = this.now(), kept = sessionId ? this.views.get(sessionId) : undefined;

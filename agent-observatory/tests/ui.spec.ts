@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { test, expect, type Page, type TestInfo } from "@playwright/test";
 
 type Fixture = typeof globalThis & {
-  __previewBeforeRecheck?: () => Promise<void>; __previewResumeRecheck?: () => void;
+  __previewBeforeRecheck?: () => Promise<void>; __previewResumeRecheck?: () => void; __previewRecheck?: object;
   __previewOpenedAgent?: string; __previewClipboard?: string; __previewAgentOperations: Array<{ type: string; agentId?: string; workspaceId?: string; input?: unknown }>;
   __previewRpcCalls: Array<{ name: string; input: { agentId?: string; attentionTimestamp?: string } }>; __previewTimelineCalls: unknown[];
   __previewTimelineActive(id: string): number; __previewGetAgent(id: string): { attentionTimestamp: string; pendingPermissions: unknown[] };
@@ -654,6 +654,158 @@ test("Reflect clears a valid preview on read failure and ignores late replies af
   expect(await page.evaluate(() => (globalThis as Fixture).__previewAgentOperations)).toEqual([]);
   expect(await rpcCalls(page, "observatory.deferred.send")).toEqual([]);
   expect(await rpcCalls(page, "observatory.deferred.enqueue")).toEqual([]);
+});
+
+const clipboard = (page: Page) => page.evaluate(() => (globalThis as Fixture).__previewClipboard);
+const recheckFinds = (page: Page, found: object | undefined) => page.evaluate(next => { (globalThis as Fixture).__previewRecheck = next; }, found);
+async function openAnalysis(page: Page, testInfo: TestInfo, scenario: string, title: string) {
+  await open(page, testInfo, scenario);
+  await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+  await reportsView(page);
+  await page.getByRole("button", { name: "新建分析", exact: true }).first().click();
+  await page.getByRole("textbox", { name: "搜索可分析的 Agent" }).fill(title);
+  await page.getByRole("button", { name: `选择分析 ${title}` }).click();
+  return page.getByTestId("insights-panel");
+}
+async function analysisMenu(page: Page) {
+  await page.getByTestId("insights-panel").getByRole("button", { name: "更多分析操作", exact: true }).click();
+  return page.getByRole("dialog", { name: "更多分析操作", exact: true });
+}
+
+test("Reflect shows its advice when the session has moved on, says so, and copies only what the reader has seen", async ({ page }, testInfo) => {
+  const preview = await openReflection(page, testInfo), advice = preview.getByTestId("reflect-preview"), copy = preview.getByTestId("reflect-copy");
+  await expect(preview.getByText(/未发现与建议冲突的新证据/)).toBeVisible();
+  await screenshot(page, testInfo, "reflect-current");
+  const moved = { status: "moved", newSteps: 3, waitChanged: false, evidenceRef: "mobile-bootstrap:fixture-mobile-bootstrap:6-6" };
+  // Moved on between the preview and the copy: shown, not copied.
+  await recheckFinds(page, moved);
+  await copy.click();
+  await expect(preview.getByText("反思之后会话又有新进展：新增 3 步。 采用这条建议前，请先核对最新进展。", { exact: true })).toBeVisible();
+  await expect(preview.getByText(/第一个可能相关的新步骤 · mobile-bootstrap:fixture-mobile-bootstrap:6-6/)).toBeVisible();
+  await expect(advice).toHaveText("若仍无设备，请先连接测试设备。");
+  expect(await clipboard(page)).toBeFalsy();
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "reflect-moved");
+  // A new kind of warning is shown first as well.
+  await recheckFinds(page, { ...moved, newSteps: 4, waitChanged: true });
+  await copy.click();
+  await expect(preview.getByText(/新增 4 步。\s反思之后，等待项或待审批状态有变化。/)).toBeVisible();
+  expect(await clipboard(page)).toBeFalsy();
+  // More of the same is what the reader already accepted.
+  await recheckFinds(page, { ...moved, newSteps: 9, waitChanged: true });
+  await copy.click();
+  await expect.poll(() => clipboard(page)).toBe("若仍无设备，请先连接测试设备。");
+  await expect(preview).toHaveCount(0);
+  // Not remembered: the next look checks again. From moved on to withheld: shown, and nothing left to copy.
+  await expect(page.getByTestId("reflection-report").getByText(/新增 9 步/)).toHaveCount(0);
+  await page.getByTestId("reflect-review").click();
+  await expect(advice).toBeVisible();
+  await page.evaluate(() => { (globalThis as Fixture).__previewClipboard = ""; });
+  await recheckFinds(page, { status: "stale", reason: "recovered", suggestion: null, evidenceRef: "mobile-bootstrap:fixture-mobile-bootstrap:9-9" });
+  await copy.click();
+  await expect(preview.getByText(/建议已过时.*已经成功/)).toBeVisible();
+  await expect(advice).toHaveCount(0);
+  await expect(copy).toHaveCount(0);
+  expect(await clipboard(page)).toBeFalsy();
+  await screenshot(page, testInfo, "reflect-withheld");
+  await recheckFinds(page, { status: "uncertain", reason: "succeeded", suggestion: null });
+  await preview.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByTestId("reflect-review").click();
+  await expect(preview.getByText(/需重新判断.*同一操作后来成功了/)).toBeVisible();
+  await expect(copy).toHaveCount(0);
+  expect(await page.evaluate(() => (globalThis as Fixture).__previewAgentOperations)).toEqual([]);
+  expect(await rpcCalls(page, "observatory.deferred.send")).toEqual([]);
+});
+
+test("Reflect is offered only while the session runs a turn, also once its sheet is open", async ({ page }, testInfo) => {
+  const panel = await openAnalysis(page, testInfo, "reflect", "准备移动端测试"), button = panel.getByTestId("reflect-open");
+  await expect(button).toBeEnabled();
+  let more = await analysisMenu(page);
+  await expect(more.getByRole("button", { name: "换个模型分析", exact: true })).toBeVisible();
+  await expect(more.getByRole("button", { name: "反思", exact: true })).toHaveCount(0);
+  await more.getByRole("button", { name: "刷新分析", exact: true }).click();
+  await button.click();
+  const sheet = page.getByRole("dialog", { name: "反思", exact: true }), confirm = sheet.getByTestId("reflect-confirm");
+  await sheet.getByText("fixture-review", { exact: true }).click();
+  await expect(confirm).toBeEnabled();
+  await page.evaluate(() => (globalThis as Fixture).__previewCompleteAgent("mobile-bootstrap"));
+  await expect(sheet.getByText("只能在会话执行一轮任务时反思，它现在没有在执行。", { exact: true })).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await sheet.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(button).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "分析当前 Agent", exact: true })).toBeEnabled();
+  more = await analysisMenu(page);
+  await expect(more.getByRole("button", { name: "反思", exact: true })).toBeDisabled();
+  await expect(more.getByText("只能在会话执行一轮任务时反思，它现在没有在执行。", { exact: true })).toBeVisible();
+  expect(await rpcCalls(page, "observatory.insights.start")).toEqual([]);
+});
+
+test("a host without an approved reviewer has Reflect only in the menu, where it says what is missing or why its file was refused", async ({ page }, testInfo) => {
+  for (const [scenario, reason] of [["all", "这台主机还没有已核验的审核模型。"], ["reflect-setup", "已拒绝 reflect-reviewers.json：主机上的其他用户可以修改它。请只给所有者写权限，例如 0600。"]]) {
+    const panel = await openAnalysis(page, testInfo, scenario, "准备移动端测试");
+    await expect(panel.getByRole("button", { name: "分析当前 Agent", exact: true })).toBeEnabled();
+    await expect(panel.getByTestId("reflect-open")).toHaveCount(0);
+    expect(await rpcCalls(page, "observatory.insights.reviewers")).toEqual([]);
+    await (await analysisMenu(page)).getByRole("button", { name: "反思", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "反思", exact: true });
+    await expect(sheet.getByText(reason, { exact: true })).toBeVisible();
+    await expect(sheet.getByTestId("reflect-setup")).toContainText("plugin-data/agent-observatory/reflect-reviewers.json");
+    await expect(sheet.getByTestId("reflect-confirm")).toHaveCount(0);
+    await noHorizontalOverflow(page);
+    if (scenario === "reflect-setup") await screenshot(page, testInfo, "reflect-setup");
+  }
+});
+
+test("after a reflection ordinary analysis and the messages queued for the session stay as they were, whichever report is shown", async ({ page }, testInfo) => {
+  const panel = await openAnalysis(page, testInfo, "reflect-deferred", "重构支付服务");
+  await panel.getByRole("button", { name: "分析当前 Agent", exact: true }).click();
+  await panel.getByRole("button", { name: "发给这个 Agent", exact: true }).first().click();
+  const send = page.getByRole("dialog", { name: "发给这个 Agent", exact: true });
+  await send.getByRole("button", { name: "发送", exact: true }).click();
+  await send.getByRole("button", { name: "等这一轮结束再发", exact: true }).click();
+  await expect(send).toHaveCount(0);
+  const queued = panel.getByLabel("排队中：分析建议「复用已通过的测试结果」", { exact: true });
+  await expect(queued).toBeVisible();
+  await panel.getByTestId("reflect-open").click();
+  const sheet = page.getByRole("dialog", { name: "反思", exact: true });
+  await sheet.getByText("fixture-review", { exact: true }).click();
+  await sheet.getByTestId("reflect-confirm").click();
+  const reflection = panel.getByTestId("reflection-report");
+  await expect(reflection).toBeVisible();
+  // Everything the ordinary report offered is still there, and so is the message that waits.
+  await expect(queued).toBeVisible();
+  await expect(queued.getByRole("button", { name: /^取消排队/ })).toBeVisible();
+  for (const name of ["重新分析", "增量跟进"]) await expect(panel.getByRole("button", { name, exact: true })).toBeEnabled();
+  const more = await analysisMenu(page);
+  for (const name of ["换个模型分析", "完整复盘"]) await expect(more.getByRole("button", { name, exact: true })).toBeEnabled();
+  await noHorizontalOverflow(page);
+  await more.getByRole("button", { name: "刷新分析", exact: true }).click();
+  await screenshot(page, testInfo, "reflect-beside-analysis");
+  // The ordinary report is one tap away, and a new analysis takes over again.
+  await panel.getByRole("button", { name: /^报告已就绪/ }).first().click();
+  await expect(reflection).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "复制分析报告", exact: true })).toBeVisible();
+  await expect(queued).toBeVisible();
+  await panel.getByRole("button", { name: /^反思 · 报告已就绪/ }).first().click();
+  await expect(reflection).toBeVisible();
+  await panel.getByRole("button", { name: "增量跟进", exact: true }).click();
+  await expect(reflection).toHaveCount(0);
+  expect((await rpcCalls(page, "observatory.insights.start")).map(call => call.mode)).toEqual(["incremental", "reflect", "incremental"]);
+});
+
+test("a failed analysis keeps its reason and retry beside a newer reflection", async ({ page }, testInfo) => {
+  const panel = await openAnalysis(page, testInfo, "reflect-failed", "重构支付服务");
+  await panel.getByRole("button", { name: "分析当前 Agent", exact: true }).click();
+  const retry = panel.getByRole("button", { name: "重试分析", exact: true });
+  await expect(retry).toBeVisible();
+  await panel.getByTestId("reflect-open").click();
+  const sheet = page.getByRole("dialog", { name: "反思", exact: true });
+  await sheet.getByText("fixture-review", { exact: true }).click();
+  await sheet.getByTestId("reflect-confirm").click();
+  await expect(panel.getByTestId("reflection-report")).toBeVisible();
+  await expect(panel.getByText("模拟分析进程中断，请重试。", { exact: true })).toBeVisible();
+  await retry.click();
+  expect((await rpcCalls(page, "observatory.insights.start")).map(call => call.mode)).toEqual(["incremental", "reflect", "incremental"]);
 });
 
 test("AI analysis exposes cancellation and insufficient-trajectory states without forced overrides", async ({ page }, testInfo) => {

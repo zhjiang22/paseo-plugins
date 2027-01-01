@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**A report whose turn count was lost is no longer called current** (issue #100, reported by @LucaLin233)
+- A report remembers how many turns its agent had taken, and a later turn marks it as outdated. These counts were kept for 2,000 agents only. Past that, or when `insight-index.json` was unreadable and the reports were recovered from their files, a count was gone or began again at 0, and an outdated report could show no warning.
+- The count of an agent whose analysis is queued, running or kept is now always kept. All other agents share the 2,000 places as before, the newest first. An automatic analysis also notices a turn that began while it read, however many agents are active.
+- A count now has an id, and the report remembers it. When the count was lost, a turn since then shows as new execution, without a number. Until there is one, the report says that it is not known whether there has been new execution. A report made before any recorded activity still counts as current until the next turn.
+- Reports of older versions read as before while their count is there. If it is missing, behind the report, or level with it although a turn began later, the above applies. On a host that had reached the 2,000, a count that is ahead gives no number, and a report made before any recorded activity reads as not known.
+- An older plugin version reads the new files. It drops the ids, and after an update the reports are judged as older ones again.
+
 **Reflect: one independent review of a session while it runs** (PR #94, by XUJiahua)
 - Asks a reviewer that the host's operator has verified to have no tools, in an empty session of its own, whether a running turn is healthy, stuck, off track or blocked. One user prompt and one tool call are enough. The advice can only be copied: nothing is sent, queued or interrupted.
 - The advice is checked against the session before it is shown and again before it is copied, without a model request. A session that has moved on since still gets it, with a warning, the number of new steps and the first one that may matter. It is withheld when the turn ended or changed, the goal changed, a cited failure works now, or the evidence no longer matches.

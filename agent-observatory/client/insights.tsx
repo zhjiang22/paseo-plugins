@@ -332,7 +332,7 @@ function Report({ theme, job, onFeedback, feedbackPending, onOpenEvidence, onSen
     catch { toast.error(t("coreInsights.couldNotCopyTryAgainLater")); }
   };
   return <View style={{ gap: space.xl }}>
-    {job.freshness?.state === "unknown" ? <Banner theme={theme} tone="warning" message={t("coreInsights.thisOlderReportHasNoExecutionVersion")} /> : null}
+    {job.freshness?.state === "unknown" ? <Banner theme={theme} tone="warning" message={job.source ? t("coreInsights.newActivityUnknown") : t("coreInsights.thisOlderReportHasNoExecutionVersion")} /> : null}
     {job.freshness?.state === "new_activity" ? <Banner theme={theme} tone="warning" message={job.freshness.newTurns ? t("coreInsights.newActivityTurns", { count: job.freshness.newTurns }) : t("coreInsights.newActivity")} /> : null}
     <View style={{ gap: space.sm }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>

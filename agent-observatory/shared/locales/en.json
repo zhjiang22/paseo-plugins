@@ -1021,6 +1021,7 @@
       "other": "There have been {count} new turns since this report. Its conclusions apply only to the evidence available then"
     },
     "newActivity": "There has been new execution since this report. Its conclusions apply only to the evidence available then",
+    "newActivityUnknown": "It is not known whether there has been new execution since this report. Its conclusions apply only to the evidence available then",
     "webClaims": "Web-based claims",
     "passageFound": "Passage found",
     "passageFoundNote": "This passage is in the recorded text of the page",

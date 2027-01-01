@@ -14,9 +14,12 @@ const MAX_REFLECTION_STATUSES = 2;
 export const MAX_REPORT_BYTES = 768 * 1024;
 export const MAX_REPORT_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_INDEX_BYTES = 8 * 1024 * 1024;
+/** How many cooldowns the index keeps, and how many turn counters besides those that a job needs. */
+export const MAX_INDEXED_AGENTS = 2000;
 const active = new Set(["queued", "collecting", "analyzing"]);
 export const cooldownSchema = z.object({ fingerprint: z.string(), analyzedAt: z.string(), reportId: z.string(), source: insightSourceSchema.optional() });
-export const activitySchema = z.object({ turns: z.number().int().nonnegative(), generation: z.number().int().nonnegative(), latestTurnAt: z.string().nullable() });
+/** `counterId`: given when a baseline is first read from the counter. It tells the counter from one that began again at 0 (#100). */
+export const activitySchema = z.object({ turns: z.number().int().nonnegative(), generation: z.number().int().nonnegative(), latestTurnAt: z.string().nullable(), counterId: z.string().optional() });
 export type InsightCooldown = z.infer<typeof cooldownSchema>;
 export type InsightActivity = z.infer<typeof activitySchema>;
 export interface InsightStoredState { settings: InsightSettings; jobs: InsightJob[]; cooldowns: Record<string, InsightCooldown>; activity: Record<string, InsightActivity>; revision: number }
@@ -64,6 +67,29 @@ export function retainInsightJobs(jobs: InsightJob[]): InsightJob[] {
     return statuses++ < 60;
   });
 }
+/** The counter with an id, so that a baseline can be read from it; one at 0 for an agent nothing was recorded for. */
+export function identifiedCounter(counter: InsightActivity | undefined): InsightActivity & { counterId: string } {
+  return { turns: 0, generation: 0, latestTurnAt: null, ...counter, counterId: counter?.counterId ?? randomUUID() };
+}
+/**
+ * Whether a baseline can have been read from this counter, which has no id. `complete`: none of the counters was dropped or lost.
+ * Before counters had ids, an agent nothing was recorded for had none, and its report a baseline of 0.
+ */
+function gaveBaseline(counter: InsightActivity | undefined, source: NonNullable<InsightJob["source"]>, complete: boolean): boolean {
+  if (!counter) return complete && !source.observedTurnCounter && !source.observedGeneration;
+  if (counter.turns < source.observedTurnCounter || counter.generation < (source.observedGeneration ?? 0)) return false;
+  // Level with the baseline although a turn began after it: the counter began again. One that is ahead gives no such sign.
+  return counter.turns > source.observedTurnCounter ? complete : !(Date.parse(counter.latestTurnAt ?? "") > Date.parse(source.capturedAt));
+}
+/** Gives every agent with a baseline a counter with an id, where the file had none: an older version wrote it, or the counters were lost. */
+function identifyCounters(jobs: InsightJob[], activity: Record<string, InsightActivity>, complete: boolean) {
+  for (const agentId of new Set(jobs.filter(job => job.source && !activity[job.agentId]?.counterId).map(job => job.agentId))) {
+    const counter = activity[agentId], identified = activity[agentId] = identifiedCounter(counter);
+    for (const { source } of jobs.filter(job => job.agentId === agentId)) if (source) {
+      if (gaveBaseline(counter, source, complete)) source.observedCounterId = identified.counterId; else delete source.observedCounterId;
+    }
+  }
+}
 export class InsightStorage {
   error: string | null = null;
   private writes: Promise<void> = Promise.resolve();
@@ -104,11 +130,12 @@ export class InsightStorage {
     } }
     catch { settingsBroken = true; settings.autoEnabled = false; this.error = t("serverInsightStorage.m003"); await this.backup(config); }
     const result: InsightStoredState = { settings, jobs: [], cooldowns: {}, activity: {}, revision: 1 };
-    let imported = false;
+    let imported = false, countersComplete = false;
     try {
       const raw = await this.read(index, MAX_INDEX_BYTES);
       if (raw !== undefined) {
         const saved = indexSchema.parse(raw); result.cooldowns = saved.cooldowns; result.activity = saved.activity; result.revision = saved.revision;
+        countersComplete = Object.keys(saved.activity).length < MAX_INDEXED_AGENTS;
         if (!settingsKnown && !settingsBroken) { result.settings.autoEnabled = false; this.error = t("serverInsightStorage.m004"); }
         for (const summary of saved.jobs) {
           let job: InsightJob = insightJobSchema.parse({ ...summary, report: null });
@@ -145,6 +172,7 @@ export class InsightStorage {
     for (const job of [...result.jobs].reverse()) if (!job.reviewer && job.status === "completed" && !result.cooldowns[job.agentId]) result.cooldowns[job.agentId] = {
       fingerprint: "", analyzedAt: job.source?.capturedAt ?? job.updatedAt, reportId: job.id, source: job.source };
     result.jobs = retainInsightJobs(result.jobs);
+    identifyCounters(result.jobs, result.activity, countersComplete);
     if (!settingsKnown || settingsBroken || settingsMigrated) await this.saveSettings(result.settings);
     if (imported) { await this.save(result); if (this.lastSaveSucceeded) await this.backup(legacy); }
     return result;

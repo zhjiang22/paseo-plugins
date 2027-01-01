@@ -503,6 +503,22 @@ test("AI insight hub can configure automatic analysis and inspect evidence-backe
   expect(errors).toEqual([]);
 });
 
+test("a report says so when it is not known whether its agent has run since (#100)", async ({ page }, testInfo) => {
+  const lost = "无法确定报告之后是否又有新执行，结论只针对当时的证据", older = "这份旧报告没有记录执行版本，可做一次完整复盘建立基线";
+  for (const [scenario, shown, hidden] of [["insights-unknown", lost, older], ["insights-no-source", older, lost]] as const) {
+    await open(page, testInfo, scenario);
+    await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+    await reportsView(page);
+    await page.getByRole("button", { name: "新建分析", exact: true }).first().click();
+    await page.getByRole("button", { name: "选择分析 重构支付服务", exact: true }).click();
+    const panel = page.getByTestId("insights-panel");
+    await panel.getByRole("button", { name: "分析当前 Agent", exact: true }).click();
+    await expect(panel.getByText(shown, { exact: true })).toBeVisible();
+    await expect(panel.getByText(hidden, { exact: true })).toHaveCount(0);
+    await noHorizontalOverflow(page);
+  }
+});
+
 test("a finding shows what was found for each web-based claim, and each page once with every search that has it (#73)", async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

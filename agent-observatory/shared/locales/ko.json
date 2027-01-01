@@ -934,6 +934,7 @@
     "reportHistory": "{state} · {time}",
     "newActivityTurns": "이 보고서 이후 새 턴이 {count}회 실행되었습니다. 결론은 당시 확인된 근거에만 적용됩니다.",
     "newActivity": "이 보고서 이후 새로운 실행이 있었습니다. 결론은 당시 확인된 근거에만 적용됩니다.",
+    "newActivityUnknown": "이 보고서 이후 새로운 실행이 있었는지 확인할 수 없습니다. 결론은 당시 확인된 근거에만 적용됩니다.",
     "webClaims": "웹 기반 주장",
     "passageFound": "구절 확인됨",
     "passageFoundNote": "기록된 페이지 텍스트에 이 구절이 있습니다",

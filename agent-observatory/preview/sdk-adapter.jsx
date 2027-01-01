@@ -281,7 +281,13 @@ export function useRpc(contract) {
         result = { ...all.job, feedback: { ...fixtureSuggestionsState.feedback } }; break;
       }
       case "observatory.insights.report": result={job:fixtureInsightState.jobs.find(job=>job.id===input.jobId)??null,revision:insightSequence};break;
-      case "observatory.insights.feedback": {const job=fixtureInsightState.jobs.find(j=>j.id===input.jobId);job.findingFeedback={...job.findingFeedback,[input.findingId]:{status:input.status,updatedAt:new Date().toISOString()}};insightSequence++;result=job;break;}
+      case "observatory.insights.feedback": {
+        const job = fixtureInsightState.jobs.find(j => j.id === input.jobId);
+        job.completedAt ??= job.updatedAt;
+        job.updatedAt = new Date().toISOString();
+        job.findingFeedback = { ...job.findingFeedback, [input.findingId]: { status: input.status, updatedAt: job.updatedAt } };
+        insightSequence++; result = job; break;
+      }
       case "observatory.telemetry.get": result = fixtureTelemetry; break;
       case "observatory.quota.get": result = fixtureQuota(Date.now(), scenarioName()); break;
       case "observatory.live.get": result = { mode: "full", unchanged: false, revision: `live-${fixtureLiveExtras.length}`, agents: fixtureLiveExtras }; break;

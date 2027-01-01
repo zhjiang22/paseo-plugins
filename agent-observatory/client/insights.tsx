@@ -1,5 +1,6 @@
 import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
+import { reportTime } from "../shared/insight-time";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, AppState, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -327,8 +328,9 @@ function Report({ theme, job, onFeedback, feedbackPending, onOpenEvidence, onSen
   if (!job.report) return null;
   const report = job.report;
   if (report.reflection) return <ReflectionReport theme={theme} job={job} onOpenEvidence={onOpenEvidence} />;
+  const analyzedAt = reportTime(job);
   const copy = async () => {
-    try { await copyText(JSON.stringify({ agentId: job.agentId, agentTitle: job.agentTitle, projectName: job.projectName, analyzedAt: job.updatedAt, model: job.model, effort: job.effort, coverage: job.coverage, source: job.source, freshness: job.freshness, reviewContext: job.reviewContext, findingFeedback: job.findingFeedback, report, evidence: job.evidence ?? [] }, null, 2)); toast.show(t("coreInsights.analysisReportCopied"), { variant: "success" }); }
+    try { await copyText(JSON.stringify({ agentId: job.agentId, agentTitle: job.agentTitle, projectName: job.projectName, analyzedAt, model: job.model, effort: job.effort, coverage: job.coverage, source: job.source, freshness: job.freshness, reviewContext: job.reviewContext, findingFeedback: job.findingFeedback, report, evidence: job.evidence ?? [] }, null, 2)); toast.show(t("coreInsights.analysisReportCopied"), { variant: "success" }); }
     catch { toast.error(t("coreInsights.couldNotCopyTryAgainLater")); }
   };
   return <View style={{ gap: space.xl }}>
@@ -337,7 +339,7 @@ function Report({ theme, job, onFeedback, feedbackPending, onOpenEvidence, onSen
     <View style={{ gap: space.sm }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
         <Badge theme={theme} label={healthNames[report.health]} tone={healthTones[report.health]} icon={report.health === "healthy" ? "CircleCheck" : "CircleAlert"} />
-        <MetaLine theme={theme} parts={[t("coreInsights.confidence", { value1: confidenceNames[report.confidence] }), t("coreInsights.findings", { count: report.findings.length }), relativeTime(job.updatedAt)]} />
+        <MetaLine theme={theme} parts={[t("coreInsights.confidence", { value1: confidenceNames[report.confidence] }), t("coreInsights.findings", { count: report.findings.length }), relativeTime(analyzedAt)]} />
       </View>
       <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize.content, lineHeight: 24 }}>{report.summary}</Text>
       <MetaLine theme={theme} numberOfLines={2} parts={[job.coverage ? t("coreInsights.coversTraceEntries", { value1: job.coverage.rows, value2: job.coverage.truncated ? t("coreInsights.limitedWindow2") : "" }) : null, job.eligibility ? t("coreInsights.turnsToolCalls", { count: job.eligibility.turnCount, value2: job.eligibility.toolCount }) : null, job.reviewContext?.mode === "incremental" ? t("coreInsights.incrementalFollowUpNewEntries", { value1: job.reviewContext.newRows }) : null]} />

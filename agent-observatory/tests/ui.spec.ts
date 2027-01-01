@@ -500,6 +500,16 @@ test("AI insight hub can configure automatic analysis and inspect evidence-backe
   const copied = await page.evaluate(() => (globalThis as Fixture).__previewClipboard);
   expect(JSON.parse(copied ?? "{}").report.findings[0].evidence[0]).toBe("payment-root:fixture-payment-root:5-5");
   expect(JSON.parse(copied ?? "{}").evidence[0].toolName).toBe("exec_command");
+
+  // Feedback updates the job but must not redate the copied analysis.
+  const before = JSON.parse(copied ?? "{}").analyzedAt;
+  await panel.getByText("已解决", { exact: true }).click();
+  await expect(panel.getByText(/^已保存 /)).toBeVisible();
+  await panel.getByRole("button", { name: "复制分析报告", exact: true }).click();
+  await expect.poll(async () => JSON.parse((await clipboard(page)) ?? "{}").findingFeedback?.["fixture-finding"]?.status).toBe("resolved");
+  const after = JSON.parse((await clipboard(page)) ?? "{}");
+  expect(after.analyzedAt).toBe(before);
+  expect(after.findingFeedback["fixture-finding"].updatedAt).not.toBe(before);
   expect(errors).toEqual([]);
 });
 

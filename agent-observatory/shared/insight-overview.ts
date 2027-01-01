@@ -67,7 +67,8 @@ const offsetMinutes = z.number().int().min(-840).max(840);
 const window = z.object({ days, from: z.string(), to: z.string(), reports: count, findings: count, agents: count,
   timeZone: z.string().max(64).nullable().optional(), utcOffsetMinutes: offsetMinutes.optional() });
 export const suggestionJobSchema = z.object({
-  id: z.string().max(128), createdAt: z.string(), updatedAt: z.string(),
+  /** An action's feedback moves `updatedAt`; `completedAt` is when the set was written (#101), read through `writtenAt`. */
+  id: z.string().max(128), createdAt: z.string(), updatedAt: z.string(), completedAt: z.string().optional(),
   status: z.enum(["queued", "collecting", "analyzing", "completed", "failed", "canceled", "skipped"]),
   trigger: z.enum(["manual", "auto"]), stage: z.string().max(400),
   window,
@@ -82,7 +83,8 @@ export const suggestionJobSchema = z.object({
   basis: z.array(z.string().max(128)).max(120),
 });
 export const suggestionSummarySchema = z.object({
-  id: z.string().max(128), createdAt: z.string(), updatedAt: z.string(), status: suggestionJobSchema.shape.status,
+  /** `completedAt`: when the set was written; absent when nothing saved says, and from hosts that do not send it (#101). */
+  id: z.string().max(128), createdAt: z.string(), updatedAt: z.string(), completedAt: z.string().optional(), status: suggestionJobSchema.shape.status,
   trigger: z.enum(["manual", "auto"]), stage: z.string().max(400), window, runnerLabel: z.string().max(160), error: z.string().max(2000).nullable(),
   headline: z.string().max(200).nullable(), themes: count, actions: count,
   /** Actions still open (not adopted, done or dismissed). */

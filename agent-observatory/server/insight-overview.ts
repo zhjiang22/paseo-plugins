@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import { createHash } from "node:crypto";
 import { FINDING_CATEGORIES, type InsightOverview, type InsightOverviewResponse, type OverviewDays, type SuggestionJob, type SuggestionSummary } from "../shared/insight-overview";
-import type { InsightJob } from "../shared/insights";
+import { writtenAt, type InsightJob } from "../shared/insights";
 import { statsDayText, statsLocalDay, statsZone, type StatsZone } from "./stats-types";
 
 const DAY_MS = 24 * 60 * 60 * 1000, QUARTER_MS = 15 * 60_000;
@@ -14,13 +14,12 @@ const compareText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const timestamp = (value: string) => { const result = Date.parse(value); return Number.isFinite(result) ? result : 0; };
 /**
  * When a report was written (#66). Writing a finding's feedback moves the job's `updatedAt`, which put an old report back
- * into the windows and counted it as new, so those read this instead: `completedAt`; for a report written before it
- * existed, `updatedAt` while no feedback has moved it, else the capture of its source (or its creation, never after
- * `updatedAt`), which precedes the report only by the analysis's run time.
+ * into the windows and counted it as new, so those read this instead: `writtenAt`, else the capture of the report's source
+ * (or its creation, never after `updatedAt`), which precedes the report only by the analysis's run time.
  */
 export function reportTime(job: Pick<InsightJob, "completedAt" | "createdAt" | "updatedAt" | "source" | "findingFeedback">): string {
-  if (job.completedAt) return job.completedAt;
-  if (!Object.keys(job.findingFeedback ?? {}).length) return job.updatedAt;
+  const written = writtenAt(job, job.findingFeedback);
+  if (written !== null) return written;
   const started = job.source?.capturedAt ?? job.createdAt, at = Date.parse(started);
   return Number.isFinite(at) && !(at > Date.parse(job.updatedAt)) ? started : job.updatedAt;
 }
@@ -70,8 +69,8 @@ export function getInsightWindow({ now, days, utcOffsetMinutes, timeZone }: Insi
 
 /** A bounded list projection; full suggestion text and evidence remain in the detail RPC. */
 export function summarizeSuggestion(job: SuggestionJob): SuggestionSummary {
-  const actions = job.report?.actions ?? [];
-  return { id: job.id, createdAt: boundedDate(job.createdAt), updatedAt: boundedDate(job.updatedAt), status: job.status, trigger: job.trigger,
+  const actions = job.report?.actions ?? [], written = job.status === "completed" ? writtenAt(job, job.feedback) : null;
+  return { id: job.id, createdAt: boundedDate(job.createdAt), updatedAt: boundedDate(job.updatedAt), ...(written === null ? {} : { completedAt: boundedDate(written) }), status: job.status, trigger: job.trigger,
     stage: clip(job.stage, 400), window: { ...job.window, from: clip(job.window.from, 40), to: clip(job.window.to, 40) },
     runnerLabel: clip(job.runner.label, 160), error: job.error === null ? null : clip(job.error, 400),
     headline: job.report ? clip(job.report.headline, 200) : null, themes: job.report?.themes.length ?? 0, actions: actions.length,

@@ -1,6 +1,6 @@
 // Development-only synthetic 智能分析 data: 总览 roll-up, one suggestion set, analysis runners. No host data is read.
 import { rawAgents } from "./fixtures";
-import { grokRunnerLabel } from "../shared/insights";
+import { grokRunnerLabel, writtenAt } from "../shared/insights";
 
 const hour = 3_600_000, day = 24 * hour;
 const iso = ms => new Date(ms).toISOString();
@@ -35,7 +35,8 @@ export const fixtureSuggestionsState = { jobs: [], feedback: {} };
 /** Scenarios whose 智能分析 has history: the reports list and the 总览 agree. */
 // ?scenario=insights-utc: the latest suggestion set was written before any device reported its zone (按 UTC 日期).
 // ?scenario=insights-nothing-new: the latest set found nothing new to change, so it has no action (#66).
-export const richInsightScenarios = new Set(["insights-rich", "insights-suggesting", "insights-suggest-failed", "insights-utc", "insights-nothing-new"]);
+// ?scenario=insights-older-marked: a set from before completedAt whose action was marked then: nothing says when it was written (#101).
+export const richInsightScenarios = new Set(["insights-rich", "insights-suggesting", "insights-suggest-failed", "insights-utc", "insights-nothing-new", "insights-older-marked"]);
 
 /** Full report jobs behind the roll-up, so 总览 links open real reports. */
 export function fixtureReportJobs(now = Date.now()) {
@@ -62,13 +63,17 @@ function suggestionJob(now, days, extra = {}, scenario = null) {
   const evidence = Object.fromEntries([["R1", ref("r-payment-root-3")], ["R1#f1", ref("r-payment-root-3", "f1")], ["R1#f2", ref("r-payment-root-3", "f2")], ["R2#f1", ref("r-release-check-2", "f1")],
     ["R2#f2", ref("r-release-check-2", "f2")], ["R3#f1", ref("r-migration-review-1", "f1")], ["R6#f1", ref("r-payment-root-2", "f1")], ["R8#f1", ref("r-release-check-1", "f1")],
     ["R11#f1", ref("r-migration-draft-1", "f1")]].filter(([, value]) => value));
+  const older = scenario === "insights-older-marked", written = iso(now - 35 * 60_000);
+  const feedback = { ...(older ? { a3: { status: "done", updatedAt: iso(now - 10 * 60_000) } } : {}), ...fixtureSuggestionsState.feedback };
   return {
-    id: "fixture-suggestions-1", createdAt: iso(now - 40 * 60_000), updatedAt: iso(now - 35 * 60_000), status: "completed", trigger: "manual", stage: "建议已生成",
-    window: { days, from: localDay(now - (days - 1) * day, 0), to: localDay(now, 0), reports: all.length, findings: all.reduce((sum, item) => sum + item.findings.length, 0), agents: new Set(all.map(item => item.agentId)).size,
+    // Like the server: marking an action moves updatedAt; completedAt, which older sets lack, stays (#101).
+    id: "fixture-suggestions-1", createdAt: iso(now - 50 * 60_000), updatedAt: Object.values(feedback).map(item => item.updatedAt).sort().at(-1) ?? written, ...(older ? {} : { completedAt: written }),
+    status: "completed", trigger: "manual", stage: "建议已生成",
+    window: { days, from: iso(now - (days - 1) * day), to: iso(now - 42 * 60_000), reports: all.length, findings: all.reduce((sum, item) => sum + item.findings.length, 0), agents: new Set(all.map(item => item.agentId)).size,
       ...windowClock(scenario) },
     runner: { kind: "grok", label: "Grok 4.7 · xhigh", provider: null, model: "grok-4.7", thinkingOptionId: "xhigh", modeId: null, sessionAgentId: null },
     usage: { inputTokens: 48_200, outputTokens: 6_900, costUsd: null }, error: null, basis: all.map(item => item.jobId), evidence,
-    feedback: fixtureSuggestionsState.feedback,
+    feedback,
     report: {
       headline: "测试失败后原样重跑是最大的时间黑洞，两个项目的验证环境不稳定",
       summary: "近几天的报告里，Agent 在测试失败后倾向于原样重跑，而不是先缩小范围或检查环境；发布检查被数据库连接超时卡住两次。审批等待和并行草案造成了少量重复劳动。好的一面是：拆分子任务和补测试的习惯已经稳定。下一步最值得做的是给重跑设上限，并把测试数据库固定成可复用的本地实例。",
@@ -99,8 +104,8 @@ function suggestionJob(now, days, extra = {}, scenario = null) {
 }
 
 function summary(job) {
-  const status = id => job.feedback?.[id]?.status ?? "open";
-  return { id: job.id, createdAt: job.createdAt, updatedAt: job.updatedAt, status: job.status, trigger: job.trigger, stage: job.stage, window: job.window, runnerLabel: job.runner.label, error: job.error,
+  const status = id => job.feedback?.[id]?.status ?? "open", written = job.status === "completed" ? writtenAt(job, job.feedback) : null;
+  return { id: job.id, createdAt: job.createdAt, updatedAt: job.updatedAt, ...(written ? { completedAt: written } : {}), status: job.status, trigger: job.trigger, stage: job.stage, window: job.window, runnerLabel: job.runner.label, error: job.error,
     headline: job.report?.headline ?? null, themes: job.report?.themes.length ?? 0, actions: job.report?.actions.length ?? 0,
     openActions: job.report ? job.report.actions.filter(action => ["open", "adopted"].includes(status(action.id))).length : 0 };
 }

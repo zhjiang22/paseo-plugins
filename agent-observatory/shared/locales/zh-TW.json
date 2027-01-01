@@ -692,6 +692,7 @@
     "regenerateSuggestions": "重新產生建議",
     "analysisOverviewLastDays": "智慧分析總覽 · 近 {value1} 天",
     "suggestionsWritten": "建議寫於 {value1}",
+    "suggestionReportsRead": "報告讀於 {value1}",
     "automaticAnalysisOn": "自動分析 開",
     "automaticAnalysisOff": "自動分析 關",
     "reports": "報告",

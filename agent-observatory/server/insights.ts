@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { checkReflection, cancelInsight, getInsightState, getInsightReport, grokModelLabel, grokRunnerLabel, listInsightJobs, listInsightRunners, listInsightModels, setFindingFeedback, startInsight, updateInsightSettings,
-  listReflectReviewers, reflectReviewerSchema, sameReflectReviewer, type ReflectChoice, type FindingFeedback, type InsightJob, type InsightListState, type InsightSettings, type InsightRunner } from "../shared/insights";
+  listReflectReviewers, reflectReviewerSchema, sameReflectReviewer, writtenAt, type ReflectChoice, type FindingFeedback, type InsightJob, type InsightListState, type InsightSettings, type InsightRunner } from "../shared/insights";
 import type { SessionTrajectory, TrajectoryRow } from "../shared/trajectory";
 import { assessTrajectory, buildAnalysisRequest, InsightReportError, isUsefulInsightReport, parseGrokReport, parseReflection, redactSecrets, trajectoryFingerprint } from "./insight-analysis";
 import { excerptText } from "../shared/evidence";
@@ -565,7 +565,7 @@ export class InsightManager {
         if (!result) throw new Error(t("serverInsights.m055")); parsed = result;
       }
       if (abort.signal.aborted || this.closed) return;
-      this.updateSuggestion(job.id, { status: "completed", stage: t("serverInsights.m056"), report: parsed.report, evidence: parsed.evidence, usage: parsed.usage, error: null });
+      this.updateSuggestion(job.id, { status: "completed", stage: t("serverInsights.m056"), report: parsed.report, evidence: parsed.evidence, usage: parsed.usage, error: null, completedAt: this.iso() });
     } catch (error) {
       if (!abort.signal.aborted && !this.closed) this.updateSuggestion(job.id, { status: "failed", stage: t("serverInsights.m057"), error: redactSecrets(error instanceof Error ? error.message : t("serverInsights.m058")).slice(0, 2000) });
     } finally { if (this.current?.id === job.id) this.current = null; await this.persist(); }
@@ -578,7 +578,8 @@ export class InsightManager {
   async actionFeedback(jobId: string, actionId: string, status: ActionFeedback["status"]): Promise<SuggestionJob> {
     await this.ready; const job = this.suggestionJobs.find(job => job.id === jobId);
     if (!job?.report?.actions.some(action => action.id === actionId)) throw new Error(t("serverInsights.m061"));
-    this.updateSuggestion(jobId, { feedback: { ...job.feedback, [actionId]: { status, updatedAt: this.iso() } } }); await this.persist();
+    // Feedback moves updatedAt; a set from before completedAt keeps the time it was written, where that is still known (#101).
+    this.updateSuggestion(jobId, { completedAt: writtenAt(job, job.feedback) ?? undefined, feedback: { ...job.feedback, [actionId]: { status, updatedAt: this.iso() } } }); await this.persist();
     return structuredClone(this.suggestionJobs.find(job => job.id === jobId)!);
   }
   async cancel(jobId: string): Promise<InsightJob> {

@@ -36,6 +36,8 @@ export interface RawItem {
 export interface RawRow {
   item: RawItem;
   timestamp?: string | null;
+  /** The provider that wrote the row. An agent that Paseo (from 0.19) moved to another provider has rows of both. */
+  provider?: string | null;
 }
 
 export const STORED_MESSAGE_BYTES = 128 * 1024;
@@ -148,13 +150,13 @@ export function normalizeRows(rows: readonly RawRow[], options: { toolName: stri
   let changes: Extract<Slot, { kind: "changes" }> | null = null;
   let interrupted = false;
   let latestTodo: number | null = null;
-  let currentProvider: string | null = null;
-  let seenProviderSwitch = false;
-  const push = (item: Item) => slots.push({ kind: "item", item: currentProvider && !item.provider ? { ...item, provider: currentProvider } : item });
+  let writer: { provider?: string } = {};
+  const push = (item: Item) => slots.push({ kind: "item", item: { ...item, ...writer } });
 
   for (const row of rows) {
     const item = row.item;
     const at = row.timestamp ?? null;
+    writer = row.provider ? { provider: row.provider } : {};
     if (isTurnStart(item)) {
       explored = null;
       changes = null;
@@ -232,7 +234,7 @@ export function normalizeRows(rows: readonly RawRow[], options: { toolName: stri
           } else line = `fetched ${clipHead(redact(str(detail.url)), 300)}`;
           if (status === "failed") line += " (failed)";
           if (!explored) {
-            explored = { kind: "explored", lines: new Map(), at, ...(currentProvider ? { provider: currentProvider } : {}) };
+            explored = { kind: "explored", lines: new Map(), at, ...writer };
             slots.push(explored);
           }
           explored.lines.set(line, (explored.lines.get(line) ?? 0) + 1);
@@ -241,7 +243,7 @@ export function normalizeRows(rows: readonly RawRow[], options: { toolName: stri
         if (type === "edit" || type === "write") {
           const path = str(detail.filePath) || "(unknown file)";
           if (!changes) {
-            changes = { kind: "changes", files: new Map(), at, ...(currentProvider ? { provider: currentProvider } : {}) };
+            changes = { kind: "changes", files: new Map(), at, ...writer };
             slots.push(changes);
           }
           const tally = changes.files.get(path) ?? { edits: 0, writes: 0, added: 0, removed: 0, failed: 0 };
@@ -292,25 +294,12 @@ export function normalizeRows(rows: readonly RawRow[], options: { toolName: stri
         break;
       }
       case "provider_switch": {
-        // Paseo's native in-chat provider switch: split folded turn slots and attribute each segment to its provider.
+        // Paseo's native in-chat provider switch: what one provider read or changed never folds into the other's line.
         explored = null;
         changes = null;
         const fromProvider = str(item.fromProvider).trim();
         const toProvider = str(item.toProvider).trim();
-        if (!seenProviderSwitch && fromProvider) {
-          for (const slot of slots) {
-            if (slot.kind === "item") {
-              if (!slot.item.provider) slot.item.provider = fromProvider;
-            } else if (!slot.provider) {
-              slot.provider = fromProvider;
-            }
-          }
-        }
-        seenProviderSwitch = true;
-        currentProvider = toProvider || null;
-        if (fromProvider && toProvider) {
-          push(make("system", "notice", 3, `Switched provider from ${fromProvider} to ${toProvider}.`, at));
-        }
+        if (fromProvider && toProvider) push(make("system", "notice", 3, `Switched provider from ${fromProvider} to ${toProvider}.`, at));
         break;
       }
       default:

@@ -81,7 +81,7 @@ export const SNAPSHOT: SnapshotEntryLike[] = [
 ];
 
 export interface FakeAgent extends AgentLike {
-  rows: { item: Record<string, unknown>; timestamp: string }[];
+  rows: { item: Record<string, unknown>; timestamp: string; provider?: string }[];
   epoch: string;
   plugin: PluginRow[];
   sends: { text: string; messageId?: string; attachments?: TextAttachment[] }[];
@@ -129,7 +129,14 @@ export const assistant = (text: string) => ({ type: "assistant_message", text })
 export const shell = (command: string, output: string, exitCode = 0) => ({ type: "tool_call", callId: `c-${command}`, name: "Bash", status: "completed", error: null, detail: { type: "shell", command, output, exitCode } });
 
 export function say(agent: FakeAgent, ...items: Record<string, unknown>[]) {
-  for (const item of items) agent.rows.push({ item, timestamp: tick().toISOString() });
+  for (const item of items) agent.rows.push({ item, timestamp: tick().toISOString(), provider: agent.provider });
+}
+
+/** Paseo's own switch inside a chat (0.19 and later): every row keeps its provider, the marker has the new one. */
+export function switchInside(agent: FakeAgent, toProvider: string) {
+  const fromProvider = agent.provider;
+  agent.provider = toProvider;
+  say(agent, { type: "provider_switch", fromProvider, toProvider });
 }
 
 export function createFake(): Fake {
@@ -169,7 +176,7 @@ export function createFake(): Fake {
       async refetch(options: { direction: "tail" | "before" | "after"; cursor?: { epoch: string; seq: number }; limit: number }) {
         const agent = agents.get(id);
         if (!agent) throw new Error("no such agent");
-        const entries = agent.rows.map((row, index) => ({ provider: agent.provider, item: row.item, timestamp: row.timestamp, seqStart: index + 1, seqEnd: index + 1 }));
+        const entries = agent.rows.map((row, index) => ({ provider: row.provider ?? agent.provider, item: row.item, timestamp: row.timestamp, seqStart: index + 1, seqEnd: index + 1 }));
         let slice: typeof entries;
         if (options.direction === "tail") slice = entries.slice(-options.limit);
         else if (options.direction === "before") {
@@ -296,7 +303,7 @@ export function createLink(fake: Fake): FakeLink {
         labels: input.labels ?? {},
         persistence: { provider: input.providerId, sessionId: input.providerHandleId },
         // The same session: the provider replays its history (a new epoch, the attachment joined to the message).
-        rows: (holder?.rows ?? []).map((row) => ({ ...row })),
+        rows: (holder?.rows ?? []).map((row) => ({ ...row, provider: input.providerId })),
         epoch: "imported",
       });
       fake.log.push(`import ${agent.id}`);

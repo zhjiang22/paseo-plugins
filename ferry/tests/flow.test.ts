@@ -3,12 +3,13 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { trackTurn } from "../server/delivery";
 import { answerHistory } from "../server/history-tool";
+import { settle } from "../server/history";
 import { createOperations } from "../server/operations";
 import { describe as describeProviders, preview, retry, start } from "../server/service";
 import { stripEnvelopes } from "../shared/envelope";
 import { LABEL_CHAIN, ROW_HANDOFF, ROW_MOVED } from "../shared/plugin-id";
 import type { StartOutput } from "../shared/rpc";
-import { addAgent, assistant, createContext, createFake, createLink, say, shell, user, type Fake } from "./harness";
+import { addAgent, assistant, createContext, createFake, createLink, say, shell, switchInside, user, type Fake, type FakeAgent } from "./harness";
 
 let request = 0;
 const run = async (fake: Fake, ctx: ReturnType<typeof createContext>, input: { agentId: string; target?: string; message?: string; stopRunning?: boolean; fresh?: boolean }) => {
@@ -573,15 +574,10 @@ describe("native in-chat provider switches", () => {
   it("preserves original provider attribution when ferrying a chat that already switched natively", async () => {
     const fake = createFake();
     const ctx = createContext(fake);
-    const source = addAgent(fake, { id: "agent-mixed", provider: "claude-main", model: "opus-9", currentModeId: "acceptEdits" });
-    say(
-      source,
-      user("First task on codex"),
-      assistant("Codex reply."),
-      { type: "provider_switch", fromProvider: "codex-team", toProvider: "claude-main" },
-      user("Follow-up on claude"),
-      assistant("Claude reply."),
-    );
+    const source = addAgent(fake, { id: "agent-mixed", provider: "codex-team", model: "opus-9", currentModeId: "acceptEdits" });
+    say(source, user("First task on codex"), assistant("Codex reply."));
+    switchInside(source, "claude-main");
+    say(source, user("Follow-up on claude"), assistant("Claude reply."));
     const output = await run(fake, ctx, { agentId: "agent-mixed", target: "acp-alpha" });
     if (output.status !== "done") throw new Error("move failed");
     const envelope = fake.agents.get(output.result.agentId)!.sends[0]!.attachments![0]!.text;
@@ -589,5 +585,57 @@ describe("native in-chat provider switches", () => {
     expect(envelope).toContain('provider="codex-team">\nCodex reply.');
     expect(envelope).toContain('provider="claude-main">\nSwitched provider from codex-team to claude-main.');
     expect(envelope).toContain('provider="claude-main">\nFollow-up on claude');
+  });
+
+  /** Who wrote what, after closing what is open with room for only `maxRows` rows (and the 40 first ones). */
+  const written = async (fake: Fake, ctx: ReturnType<typeof createContext>, source: FakeAgent, maxRows = 6000) => {
+    const chainId = ctx.store.chainOf(source.id);
+    const deps = { paseo: fake.paseo, store: ctx.store, now: ctx.now, maxRows };
+    const { chain } = await settle(deps, chainId ? await ctx.store.read(chainId) : null, source, { family: "codex", storeKey: null }, async (id) => fake.agents.get(id) ?? null);
+    return (await ctx.store.history(chain)).filter((item) => item.kind === "message").map((item) => `${item.provider}: ${item.text}`);
+  };
+
+  it("names the provider of the first rows of a history too long to read whole, wherever the switches are", async () => {
+    const turns = (agent: FakeAgent, name: string, count: number) => {
+      for (let turn = 1; turn <= count; turn++) say(agent, user(`${name} ${turn}`), assistant(`${name} ${turn} done`));
+    };
+    for (const [onCodex, onClaude, tail] of [
+      // In the rows read from the end, among the first rows, and in the gap between them.
+      [40, 2, 6],
+      [10, 40, 6],
+      [30, 30, 6],
+    ] as const) {
+      const fake = createFake();
+      const source = addAgent(fake, { id: "agent-long", provider: "codex-team" });
+      turns(source, "codex", onCodex);
+      switchInside(source, "claude-main");
+      turns(source, "claude", onClaude);
+      const lines = await written(fake, createContext(fake), source, tail);
+      expect(lines.filter((line) => !/^(codex-team: codex|claude-main: claude) /.test(line))).toEqual([]);
+      expect(lines[0]).toBe("codex-team: codex 1");
+      expect(lines.at(-1)).toBe(`claude-main: claude ${onClaude} done`);
+      expect(lines.length).toBeLessThan(2 * (onCodex + onClaude));
+    }
+  });
+
+  it("names the provider of a stretch whose switch lies before its start, and of an agent Ferry opened on another", async () => {
+    const fake = createFake();
+    const ctx = createContext(fake);
+    conversation(fake);
+    const there = await run(fake, ctx, { agentId: "agent-a", target: "codex-team", message: "carry on" });
+    if (there.status !== "done") throw new Error("move failed");
+    const target = fake.agents.get(there.result.agentId)!;
+    say(target, assistant("carried on"));
+    switchInside(target, "claude-iso");
+    say(target, user("now here"), assistant("here it is"));
+    expect((await written(fake, ctx, target)).slice(3)).toEqual(["codex-team: carry on", "codex-team: carried on", "claude-iso: now here", "claude-iso: here it is"]);
+
+    const back = await run(fake, ctx, { agentId: target.id, target: "claude-main", message: "back" });
+    if (back.status !== "done") throw new Error("move back failed");
+    // Someone goes on with the agent left behind: Paseo's marker stands before the turn the next stretch starts with.
+    switchInside(target, "pi");
+    say(target, user("once more"), assistant("once more done"));
+    switchInside(target, "codex-team");
+    expect((await written(fake, ctx, target)).slice(-2)).toEqual(["pi: once more", "pi: once more done"]);
   });
 });

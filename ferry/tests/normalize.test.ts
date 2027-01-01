@@ -5,6 +5,7 @@ import { diffStat, normalizeRows, type RawRow } from "../shared/normalize";
 const TOOL = "ferry_read_history";
 const rows = (...items: RawRow["item"][]): RawRow[] => items.map((item, index) => ({ item, timestamp: `2026-11-09T00:00:${String(index).padStart(2, "0")}Z` }));
 const normalize = (...items: RawRow["item"][]) => normalizeRows(rows(...items), { toolName: TOOL });
+const by = (provider: string, ...items: RawRow["item"][]): RawRow[] => rows(...items).map((row) => ({ ...row, provider }));
 const user = (text: string, extra = {}) => ({ type: "user_message", text, ...extra });
 const assistant = (text: string) => ({ type: "assistant_message", text });
 const tool = (name: string, detail: Record<string, unknown>, status = "completed", extra = {}) => ({ type: "tool_call", callId: `call-${name}-${Math.random()}`, name, status, error: null, detail, ...extra });
@@ -157,22 +158,23 @@ describe("normalizeRows", () => {
   });
 
   it("attributes segments across native provider_switch rows without folding reads across them", () => {
-    const items = normalize(
-      user("Investigate auth"),
-      tool("Read", { type: "read", filePath: "src/a.ts" }),
-      assistant("Checked a.ts on codex."),
-      { type: "provider_switch", fromProvider: "codex", toProvider: "antigravity" },
-      tool("Read", { type: "read", filePath: "src/b.ts" }),
-      assistant("Checked b.ts on antigravity."),
-      { type: "provider_switch", fromProvider: "antigravity", toProvider: "claude" },
-      assistant("Finished on claude."),
+    const items = normalizeRows(
+      [
+        ...by("codex", user("Investigate auth"), tool("Read", { type: "read", filePath: "src/a.ts" }), tool("Edit", { type: "edit", filePath: "src/a.ts" }), assistant("Checked a.ts on codex.")),
+        ...by("antigravity", { type: "provider_switch", fromProvider: "codex", toProvider: "antigravity" }),
+        ...by("antigravity", tool("Read", { type: "read", filePath: "src/b.ts" }), tool("Edit", { type: "edit", filePath: "src/b.ts" }), assistant("Checked b.ts on antigravity.")),
+        ...by("claude", { type: "provider_switch", fromProvider: "antigravity", toProvider: "claude" }, assistant("Finished on claude.")),
+      ],
+      { toolName: TOOL },
     );
     expect(items.map((item) => [item.provider, item.kind, item.text])).toEqual([
       ["codex", "message", "Investigate auth"],
       ["codex", "explored", "read src/a.ts"],
+      ["codex", "file_change", "edited src/a.ts"],
       ["codex", "message", "Checked a.ts on codex."],
       ["antigravity", "notice", "Switched provider from codex to antigravity."],
       ["antigravity", "explored", "read src/b.ts"],
+      ["antigravity", "file_change", "edited src/b.ts"],
       ["antigravity", "message", "Checked b.ts on antigravity."],
       ["claude", "notice", "Switched provider from antigravity to claude."],
       ["claude", "message", "Finished on claude."],

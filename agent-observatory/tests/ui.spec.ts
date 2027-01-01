@@ -2489,6 +2489,20 @@ test("a status the host could not save stays as it was, says so beside the contr
   await expect(resolved).toHaveAttribute("aria-selected", "true");
   await expect(saved).toHaveCount(1);
   await expect(findingError).toHaveCount(0);
+  // Two findings of an older report have one id (#98). Neither takes a status, so neither says that one was not saved: the third does.
+  const older = await openAnalysis(page, testInfo, "insights-shared-ids", "重构支付服务");
+  await older.getByRole("button", { name: "分析当前 Agent", exact: true }).click();
+  const only = older.getByRole("tablist", { name: "跟进状态", exact: true }), olderError = older.getByText(`反馈保存失败：${reason}`, { exact: true });
+  await expect(older.getByText(/^这份报告有多项发现共用同一个编号/)).toHaveCount(2);
+  await expect(only).toHaveCount(1);
+  await disk(reason);
+  await only.getByRole("tab", { name: "已解决", exact: true }).click();
+  await expect(olderError).toHaveCount(1);
+  await below(olderError, only);
+  await disk();
+  await only.getByRole("tab", { name: "已解决", exact: true }).click();
+  await expect(only.getByRole("tab", { name: "已解决", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(olderError).toHaveCount(0);
 });
 
 test("智能分析总览 writes suggestions on demand and shows progress, failures and the empty state", async ({ page }, testInfo) => {

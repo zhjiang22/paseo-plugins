@@ -31,6 +31,7 @@ export interface SnapshotModelLike {
 export interface SnapshotModeLike {
   id: string;
   label?: string;
+  /** What the mode may do, where `colorTier` is only how it looks. Paseo passes it on to plugins in 0.20 and 0.21 only. */
   permissionTier?: string | null;
   colorTier?: string | null;
   isUnattended?: boolean;
@@ -61,6 +62,8 @@ export interface ProviderMode {
   id: string;
   label: string;
   tier: Tier;
+  /** How far a conversation that leaves this mode may go: `tier`, or what its colour or name says when that is less. */
+  limit: Tier;
 }
 
 export interface ProviderInfo {
@@ -168,6 +171,15 @@ export function sharesStore(source: Pick<ProviderInfo, "id" | "family" | "storeK
 }
 
 /**
+ * The tiers of modes whose provider reports only a `permissionTier`, which Paseo keeps from plugins since 0.22 (by base
+ * provider, as Paseo's own provider declares them). By name, Antigravity's "auto" would pass for Codex's or Claude's:
+ * it writes outside the workspace without asking. Its "plan" runs what the user approves.
+ */
+const UNREPORTED_TIERS: Readonly<Partial<Record<string, Readonly<Partial<Record<string, Tier>>>>>> = {
+  antigravity: { plan: "safe", auto: "dangerous" },
+};
+
+/**
  * A mode's tier: Paseo's own when the provider reports one, else read from the mode's name, else `unknown` (moderate
  * for a target's modes; the source's mode passes "safe", so a mode Ferry cannot place never widens what follows).
  */
@@ -181,6 +193,12 @@ export function tierOf(mode: SnapshotModeLike, unknown: Tier = "moderate"): Tier
   if (/edit|auto|accept|agent|workspace|write/.test(text)) return "moderate";
   if (/\bask\b|default|read[ _-]?only|safe|suggest|always/.test(text)) return "safe";
   return unknown;
+}
+
+function readMode(mode: SnapshotModeLike, base: string): ProviderMode {
+  const tier = tierOf({ ...mode, permissionTier: mode.permissionTier ?? UNREPORTED_TIERS[base]?.[mode.id] });
+  const shown = tierOf({ ...mode, permissionTier: null });
+  return { id: mode.id, label: mode.label?.trim() || mode.id, tier, limit: TIERS.indexOf(shown) < TIERS.indexOf(tier) ? shown : tier };
 }
 
 /** Providers from the daemon's config and snapshot: the snapshot's order, then providers only the config knows. */
@@ -198,12 +216,13 @@ export function readProviders(
     const enabled = entry?.enabled !== false && config?.enabled !== false;
     const status = enabled ? (entry?.status ?? "unknown") : "disabled";
     const disabledTools = config?.paseoTools?.disabledTools ?? [];
+    const base = baseProvider(id, providers) ?? id;
     return {
       id,
       label: entry?.label?.trim() || config?.label?.trim() || id,
       description: entry?.description?.trim() || config?.description?.trim() || null,
       family,
-      base: baseProvider(id, providers) ?? id,
+      base,
       source,
       enabled,
       ready: enabled && status === "ready",
@@ -216,7 +235,7 @@ export function readProviders(
         thinking: (model.thinkingOptions ?? []).map((option) => option.id),
         defaultThinking: model.defaultThinkingOptionId ?? model.thinkingOptions?.find((option) => option.isDefault)?.id ?? null,
       })),
-      modes: (entry?.modes ?? []).map((mode) => ({ id: mode.id, label: mode.label?.trim() || mode.id, tier: tierOf(mode) })),
+      modes: (entry?.modes ?? []).map((mode) => readMode(mode, base)),
       defaultModeId: entry?.defaultModeId ?? null,
       storeKey: storeKeyFor(id, family, providers, { daemonEnv: options.daemonEnv, home: options.home, setting: options.stores?.[id] }),
       toolDisabled: disabledTools.some((name) => name === options.toolName || name.endsWith(`__${options.toolName}`)),
@@ -324,19 +343,19 @@ export interface ModeChoice {
 
 /**
  * The target's permission mode for a conversation in `sourceMode`: the same mode when it is no more permissive,
- * else the most permissive mode that is still no more permissive than the source, else the most careful one (with a
- * warning). Never more permissive when a choice exists.
+ * else the most permissive mode within the source's `limit` (its tier when not given), else the most careful one, the
+ * same mode if it is among those (with a warning). Never more permissive when a choice exists.
  */
-export function chooseMode(source: { modeId: string | null; tier: Tier | null }, target: Pick<ProviderInfo, "modes" | "defaultModeId">): ModeChoice {
+export function chooseMode(source: { modeId: string | null; tier: Tier | null; limit?: Tier }, target: Pick<ProviderInfo, "modes" | "defaultModeId">): ModeChoice {
   if (!target.modes.length) return { modeId: null, escalated: false, none: true };
   if (!source.modeId || !source.tier) {
     const fallback = target.modes.find((mode) => mode.id === target.defaultModeId) ?? null;
     return { modeId: fallback?.id ?? null, escalated: false, none: false };
   }
   const rank = (tier: Tier) => TIERS.indexOf(tier);
-  const limit = rank(source.tier);
+  const limit = rank(source.limit ?? source.tier);
   const same = target.modes.find((mode) => mode.id === source.modeId);
-  if (same && rank(same.tier) <= limit) return { modeId: same.id, escalated: false, none: false };
+  if (same && rank(same.tier) <= rank(source.tier)) return { modeId: same.id, escalated: false, none: false };
   const allowed = target.modes.filter((mode) => rank(mode.tier) <= limit);
   if (allowed.length) {
     const best = Math.max(...allowed.map((mode) => rank(mode.tier)));
@@ -344,7 +363,8 @@ export function chooseMode(source: { modeId: string | null; tier: Tier | null },
     return { modeId: (tops.find((mode) => mode.id === target.defaultModeId) ?? tops[0]!).id, escalated: false, none: false };
   }
   const careful = Math.min(...target.modes.map((mode) => rank(mode.tier)));
-  return { modeId: target.modes.find((mode) => rank(mode.tier) === careful)!.id, escalated: true, none: false };
+  const choice = same && rank(same.tier) === careful ? same : target.modes.find((mode) => rank(mode.tier) === careful)!;
+  return { modeId: choice.id, escalated: true, none: false };
 }
 
 /** The target's model: the one named, else the partner setting's, else the equivalent, else its default, else its first. */

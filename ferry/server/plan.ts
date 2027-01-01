@@ -230,8 +230,9 @@ export async function makePlan(paseo: PaseoLike, ctx: FerryContext, input: PlanI
   // The tier the source provider reports for the conversation's mode; when its snapshot has none (still loading,
   // failed, removed), the mode's name decides, and a name Ferry cannot place counts as careful.
   const sourceMode = source.currentModeId ?? null;
-  const sourceTier = sourceMode ? (sourceProvider?.modes.find((mode) => mode.id === sourceMode)?.tier ?? tierOf({ id: sourceMode }, "safe")) : null;
-  const modeChoice = chooseMode({ modeId: sourceMode, tier: sourceTier }, target);
+  const reported = sourceProvider?.modes.find((mode) => mode.id === sourceMode);
+  const sourceTier = sourceMode ? (reported?.tier ?? tierOf({ id: sourceMode }, "safe")) : null;
+  const modeChoice = chooseMode({ modeId: sourceMode, tier: sourceTier, limit: reported?.limit }, target);
 
   const text = input.message?.trim() ?? "";
   const userMessage = text || defaultMessage(settings);

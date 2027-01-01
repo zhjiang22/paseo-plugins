@@ -148,7 +148,12 @@ describe("target settings", () => {
     expect(chooseMode({ modeId: null, tier: null }, get("codex-team")).modeId).toBe("auto");
   });
 
-  it("prefers permissionTier over colorTier and name heuristics (Antigravity auto/plan)", () => {
+  // What a plugin is told of Antigravity's modes: with their permissionTier in Paseo 0.20 and 0.21, without before and since.
+  it.each([
+    ["told", true],
+    ["not told", false],
+  ])("knows what Antigravity's modes may do, %s their permissionTier", (_case, told) => {
+    const tier = (permissionTier: string) => (told ? { permissionTier } : {});
     const [antigravity] = readProviders(
       {},
       [
@@ -160,11 +165,11 @@ describe("target settings", () => {
           label: "Antigravity",
           defaultModeId: "full-access",
           modes: [
-            { id: "default", label: "Default", permissionTier: "safe" },
-            { id: "accept-edits", label: "Accept edits", permissionTier: "moderate" },
-            { id: "auto", label: "Auto", permissionTier: "dangerous", isUnattended: false },
-            { id: "plan", label: "Plan", permissionTier: "safe" },
-            { id: "full-access", label: "Full access", colorTier: "dangerous", permissionTier: "dangerous", isUnattended: true },
+            { id: "default", label: "Default", ...tier("safe") },
+            { id: "accept-edits", label: "Accept edits", ...tier("moderate") },
+            { id: "auto", label: "Auto", ...tier("dangerous"), isUnattended: false },
+            { id: "plan", label: "Plan", ...tier("safe") },
+            { id: "full-access", label: "Full access", colorTier: "dangerous", ...tier("dangerous"), isUnattended: true },
           ],
         },
       ],
@@ -179,8 +184,12 @@ describe("target settings", () => {
     ]);
     // Codex's moderate "auto" must not silently escalate into Antigravity's dangerous "auto".
     expect(chooseMode({ modeId: "auto", tier: "moderate" }, antigravity!)).toEqual({ modeId: "accept-edits", escalated: false, none: false });
-    // Antigravity's "plan" is safe (not read-only planning), so leaving planning warns about escalation.
-    expect(chooseMode({ modeId: "plan", tier: "planning" }, antigravity!)).toEqual({ modeId: "default", escalated: true, none: false });
+    // Antigravity's "plan" is not read-only, but nothing there is more careful: the plan stays one, with a warning.
+    expect(chooseMode({ modeId: "plan", tier: "planning" }, antigravity!)).toEqual({ modeId: "plan", escalated: true, none: false });
+    // Its "auto" still asks for some things: a conversation that leaves it goes no further than "auto" says by name.
+    const auto = antigravity!.modes.find((mode) => mode.id === "auto")!;
+    expect(chooseMode({ modeId: "auto", tier: auto.tier, limit: auto.limit }, get("acp-alpha"))).toEqual({ modeId: "default", escalated: false, none: false });
+    expect(chooseMode({ modeId: "auto", tier: auto.tier, limit: auto.limit }, antigravity!)).toEqual({ modeId: "auto", escalated: false, none: false });
   });
 });
 

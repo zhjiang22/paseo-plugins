@@ -9,7 +9,7 @@ import { describe as describeProviders, preview, retry, start } from "../server/
 import { stripEnvelopes } from "../shared/envelope";
 import { LABEL_CHAIN, ROW_HANDOFF, ROW_MOVED } from "../shared/plugin-id";
 import type { StartOutput } from "../shared/rpc";
-import { addAgent, assistant, createContext, createFake, createLink, say, shell, switchInside, user, type Fake, type FakeAgent } from "./harness";
+import { addAgent, assistant, createContext, createFake, createLink, say, shell, SNAPSHOT, switchInside, user, type Fake, type FakeAgent } from "./harness";
 
 let request = 0;
 const run = async (fake: Fake, ctx: ReturnType<typeof createContext>, input: { agentId: string; target?: string; message?: string; stopRunning?: boolean; fresh?: boolean }) => {
@@ -637,5 +637,24 @@ describe("native in-chat provider switches", () => {
     say(target, user("once more"), assistant("once more done"));
     switchInside(target, "codex-team");
     expect((await written(fake, ctx, target)).slice(-2)).toEqual(["pi: once more", "pi: once more done"]);
+  });
+});
+
+describe("permission modes", () => {
+  it("never become more permissive through Antigravity, on a host that does not say what its modes may do", async () => {
+    const modes = [{ id: "default", label: "Default" }, { id: "accept-edits", label: "Accept Edits" }, { id: "auto", label: "Auto", isUnattended: false }, { id: "plan", label: "Plan" }, { id: "full-access", label: "Full access", colorTier: "dangerous", isUnattended: true }];
+    const antigravity = { provider: "antigravity", status: "ready", enabled: true, source: "builtin", label: "Antigravity", defaultModeId: "full-access", modes, models: [{ id: "gemini-9", label: "Gemini 9" }] };
+    for (const [provider, currentModeId, target, modeId, warnings] of [
+      ["codex-team", "auto", "antigravity", "accept-edits", []],
+      ["claude-main", "plan", "antigravity", "plan", ["warnings.modeEscalated"]],
+      ["antigravity", "auto", "acp-alpha", "default", []],
+    ] as const) {
+      const fake = createFake();
+      fake.paseo.providers.snapshot = async () => ({ entries: [...SNAPSHOT, antigravity] });
+      say(addAgent(fake, { id: "agent-m", provider, currentModeId }), user("Go on"), assistant("Done."));
+      const output = await run(fake, createContext(fake), { agentId: "agent-m", target });
+      if (output.status !== "done") throw new Error("move failed");
+      expect([provider, fake.creates[0]!.config.modeId, output.result.warnings.map((warning) => warning.code)]).toEqual([provider, modeId, warnings]);
+    }
   });
 });

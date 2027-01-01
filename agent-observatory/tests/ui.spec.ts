@@ -1,9 +1,9 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { test, expect, type Page, type TestInfo } from "@playwright/test";
+import { test, expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 type Fixture = typeof globalThis & {
-  __previewBeforeRecheck?: () => Promise<void>; __previewResumeRecheck?: () => void; __previewRecheck?: object;
+  __previewBeforeRecheck?: () => Promise<void>; __previewResumeRecheck?: () => void; __previewRecheck?: object; __previewFeedbackError?: string;
   __previewOpenedAgent?: string; __previewClipboard?: string; __previewAgentOperations: Array<{ type: string; agentId?: string; workspaceId?: string; input?: unknown }>;
   __previewRpcCalls: Array<{ name: string; input: { agentId?: string; attentionTimestamp?: string } }>; __previewTimelineCalls: unknown[];
   __previewTimelineActive(id: string): number; __previewGetAgent(id: string): { attentionTimestamp: string; pendingPermissions: unknown[] };
@@ -2463,6 +2463,62 @@ test("智能分析总览 rolls up recent reports and turns suggestions into acti
   await expect(panel.getByText("检查发布流水线：发现 2 个值得跟进的问题。", { exact: true })).toBeVisible();
   await expect(panel.getByText("Grok 4.7 · xhigh", { exact: false }).first()).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("a status the host could not save stays as it was, says so beside the control, and can be tried again (#99)", async ({ page }, testInfo) => {
+  const disk = (error?: string) => page.evaluate(value => { (globalThis as Fixture).__previewFeedbackError = value; }, error);
+  const reason = "没能写入磁盘，标记没有改变，请重试。";
+  // Right below the control that was pressed: at the end of a long list on a phone it would go unseen.
+  const below = async (message: Locator, control: Locator) => {
+    await expect(message).toBeVisible();
+    const gap = (await message.boundingBox())!.y - (await control.boundingBox())!.y;
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(120);
+  };
+  await open(page, testInfo, "insights-rich");
+  await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+  const suggestion = page.getByRole("tablist", { name: "建议 1 的处理状态", exact: true }), adopt = suggestion.getByRole("tab", { name: "采纳", exact: true });
+  await disk(reason);
+  await adopt.click();
+  const suggestionError = page.getByText(`状态保存失败：${reason}`, { exact: true });
+  await below(suggestionError, suggestion);
+  await expect(suggestion.getByRole("tab", { name: "待处理", exact: true })).toHaveAttribute("aria-selected", "true");
+  await disk();
+  await adopt.click();
+  await expect(adopt).toHaveAttribute("aria-selected", "true");
+  await expect(suggestionError).toHaveCount(0);
+  // The same for a finding of a report; its own control says so, not the one of the next finding.
+  await page.getByRole("button", { name: "查看问题 测试数据库连接超时，任务停在验证环节，检查发布流水线", exact: true }).click();
+  const panel = page.getByTestId("insights-panel"), status = panel.getByRole("tablist", { name: "跟进状态", exact: true });
+  await panel.getByRole("button", { name: "展开分析发现 连接失败后反复重试，没有改变策略", exact: true }).click();
+  await expect(status).toHaveCount(2);
+  const resolved = status.nth(1).getByRole("tab", { name: "已解决", exact: true }), saved = panel.getByText(/^已保存 /);
+  await disk(reason);
+  await resolved.click();
+  const findingError = panel.getByText(`反馈保存失败：${reason}`, { exact: true });
+  await below(findingError, status.nth(1));
+  await expect(status.nth(1).getByRole("tab", { name: "仍存在", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(saved).toHaveCount(0);
+  await noHorizontalOverflow(page);
+  await disk();
+  await resolved.click();
+  await expect(resolved).toHaveAttribute("aria-selected", "true");
+  await expect(saved).toHaveCount(1);
+  await expect(findingError).toHaveCount(0);
+  // Two findings of an older report have one id (#98). Neither takes a status, so neither says that one was not saved: the third does.
+  const older = await openAnalysis(page, testInfo, "insights-shared-ids", "重构支付服务");
+  await older.getByRole("button", { name: "分析当前 Agent", exact: true }).click();
+  const only = older.getByRole("tablist", { name: "跟进状态", exact: true }), olderError = older.getByText(`反馈保存失败：${reason}`, { exact: true });
+  await expect(older.getByText(/^这份报告有多项发现共用同一个编号/)).toHaveCount(2);
+  await expect(only).toHaveCount(1);
+  await disk(reason);
+  await only.getByRole("tab", { name: "已解决", exact: true }).click();
+  await expect(olderError).toHaveCount(1);
+  await below(olderError, only);
+  await disk();
+  await only.getByRole("tab", { name: "已解决", exact: true }).click();
+  await expect(only.getByRole("tab", { name: "已解决", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(olderError).toHaveCount(0);
 });
 
 test("智能分析总览 writes suggestions on demand and shows progress, failures and the empty state", async ({ page }, testInfo) => {

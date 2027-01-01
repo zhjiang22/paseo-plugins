@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**A status that could not be saved no longer reads as saved** (issue #99, reported by LucaLin233)
+- Marking a finding (Resolved, False positive) or a suggestion (Accept, Completed, Ignore) went through even when the file could not be written, on a full disk for example. A finding said "Saved", and after a restart the mark was gone. A mark now counts only once it is on disk. If the write fails it stays as it was, the page says so right below the control, and pressing again tries again.
+- The answer is about the one write that carries the mark. Trouble with the other file, an earlier failure or a later save does not change it.
+- The notice that analysis data, suggestions or analysis settings cannot be saved goes away with the next save that succeeds. It used to stay until the plugin restarted.
+
 **A report whose turn count was lost is no longer called current** (issue #100, reported by @LucaLin233)
 - A report remembers how many turns its agent had taken, and a later turn marks it as outdated. These counts were kept for 2,000 agents only. Past that, or when `insight-index.json` was unreadable and the reports were recovered from their files, a count was gone or began again at 0, and an outdated report could show no warning.
 - The count of an agent whose analysis is queued, running or kept is now always kept. All other agents share the 2,000 places as before, the newest first. An automatic analysis also notices a turn that began while it read, however many agents are active.

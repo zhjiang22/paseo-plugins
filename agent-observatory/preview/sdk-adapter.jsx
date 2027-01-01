@@ -286,11 +286,15 @@ export function useRpc(contract) {
         const all = fixtureSuggestions(Date.now(), scenarioName());
         if (!all.job || all.job.id !== input.jobId) throw new Error("模拟建议不存在");
         if (!all.job.report.actions.some(action => action.id === input.actionId)) throw new Error("这条建议已不在报告里");
+        if (globalThis.__previewFeedbackError) throw new Error(globalThis.__previewFeedbackError);
         fixtureSuggestionsState.feedback[input.actionId] = { status: input.status, updatedAt: new Date().toISOString() };
         result = fixtureSuggestions(Date.now(), scenarioName()).job; break;
       }
       case "observatory.insights.report": result={job:fixtureInsightState.jobs.find(job=>job.id===input.jobId)??null,revision:insightSequence};break;
-      case "observatory.insights.feedback": result = saveFindingFeedback(input); break;
+      case "observatory.insights.feedback": {
+        if (globalThis.__previewFeedbackError) throw new Error(globalThis.__previewFeedbackError);
+        result = saveFindingFeedback(input); break;
+      }
       case "observatory.telemetry.get": result = fixtureTelemetry; break;
       case "observatory.quota.get": result = fixtureQuota(Date.now(), scenarioName()); break;
       case "observatory.live.get": result = { mode: "full", unchanged: false, revision: `live-${fixtureLiveExtras.length}`, agents: fixtureLiveExtras }; break;

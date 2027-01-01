@@ -20,11 +20,15 @@ export function retainSuggestionJobs(jobs: readonly SuggestionJob[]): Suggestion
 }
 
 export class SuggestionStorage {
-  error: string | null = null;
-  private writes: Promise<void> = Promise.resolve();
+  /** What the last start could not read. It stays until the next start. */
+  private notice: string | null = null;
+  /** What the last write could not save. The next one that succeeds clears it. */
+  private saveError: string | null = null;
+  private writes: Promise<unknown> = Promise.resolve();
   private digest: string | null = null;
   private readonly file: string;
   constructor(private readonly directory: string) { this.file = join(directory, "insight-suggestions.json"); }
+  get error(): string | null { return this.saveError ?? this.notice; }
   async load(): Promise<SuggestionJob[]> {
     try {
       if ((await stat(this.file)).size > MAX_FILE_BYTES) throw new Error("too large");
@@ -34,36 +38,39 @@ export class SuggestionStorage {
       for (const value of raw.jobs) {
         const parsed = suggestionJobSchema.safeParse(value);
         if (parsed.success) jobs.push(parsed.data);
-        else this.error = t("serverInsightSuggestionsStorage.m001");
+        else this.notice = t("serverInsightSuggestionsStorage.m001");
       }
       const retained = retainSuggestionJobs(jobs);
-      if (!this.error && retained.length === raw.jobs.length) this.digest = this.hash(JSON.stringify({ version: 1, jobs: retained }));
+      if (!this.notice && retained.length === raw.jobs.length) this.digest = this.hash(JSON.stringify({ version: 1, jobs: retained }));
       return retained;
     } catch (error) {
       if ((error as { code?: string }).code === "ENOENT") return [];
-      this.error = t("serverInsightSuggestionsStorage.m002");
+      this.notice = t("serverInsightSuggestionsStorage.m002");
       // One backup, replaced by the next, so repeated damage never piles up copies.
       await rename(this.file, `${this.file}.backup`).catch(() => {});
       return [];
     }
   }
   private hash(value: string) { return createHash("sha256").update(value).digest("hex"); }
-  save(jobs: readonly SuggestionJob[]): Promise<void> {
+  /** Resolves with whether these very jobs are on disk. It never rejects, and neither an earlier nor a later save changes its answer. */
+  save(jobs: readonly SuggestionJob[]): Promise<boolean> {
     const snapshot = JSON.stringify({ version: 1, jobs: retainSuggestionJobs(jobs) });
     const digest = this.hash(snapshot);
-    this.writes = this.writes.then(async () => {
-      if (digest === this.digest) return;
+    const write = this.writes.then(async () => {
+      if (digest === this.digest) { this.saveError = null; return true; }
       const temp = `${this.file}.${randomUUID()}.tmp`;
       try {
         if (Buffer.byteLength(snapshot, "utf8") > MAX_FILE_BYTES) throw new Error("too large");
         await ensurePrivateDirectory(this.directory);
         const handle = await open(temp, "wx", 0o600);
         try { await handle.writeFile(snapshot); await handle.sync(); } finally { await handle.close(); }
-        await rename(temp, this.file); this.digest = digest;
-      } catch { this.error = t("serverInsightSuggestionsStorage.m003"); }
+        await rename(temp, this.file); this.digest = digest; this.saveError = null;
+        return true;
+      } catch { this.saveError = t("serverInsightSuggestionsStorage.m003"); return false; }
       finally { await unlink(temp).catch(() => {}); }
     });
-    return this.writes;
+    this.writes = write;
+    return write;
   }
   async close() { await this.writes; }
 }

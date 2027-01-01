@@ -392,6 +392,8 @@ export function useRpc(contract) {
                 evidence: [result.evidence[0].ref], nextAction: "human", suggestedSteer: scenario === "reflect-long"
                   ? "若仍无设备，请先连接测试设备。\n".padEnd(1198, "x") + "结束" : "若仍无设备，请先连接测试设备。" } } };
         } else if (input.agentId === "mobile-bootstrap") result = { ...result, status: "skipped", report: null, stage: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。", eligibility: { eligible: false, turnCount: 1, toolCount: 1, reason: "手动分析至少需要 2 轮对话和 2 次工具调用，当前轨迹尚不足。" } };
+        else if (scenario === "insights-unknown" || scenario === "insights-no-source") result = { ...result, freshness: { state: "unknown", newTurns: null, latestTurnAt: null },
+          ...(scenario === "insights-unknown" ? { source: { epoch: "fixture", endSeq: 28, capturedAt: new Date().toISOString(), lastTurnId: null, userTurns: 4, observedTurnCounter: 4 } } : {}) };
         else if (scenario === "insights-progress") result = { ...result, status: "analyzing", report: null, stage: "正在结合工具结果分析执行轨迹" };
         else if (scenario === "insights-failed" || scenario === "reflect-failed") result = { ...result, status: "failed", report: null, error: "模拟分析进程中断，请重试。", stage: "分析进程已退出" };
         fixtureInsightState.jobs.unshift(result);

@@ -175,7 +175,7 @@
 - 常规分析报告里的每个发现可以「发给这个 Agent」：把问题和建议作为一条消息发回原会话，由它评估处理（发送前可以修改）。
 - 给发现和建议标的状态写进磁盘后才算保存。写不进去（比如磁盘满了）时标记保持原样，控件下面会说明原因，再点一次就会重试。
 
-报告标出执行版本和后续新进展，证据可定位到原始时间线；最新失败/跳过不会遮住已有有效报告，列表只传轻量状态，完整报告按需加载。输入包括有界执行轨迹（网页搜索含前 10 条结果的标题和 URL，重复的 URL 只算一条）和项目元数据，可能含代码与业务内容；外发前会遮蔽常见凭据：PEM 私钥、JWT、Bearer 令牌；OpenAI、GitHub、xAI、Groq、AWS（含临时密钥）、Google（API key、OAuth 令牌和客户端密钥）、Slack、GitLab、npm、Hugging Face、SendGrid、Stripe、Composio 等前缀的密钥；password、secret、token、api_key 一类赋值（JSON 再转义一层的也算）；任意协议 URL 里的密码、Slack / Discord webhook，以及 URL 里的 `key` / `sig` / `signature` 参数。每段文字先遮蔽、再截断或转成 JSON；结构化的工具参数和输出里，字段名表明是凭据的（`password`、`AWS_SESSION_TOKEN`、`api_key`、`Authorization`、`credentials` 等）整值遮蔽，转成 JSON 后再遮蔽一遍才截断；模型写回的报告和建议存盘前再遮蔽一次。这不是穷尽脱敏：没有前缀或键名的裸密钥、不到 8 位或带空格的密码会原样发出；数据由所选模型的账号处理。
+报告标出执行版本和后续新进展（轮次计数丢失、无法确定之后是否又有执行时会直接说明），证据可定位到原始时间线；最新失败/跳过不会遮住已有有效报告，列表只传轻量状态，完整报告按需加载。输入包括有界执行轨迹（网页搜索含前 10 条结果的标题和 URL，重复的 URL 只算一条）和项目元数据，可能含代码与业务内容；外发前会遮蔽常见凭据：PEM 私钥、JWT、Bearer 令牌；OpenAI、GitHub、xAI、Groq、AWS（含临时密钥）、Google（API key、OAuth 令牌和客户端密钥）、Slack、GitLab、npm、Hugging Face、SendGrid、Stripe、Composio 等前缀的密钥；password、secret、token、api_key 一类赋值（JSON 再转义一层的也算）；任意协议 URL 里的密码、Slack / Discord webhook，以及 URL 里的 `key` / `sig` / `signature` 参数。每段文字先遮蔽、再截断或转成 JSON；结构化的工具参数和输出里，字段名表明是凭据的（`password`、`AWS_SESSION_TOKEN`、`api_key`、`Authorization`、`credentials` 等）整值遮蔽，转成 JSON 后再遮蔽一遍才截断；模型写回的报告和建议存盘前再遮蔽一次。这不是穷尽脱敏：没有前缀或键名的裸密钥、不到 8 位或带空格的密码会原样发出；数据由所选模型的账号处理。
 
 **基于网页的说法**（#73）：一条发现引用了网页搜索或网页抓取时，报告把其中每个基于网页的说法单独列出，附上为它找到的依据：哪个网页、网页里的哪段原文。
 - 标签只说明查到了什么。「找到原文」：这段话确实在所引那次抓取记录下来的网页文本里，由插件核对，但不判断它能否证明这个说法。「推断」：分析模型标注为自己的结论。「无法核实」：没有在记录下来的网页里找到能说明它的原文；搜索结果只有标题和 URL，只靠搜索结果的说法都属于这一类。

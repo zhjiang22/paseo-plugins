@@ -7,6 +7,13 @@
 - The answer is about the one write that carries the mark. Trouble with the other file, an earlier failure or a later save does not change it.
 - The notice that analysis data, suggestions or analysis settings cannot be saved goes away with the next save that succeeds. It used to stay until the plugin restarted.
 
+**A report whose turn count was lost is no longer called current** (issue #100, reported by @LucaLin233)
+- A report remembers how many turns its agent had taken, and a later turn marks it as outdated. These counts were kept for 2,000 agents only. Past that, or when `insight-index.json` was unreadable and the reports were recovered from their files, a count was gone or began again at 0, and an outdated report could show no warning.
+- The count of an agent whose analysis is queued, running or kept is now always kept. All other agents share the 2,000 places as before, the newest first. An automatic analysis also notices a turn that began while it read, however many agents are active.
+- A count now has an id, and the report remembers it. When the count was lost, a turn since then shows as new execution, without a number. Until there is one, the report says that it is not known whether there has been new execution. A report made before any recorded activity still counts as current until the next turn.
+- Reports of older versions read as before while their count is there. If it is missing, behind the report, or level with it although a turn began later, the above applies. On a host that had reached the 2,000, a count that is ahead gives no number, and a report made before any recorded activity reads as not known.
+- An older plugin version reads the new files. It drops the ids, and after an update the reports are judged as older ones again.
+
 **A report keeps its time when you mark a finding** (PR #102, by LucaLin233)
 - Marking a finding resolved, false positive or open again moved the time in the report's header, and `analyzedAt` in the JSON that 复制分析报告 (Copy analysis report) copies, to that moment, so an old report looked new. Both now show when the report was written, as 总览 (Overview) already did. The finding keeps the time you marked it.
 - This also holds while the report is open and the finding is marked on another device. Reports from 2.21.0 or earlier did not record when they were written. One with feedback from before this update shows when its session was captured for the analysis, minutes earlier, as 总览 does.

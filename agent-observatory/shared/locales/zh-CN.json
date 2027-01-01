@@ -936,6 +936,7 @@
     "reportHistory": "{state} · {time}",
     "newActivityTurns": "报告之后又有 {count} 轮新执行，结论只针对当时的证据",
     "newActivity": "报告之后又有新执行，结论只针对当时的证据",
+    "newActivityUnknown": "无法确定报告之后是否又有新执行，结论只针对当时的证据",
     "webClaims": "基于网页的说法",
     "passageFound": "找到原文",
     "passageFoundNote": "记录下来的网页文本里有这段话",

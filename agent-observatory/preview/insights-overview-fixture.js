@@ -52,6 +52,8 @@ export function fixtureReportJobs(now = Date.now()) {
       strengths: ["任务拆分清晰"], nextActions: item.findings.length ? ["按建议调整后做一次增量跟进"] : [], limitations: ["这是开发预览模拟数据，未调用真实 AI 模型。"] },
     evidence: [], model: "grok-4.7", effort: "xhigh", usage: { inputTokens: 52_000, outputTokens: 12_000, costUsd: null }, error: null,
     runner: { kind: "grok", label: "Grok 4.7 · xhigh", provider: null, model: "grok-4.7", thinkingOptionId: "xhigh", modeId: null, sessionAgentId: null },
+    // Marked an hour later, which the server records beside the time the report was written. The others have no completedAt, like reports from before it existed.
+    ...(item.findings.some(finding => finding.status !== "open") ? { completedAt: iso(item.at), updatedAt: iso(item.at + hour) } : {}),
     findingFeedback: Object.fromEntries(item.findings.filter(finding => finding.status !== "open").map(finding => [finding.id, { status: finding.status, updatedAt: iso(item.at + hour) }])),
   }));
 }

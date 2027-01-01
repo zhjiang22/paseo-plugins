@@ -75,7 +75,9 @@ function useInsightReport(summary: InsightJobSummary | undefined) {
   const query = useQuery({ queryKey: [...queryPrefix, "report", summary?.id], queryFn: () => read({ jobId: summary!.id }), enabled: !!summary?.reportAvailable, staleTime: Infinity, refetchInterval: false, retry: 1 });
   const updateFeedback = useMutation({ mutationFn: (input: { findingId: string; status: FindingFeedback["status"] }) => feedback({ jobId: summary!.id, ...input }),
     onSuccess: job => { cache.setQueryData([...queryPrefix, "report", job.id], { job, revision: 0 }); void cache.invalidateQueries({ queryKey: [...queryPrefix, "list"] }); } });
-  const job = query.data?.job ? { ...query.data.job, freshness: summary?.freshness ?? query.data.job.freshness, findingFeedback: summary?.findingFeedback ?? query.data.job.findingFeedback, nextAutoAt: summary?.nextAutoAt } : null;
+  // The report is read once. Feedback saved on another device comes with the list, and so must the time the report was written: one
+  // from before completedAt has it only since that feedback, and reportTime would fall back to the capture of its source.
+  const job = query.data?.job ? { ...query.data.job, completedAt: summary?.completedAt ?? query.data.job.completedAt, freshness: summary?.freshness ?? query.data.job.freshness, findingFeedback: summary?.findingFeedback ?? query.data.job.findingFeedback, nextAutoAt: summary?.nextAutoAt } : null;
   return { query, job, updateFeedback };
 }
 

@@ -311,6 +311,19 @@ describe("switching back", () => {
     expect(fake.agents.get("agent-a")!.archivedAt).toBeNull();
   });
 
+  it("leaves an agent of the session open that Paseo has switched to another provider since", async () => {
+    const fake = createFake();
+    const ctx = createContext(fake, { link: createLink(fake), settings: { afterHandoff: "keep" } });
+    conversation(fake);
+    await run(fake, ctx, { agentId: "agent-a", target: "claude-alt" });
+    const toCodex = await run(fake, ctx, { agentId: "imported-1", target: "codex-team" });
+    if (toCodex.status !== "done") throw new Error("handoff failed");
+    switchInside(fake.agents.get("imported-1")!, "acp-alpha");
+    const back = await run(fake, ctx, { agentId: toCodex.result.agentId, target: "claude-main" });
+    expect(back).toMatchObject({ status: "done", result: { route: "switch-back", agentId: "agent-a" } });
+    expect(fake.agents.get("imported-1")!.archivedAt).toBeNull();
+  });
+
   it("finds its own message after a restart replayed it with the history joined", async () => {
     const fake = createFake();
     const ctx = createContext(fake);

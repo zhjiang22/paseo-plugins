@@ -514,10 +514,11 @@ async function nativeSwitchBack(run: Run): Promise<MoveOutcome> {
 /** Other agents of a lineage still open would write the same session file as the one carrying on: archive them. */
 async function archiveLineage(run: Run, lineage: string, keep: string): Promise<void> {
   const { plan, paseo, ctx } = run;
-  for (const agentId of new Set(plan.chain.visits.filter((visit) => lineageOf(visit) === lineage).map((visit) => visit.agentId))) {
+  for (const [agentId, provider] of new Map(plan.chain.visits.filter((visit) => lineageOf(visit) === lineage).map((visit) => [visit.agentId, visit.provider]))) {
     if (agentId === keep || agentId === plan.source.id) continue;
     const agent = await readSource(paseo, ctx, agentId).catch(() => null);
-    if (agent && !agent.archivedAt) await paseo.agents.ref(agentId).archive().catch(() => undefined);
+    // One that Paseo has switched to another provider since writes a session of its own there.
+    if (agent && agent.provider === provider && !agent.archivedAt) await paseo.agents.ref(agentId).archive().catch(() => undefined);
   }
 }
 

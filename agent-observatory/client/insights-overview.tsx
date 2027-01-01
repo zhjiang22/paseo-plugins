@@ -118,8 +118,8 @@ function EvidenceList({ theme, refs, evidence, onOpenReport }: { theme: PluginTh
   </View>;
 }
 
-function ActionCard({ theme, compact, job, action, index, onOpenReport, onFeedback, onHandoff, pending }: { theme: PluginTheme; compact: boolean; job: SuggestionJob; action: SuggestionAction; index: number; onOpenReport: OpenReport;
-  onFeedback: (status: ActionFeedback["status"]) => void; onHandoff: () => void; pending: boolean }) {
+function ActionCard({ theme, compact, job, action, index, onOpenReport, onFeedback, onHandoff, pending, error }: { theme: PluginTheme; compact: boolean; job: SuggestionJob; action: SuggestionAction; index: number; onOpenReport: OpenReport;
+  onFeedback: (status: ActionFeedback["status"]) => void; onHandoff: () => void; pending: boolean; error?: string }) {
   const { colors } = theme, dark = isDarkTheme(theme), toast = useToast();
   const status = job.feedback?.[action.id]?.status ?? "open", closed = status === "done" || status === "dismissed";
   const [open, setOpen] = useState(index === 0 && !closed);
@@ -166,6 +166,7 @@ function ActionCard({ theme, compact, job, action, index, onOpenReport, onFeedba
       </View>
       <Segmented theme={theme} size="sm" value={status} accessibilityLabel={t("coreInsightsOverview.statusOfSuggestion", { value1: index + 1 })} onChange={next => { if (!pending) onFeedback(next); }}
         options={[{ value: "open", label: t("coreInsightsOverview.open") }, { value: "adopted", label: t("coreInsightsOverview.accept") }, { value: "done", label: t("coreInsightsOverview.completed") }, { value: "dismissed", label: t("coreInsightsOverview.ignore") }]} />
+      {error ? <Banner theme={theme} tone="danger" message={t("coreInsightsOverview.couldNotSaveStatus", { value1: error })} /> : null}
     </View> : null}
   </View>;
 }
@@ -242,10 +243,9 @@ function Suggestions({ theme, compact, overview, job, history, onSelect, loading
       options={[{ value: "open", label: t("coreInsightsOverview.open2", { value1: openCount }) }, { value: "all", label: t("coreInsightsOverview.all", { value1: report.actions.length }) }]} />}>
       <ClampText theme={theme} text={report.summary} lines={compact ? 5 : 4} compact={compact} style={{ color: theme.colors.foreground, fontSize: fontSize.small, lineHeight: 20 }} />
       {shown.length ? <View style={{ gap: space.sm }}>{shown.map(action => <ActionCard key={action.id} theme={theme} compact={compact} job={job} action={action} index={report.actions.indexOf(action)} onOpenReport={onOpenReport}
-        pending={feedback.isPending} onHandoff={() => setHandoff(action)} onFeedback={next => feedback.mutate({ jobId: job.id, actionId: action.id, status: next })} />)}</View>
+        pending={feedback.isPending} error={feedback.variables?.jobId === job.id && feedback.variables.actionId === action.id ? feedback.error?.message : undefined} onHandoff={() => setHandoff(action)} onFeedback={next => feedback.mutate({ jobId: job.id, actionId: action.id, status: next })} />)}</View>
         : none ? <EmptyState theme={theme} icon="CircleCheckBig" tone="green" title={t("coreInsightsOverview.nothingNewToChange")} message={t("coreInsightsOverview.nothingNewToChangeMessage")} />
         : <EmptyState theme={theme} icon="PartyPopper" tone="green" title={t("coreInsightsOverview.allSuggestionsHandled")} message={t("coreInsightsOverview.switchToAllToViewCompletedAnd")} />}
-      {feedback.error ? <Banner theme={theme} tone="danger" message={t("coreInsightsOverview.couldNotSaveStatus", { value1: feedback.error.message })} /> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
         <Text style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("coreInsightsOverview.readReports", { value1: job.runner.label, value2: job.window.reports, value3: relativeTime(job.updatedAt) })}</Text>
         {zoneNote ? <Badge theme={theme} label={zoneNote} tone="amber" icon="Globe" /> : null}

@@ -72,7 +72,7 @@ function useInsights(agentId?: string) {
 function useInsightReport(summary: InsightJobSummary | undefined) {
   const read = useRpc(getInsightReport), feedback = useRpc(setFindingFeedback), cache = useQueryClient();
   const query = useQuery({ queryKey: [...queryPrefix, "report", summary?.id], queryFn: () => read({ jobId: summary!.id }), enabled: !!summary?.reportAvailable, staleTime: Infinity, refetchInterval: false, retry: 1 });
-  const updateFeedback = useMutation({ mutationFn: (input: { findingId: string; status: FindingFeedback["status"] }) => feedback({ jobId: summary!.id, ...input }),
+  const updateFeedback = useMutation({ mutationFn: (input: { jobId: string; findingId: string; status: FindingFeedback["status"] }) => feedback(input),
     onSuccess: job => { cache.setQueryData([...queryPrefix, "report", job.id], { job, revision: 0 }); void cache.invalidateQueries({ queryKey: [...queryPrefix, "list"] }); } });
   const job = query.data?.job ? { ...query.data.job, freshness: summary?.freshness ?? query.data.job.freshness, findingFeedback: summary?.findingFeedback ?? query.data.job.findingFeedback, nextAutoAt: summary?.nextAutoAt } : null;
   return { query, job, updateFeedback };
@@ -191,8 +191,8 @@ function WebClaims({ theme, web, sources, onOpenEvidence }: { theme: PluginTheme
   </>;
 }
 
-function Finding({ theme, finding, index, evidence, feedback, onFeedback, pending, onOpenEvidence, onSend, queue }: { theme: PluginTheme; finding: InsightReport["findings"][number]; index: number; evidence: readonly InsightEvidence[];
-  feedback?: FindingFeedback; onFeedback: (status: FindingFeedback["status"]) => void; pending: boolean; onOpenEvidence?: (ref: string) => void; onSend?: () => void; queue?: DeferredQueue }) {
+function Finding({ theme, finding, index, evidence, feedback, onFeedback, pending, error, onOpenEvidence, onSend, queue }: { theme: PluginTheme; finding: InsightReport["findings"][number]; index: number; evidence: readonly InsightEvidence[];
+  feedback?: FindingFeedback; onFeedback: (status: FindingFeedback["status"]) => void; pending: boolean; error?: string; onOpenEvidence?: (ref: string) => void; onSend?: () => void; queue?: DeferredQueue }) {
   const { colors } = theme;
   const [open, setOpen] = useState(index === 0 || finding.severity === "high");
   const sources = useMemo(() => new Map(evidence.map(source => [source.ref, source])), [evidence]);
@@ -223,6 +223,7 @@ function Finding({ theme, finding, index, evidence, feedback, onFeedback, pendin
         {onSend && (feedback?.status ?? "open") === "open" ? <Button theme={theme} size="sm" icon="Send" label={t("coreInsights.sendToThisAgent")} tone="pink" onPress={onSend} /> : null}
         {feedback ? <MetaLine theme={theme} parts={[t("coreInsights.saved", { value1: relativeTime(feedback.updatedAt) })]} /> : null}
       </View>
+      {error ? <Banner theme={theme} tone="danger" message={t("coreInsights.couldNotSaveFeedback", { value1: error })} /> : null}
     </View> : null}
     {queue?.views.some(sent) ? <View style={{ paddingLeft: 18, paddingBottom: space.md }}><DeferredList theme={theme} queue={queue} only={sent} /></View> : null}
   </View>;
@@ -321,7 +322,7 @@ function ReflectionReport({ theme, job, onOpenEvidence }: { theme: PluginTheme; 
   </View>;
 }
 
-function Report({ theme, job, onFeedback, feedbackPending, onOpenEvidence, onSend, onOpenSession, queue }: { theme: PluginTheme; job: InsightJob; onFeedback: (findingId: string, status: FindingFeedback["status"]) => void; feedbackPending: boolean;
+function Report({ theme, job, onFeedback, feedbackPending, feedbackError, onOpenEvidence, onSend, onOpenSession, queue }: { theme: PluginTheme; job: InsightJob; onFeedback: (findingId: string, status: FindingFeedback["status"]) => void; feedbackPending: boolean; feedbackError: (findingId: string) => string | undefined;
   onOpenEvidence?: (target: EvidenceTarget) => void; onSend?: (finding: InsightReport["findings"][number]) => void; onOpenSession?: (agentId: string) => void; queue?: DeferredQueue }) {
   const toast = useToast();
   if (!job.report) return null;
@@ -344,7 +345,7 @@ function Report({ theme, job, onFeedback, feedbackPending, onOpenEvidence, onSen
     </View>
     {report.findings.length ? <View>
       <PaneLabel theme={theme}>{t("coreInsights.observationsAndRecommendations")}</PaneLabel>
-      {report.findings.map((finding, index) => <Finding key={`${job.id}:${finding.id}`} theme={theme} finding={finding} index={index} evidence={job.evidence ?? []} feedback={job.findingFeedback?.[finding.id]} pending={feedbackPending} onFeedback={status => onFeedback(finding.id, status)} onOpenEvidence={onOpenEvidence ? ref => onOpenEvidence({ agentId: job.agentId, ref }) : undefined} onSend={onSend ? () => onSend(finding) : undefined} queue={queue} />)}
+      {report.findings.map((finding, index) => <Finding key={`${job.id}:${finding.id}`} theme={theme} finding={finding} index={index} evidence={job.evidence ?? []} feedback={job.findingFeedback?.[finding.id]} pending={feedbackPending} error={feedbackError(finding.id)} onFeedback={status => onFeedback(finding.id, status)} onOpenEvidence={onOpenEvidence ? ref => onOpenEvidence({ agentId: job.agentId, ref }) : undefined} onSend={onSend ? () => onSend(finding) : undefined} queue={queue} />)}
     </View> : null}
     <ListSection theme={theme} title={t("coreInsights.practicesToKeep")} items={report.strengths} />
     <ListSection theme={theme} title={t("coreInsights.nextSteps")} items={report.nextActions} />
@@ -424,7 +425,6 @@ export function InsightsPanel({ agent, theme, navigation, initialJobId, onOpenEv
     {query.data?.persistenceError ? <Banner theme={theme} tone="warning" message={query.data.persistenceError} /> : null}
     {mutationError ? <Banner theme={theme} tone="danger" message={mutationError.message} /> : null}
     {detail.query.error ? <Banner theme={theme} tone="danger" message={t("coreInsights.couldNotLoadReport", { value1: detail.query.error.message })} /> : null}
-    {detail.updateFeedback.error ? <Banner theme={theme} tone="danger" message={t("coreInsights.couldNotSaveFeedback", { value1: detail.updateFeedback.error.message })} /> : null}
     {active ? <JobProgress theme={theme} job={active} cancelPending={cancelJob.isPending} onCancel={() => cancelJob.mutate(active.id)} /> : null}
     {jobs.length > 1 ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>{jobs.filter(item => item.reviewer ? reflections.indexOf(item) < 4 : ordinary.indexOf(item) < 8).map(item => <Chip key={item.id} theme={theme} tone={jobTone(item)} label={t("coreInsights.reportHistory", { state: (item.reviewer ? t("reflect.button") + " · " : "") + stateNames[item.status], time: new Date(item.createdAt).toLocaleTimeString(currentLanguage(), { hour: "2-digit", minute: "2-digit", hour12: false }) })} selected={(job?.id ?? reflection?.id ?? attempt?.id) === item.id} onPress={() => setSelectedId(item.id)} />)}</View> : null}
     {attempt && !busyStatuses.includes(attempt.status) && attempt.status !== "completed" ? <AttemptNote theme={theme} job={attempt} label={stateNames[attempt.status]}
@@ -434,7 +434,8 @@ export function InsightsPanel({ agent, theme, navigation, initialJobId, onOpenEv
     {selectedReport && detail.query.isPending ? <Skeleton theme={theme} rows={3} /> : null}
     {/* Findings sent from another report (or under a title since changed): beside the report, as their own findings' are beside them. */}
     <DeferredList theme={theme} queue={deferred} only={view => isFindingMessage(view) && !job?.report?.findings.some(finding => findingSource(finding) === view.source)} />
-    {job?.report ? <Report key={job.id} queue={deferred} theme={theme} job={job} onFeedback={(findingId, status) => detail.updateFeedback.mutate({ findingId, status })} feedbackPending={detail.updateFeedback.isPending} onOpenEvidence={onOpenEvidence}
+    {job?.report ? <Report key={job.id} queue={deferred} theme={theme} job={job} onFeedback={(findingId, status) => detail.updateFeedback.mutate({ jobId: job.id, findingId, status })} feedbackPending={detail.updateFeedback.isPending}
+      feedbackError={id => detail.updateFeedback.variables?.jobId === job.id && detail.updateFeedback.variables.findingId === id ? detail.updateFeedback.error?.message : undefined} onOpenEvidence={onOpenEvidence}
       onSend={agent.archivedAt ? undefined : setSendFinding} onOpenSession={navigation ? agentId => { try { navigation.openAgent({ agentId }); } catch (error) { toast.error(error instanceof Error ? error.message : t("coreInsights.couldNotOpenSession")); } } : undefined} /> : null}
     {!jobs.length && !query.isPending ? <EmptyState theme={theme} icon="Sparkles" title={t("coreInsights.noAnalysisReportsYet")} message={t("coreInsights.analysisSendsExcerptsFromThisSessionS")} /> : null}
     {query.isPending ? <Skeleton theme={theme} rows={2} /> : null}

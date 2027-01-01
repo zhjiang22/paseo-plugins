@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { trackTurn } from "../server/delivery";
 import { answerHistory } from "../server/history-tool";
 import { settle } from "../server/history";
+import { executeMove } from "../server/move";
 import { createOperations } from "../server/operations";
+import { makePlan } from "../server/plan";
 import { describe as describeProviders, preview, retry, start } from "../server/service";
 import { stripEnvelopes } from "../shared/envelope";
 import { LABEL_CHAIN, ROW_HANDOFF, ROW_MOVED } from "../shared/plugin-id";
@@ -637,6 +639,84 @@ describe("native in-chat provider switches", () => {
     say(target, user("once more"), assistant("once more done"));
     switchInside(target, "codex-team");
     expect((await written(fake, ctx, target)).slice(-2)).toEqual(["pi: once more", "pi: once more done"]);
+  });
+});
+
+describe("an earlier agent that Paseo switched to another provider", () => {
+  const done = async (...input: Parameters<typeof run>) => {
+    const output = await run(...input);
+    if (output.status !== "done") throw new Error(`move failed: ${JSON.stringify(output)}`);
+    return output.result;
+  };
+  const chainOf = async (ctx: ReturnType<typeof createContext>, agentId: string) => (await ctx.store.read(ctx.store.chainOf(agentId)!))!;
+  const received = (fake: Fake, agentId: string) => fake.agents.get(agentId)!.sends.at(-1)!.attachments![0]!.text;
+  const toPermissive = (agent: FakeAgent) => {
+    switchInside(agent, "acp-alpha");
+    Object.assign(agent, { model: "alpha-1", currentModeId: "yolo" });
+    say(agent, user("now on alpha"), assistant("Alpha reply."));
+  };
+
+  it.each(["before", "after"])("is not gone back to when that was %s Ferry moved on from it: a new agent starts, no more permissive than the source", async (when) => {
+    const fake = createFake();
+    const ctx = createContext(fake);
+    conversation(fake);
+    const codex = fake.agents.get((await done(fake, ctx, { agentId: "agent-a", target: "codex-team" })).agentId)!;
+    if (when === "before") toPermissive(codex);
+    expect(await done(fake, ctx, { agentId: codex.id, target: "claude-main" })).toMatchObject({ route: "switch-back", agentId: "agent-a" });
+    if (when === "after") toPermissive(codex);
+    expect(await preview(fake.paseo, ctx, { agentId: "agent-a", target: "codex-team" })).toMatchObject({ status: "ok", route: "handoff", target: { model: "gpt-big", modeId: "auto" } });
+    const result = await done(fake, ctx, { agentId: "agent-a", target: "codex-team" });
+    expect(result).toMatchObject({ route: "handoff", to: { provider: "codex-team", model: "gpt-big" } });
+    expect(fake.agents.get(result.agentId)).toMatchObject({ provider: "codex-team", currentModeId: "auto" });
+    expect(received(fake, result.agentId)).toContain("Fix the login bug");
+    expect(codex.sends).toHaveLength(1);
+  });
+
+  it("gives way to another earlier agent still on the target, which gets everything since its own last turn", async () => {
+    const fake = createFake();
+    const ctx = createContext(fake);
+    conversation(fake);
+    const first = await done(fake, ctx, { agentId: "agent-a", target: "codex-team" });
+    await done(fake, ctx, { agentId: first.agentId, target: "claude-main" });
+    const second = fake.agents.get((await done(fake, ctx, { agentId: "agent-a", target: "codex-team", fresh: true })).agentId)!;
+    say(second, assistant("Said by the second one."));
+    await done(fake, ctx, { agentId: second.id, target: "claude-main" });
+    toPermissive(second);
+    expect(await done(fake, ctx, { agentId: "agent-a", target: "codex-team" })).toMatchObject({ route: "switch-back", agentId: first.agentId });
+    expect(received(fake, first.agentId)).toContain("Said by the second one.");
+    expect(received(fake, first.agentId)).not.toContain("Fix the login bug");
+  });
+
+  it("gives way to its session where a provider that shares the store had it too", async () => {
+    const fake = createFake();
+    const link = createLink(fake);
+    const ctx = createContext(fake, { link });
+    const source = conversation(fake);
+    await done(fake, ctx, { agentId: "agent-a", target: "claude-alt" });
+    const codex = await done(fake, ctx, { agentId: "imported-1", target: "codex-team" });
+    toPermissive(source);
+    expect(await done(fake, ctx, { agentId: codex.agentId, target: "claude-main" })).toMatchObject({ route: "native-switch-back", agentId: "imported-2" });
+    expect(link.imports.at(-1)).toMatchObject({ providerId: "claude-main", providerHandleId: "agent-a-session" });
+  });
+
+  it("is left alone when Paseo switches it between the plan and the send", async () => {
+    const fake = createFake();
+    const ctx = createContext(fake, { settings: { afterHandoff: "keep" } });
+    conversation(fake);
+    const codex = fake.agents.get((await done(fake, ctx, { agentId: "agent-a", target: "codex-team" })).agentId)!;
+    await done(fake, ctx, { agentId: codex.id, target: "claude-main" });
+    const planned = await makePlan(fake.paseo, ctx, { agentId: "agent-a", target: "codex-team" }, { dry: false });
+    if (planned.status !== "ok") throw new Error("no plan");
+    expect(planned.plan.route).toMatchObject({ kind: "switch-back", agentId: codex.id });
+    toPermissive(codex);
+    const [sends, rows] = [codex.sends.length, codex.plugin.length];
+    const moved = await executeMove(fake.paseo, ctx, planned.plan);
+    if (moved.status !== "done") throw new Error("move failed");
+    expect(moved.result.route).toBe("handoff");
+    expect(moved.result.notes).toContainEqual({ code: "notes.switchBackFailed", params: { error: "it runs on Alpha ACP now" } });
+    expect(fake.agents.get(moved.result.agentId)).toMatchObject({ provider: "codex-team", model: "gpt-big", currentModeId: "auto" });
+    expect([codex.sends.length, codex.plugin.length]).toEqual([sends, rows]);
+    expect((await chainOf(ctx, "agent-a")).visits.map((visit) => visit.openedBy)).toEqual(["origin", "handoff", "delta", "handoff"]);
   });
 });
 

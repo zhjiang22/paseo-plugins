@@ -82,12 +82,12 @@ export async function readSource(paseo: PaseoLike, ctx: Pick<FerryContext, "read
   return null;
 }
 
-/** Whether the daemon can still find an agent (an archived one counts; a deleted one does not). */
-async function agentExists(paseo: PaseoLike, agentId: string): Promise<boolean> {
+/** An agent the daemon can still find (an archived one counts; a deleted one does not). */
+async function findAgent(paseo: PaseoLike, agentId: string): Promise<AgentLike | null> {
   try {
-    return !!(await paseo.agents.ref(agentId).refresh())?.agent;
+    return (await paseo.agents.ref(agentId).refresh())?.agent ?? null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -195,10 +195,10 @@ export async function makePlan(paseo: PaseoLike, ctx: FerryContext, input: PlanI
   // The route.
   const nativeOk = settings.native && (await nativeAvailable(paseo, ctx));
   const sessionFile = nativeOk && sessionId && sourceProvider?.storeKey ? await ctx.findSessionFile(sourceProvider.storeKey, sessionId).then((file) => (file === undefined ? undefined : !!file)) : false;
-  // Earlier agents on the target that still exist (one may have been deleted since).
+  // Earlier agents still on the target (one may have been deleted since, or switched to another provider by Paseo).
   const alive = new Set<string>();
   for (const agentId of new Set(chain.visits.filter((visit) => visit.provider === target.id).map((visit) => visit.agentId))) {
-    if (await agentExists(paseo, agentId)) alive.add(agentId);
+    if ((await findAgent(paseo, agentId))?.provider === target.id) alive.add(agentId);
   }
   let route = decideRoute({
     source: { agentId: source.id, provider: sourceProvider, sessionId, sessionFile },

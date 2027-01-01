@@ -290,6 +290,8 @@ async function switchBack(run: Run): Promise<MoveOutcome> {
   const { plan, ctx, paseo } = run;
   const agentId = plan.route.agentId!;
   const back = await readSource(paseo, ctx, agentId).catch(() => null);
+  // Paseo may have switched it to another provider since the plan.
+  if (back && back.provider !== plan.target.id) return cannotSwitchBack(run, `it runs on ${label(run, back.provider)} now`);
   const lineage = lineageOf(plan.route.lineage!);
   const items = deltaItems(plan.chain, plan.history, lineage);
   const seen = plan.history.filter((item) => !items.includes(item)).reduce((max, item) => Math.max(max, item.n), 0);
@@ -318,24 +320,30 @@ async function switchBack(run: Run): Promise<MoveOutcome> {
   } catch (error) {
     plan.chain.visits = plan.chain.visits.filter((entry) => entry !== visit);
     plan.chain.deliveries = plan.chain.deliveries.filter((entry) => entry !== delivery);
-    run.notes.push({ code: "notes.switchBackFailed", params: { error: errorText(error) } });
     // Rows cannot be removed: the one already shown says the return did not happen (nothing to retry there).
     if (rowFirst) await appendRow(paseo, agentId, handoffRowId(delivery.id), ROW_HANDOFF, { ...handoffRow(run, "switch-back", { agentId, model: back?.model ?? null }, delivery), status: "canceled", deliveryId: null });
-    plan.route = { kind: "handoff", agentId: null, lineage: null };
-    plan.deliveryId = ctx.newId();
-    // A new agent runs with the settings chosen for one, never the returning agent's own: those may be more permissive.
-    plan.modelId = plan.fresh.modelId;
-    plan.thinkingId = plan.fresh.thinkingId;
-    plan.modeId = plan.fresh.modeId;
-    run.notes.push(...plan.fresh.notes);
-    run.warnings.push(...plan.fresh.warnings);
-    return handoff(run);
+    return cannotSwitchBack(run, errorText(error));
   }
   await appendRow(paseo, agentId, handoffRowId(delivery.id), ROW_HANDOFF, handoffRow(run, "switch-back", { agentId, model: back?.model ?? null }, delivery));
   await save(run);
   await archiveLineage(run, lineage, agentId);
   const archivedSource = await leaveSource(run, { agentId });
   return result(run, "switch-back", agentId, back?.model ?? null, delivery, { archivedSource });
+}
+
+/** A switch-back that could not happen: hand off to a new agent instead. */
+async function cannotSwitchBack(run: Run, error: string): Promise<MoveOutcome> {
+  const { plan, ctx } = run;
+  run.notes.push({ code: "notes.switchBackFailed", params: { error } });
+  plan.route = { kind: "handoff", agentId: null, lineage: null };
+  plan.deliveryId = ctx.newId();
+  // A new agent runs with the settings chosen for one, never the returning agent's own: those may be more permissive.
+  plan.modelId = plan.fresh.modelId;
+  plan.thinkingId = plan.fresh.thinkingId;
+  plan.modeId = plan.fresh.modeId;
+  run.notes.push(...plan.fresh.notes);
+  run.warnings.push(...plan.fresh.warnings);
+  return handoff(run);
 }
 
 // --- native: the target provider continues the same session --------------------------------------------------------------

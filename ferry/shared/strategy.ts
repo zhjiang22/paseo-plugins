@@ -42,7 +42,7 @@ export function decideRoute(input: {
   native: boolean;
   /** Start a new agent whatever else is possible. */
   fresh: boolean;
-  /** Agents that still exist (an earlier agent may have been deleted). */
+  /** Agents still there and on the target (an earlier agent may have been deleted, or switched to another provider). */
   exists: (agentId: string) => boolean;
 }): RouteDecision {
   const { source, target, chain } = input;

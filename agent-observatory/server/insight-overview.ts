@@ -5,6 +5,7 @@ import { writtenAt, type InsightJob } from "../shared/insights";
 import { reportTime } from "../shared/insight-time";
 export { reportTime } from "../shared/insight-time";
 import { statsDayText, statsLocalDay, statsZone, type StatsZone } from "./stats-types";
+import { feedbackOn } from "../shared/finding-ids";
 
 const DAY_MS = 24 * 60 * 60 * 1000, QUARTER_MS = 15 * 60_000;
 export const AUTO_SUGGESTION_COOLDOWN_MS = 20 * 60 * 60 * 1000;
@@ -164,7 +165,7 @@ export function buildInsightOverview(options: BuildInsightOverviewOptions): Insi
     agent.reports++;
     for (const finding of report.findings) {
       const category = categoryByName.get(finding.category)!; category[finding.severity]++;
-      const status = job.findingFeedback?.[finding.id]?.status ?? "open";
+      const status = feedbackOn(job, finding.id)?.status ?? "open";
       if (status === "resolved") { totals.resolvedFindings++; category.resolved++; }
       else if (status === "false_positive") totals.dismissedFindings++;
     }
@@ -176,7 +177,7 @@ export function buildInsightOverview(options: BuildInsightOverviewOptions): Insi
   for (const [agentId, job] of latestByAgent) {
     const agent = agentById.get(agentId)!, project = projectByName.get(job.projectName)!;
     for (const finding of job.report!.findings) {
-      if ((job.findingFeedback?.[finding.id]?.status ?? "open") !== "open") continue;
+      if ((feedbackOn(job, finding.id)?.status ?? "open") !== "open") continue;
       totals.openFindings++; agent.openFindings++; project.openFindings++; categoryByName.get(finding.category)!.open++;
       if (finding.severity === "high") { totals.highOpen++; agent.highOpen++; project.highOpen++; }
       if (job.id.length > 128 || job.agentId.length > 256 || finding.id.length > 80) continue;

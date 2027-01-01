@@ -17,7 +17,7 @@ import { ScrollView, FlatList, TextInput } from "react-native-web";
 import { defaultViewPreferences } from "../shared/preferences";
 import { normalizeTimelinePage, projectTimelineRows } from "../shared/timeline";
 import { reportTime } from "../shared/insight-time";
-import { fixtureAnalytics, fixtureArchiveOrigins, fixtureClaimsInsight, fixtureInsight, fixtureInsightState, fixtureProjectAnalytics, fixtureReadReceipts, fixtureTelemetry, fixtureTimeline, longFirstInput, longLatestReply, longFixtureTimeline, nativeChildren, nativeTimeline, rawAgents, subscribeFixtureAgents, updateFixtureAgent, applyAttentionScenario, fixtureLiveExtras, fixtureHeartbeats, ackFixtureStop } from "./fixtures";
+import { fixtureAnalytics, fixtureArchiveOrigins, fixtureClaimsInsight, fixtureInsight, fixtureInsightState, fixtureProjectAnalytics, fixtureReadReceipts, fixtureSharedIdsInsight, fixtureTelemetry, fixtureTimeline, longFirstInput, longLatestReply, longFixtureTimeline, nativeChildren, nativeTimeline, rawAgents, subscribeFixtureAgents, updateFixtureAgent, applyAttentionScenario, fixtureLiveExtras, fixtureHeartbeats, ackFixtureStop } from "./fixtures";
 
 let insightSequence = 0;
 /** 恢复后续跑's ledger as the stand-in keeps it (server/resume.ts keeps the real one). */
@@ -372,7 +372,7 @@ export function useRpc(contract) {
       case "observatory.insights.state": result = { ...fixtureInsightState, jobs: fixtureInsightState.jobs.filter(job => !input.agentId || job.agentId === input.agentId) }; break;
       case "observatory.insights.start": {
         const runner = input.runner ?? fixtureInsightState.settings.runner;
-        result = { ...(scenarioName() === "insights-claims" ? fixtureClaimsInsight : fixtureInsight)(input.agentId), id: `fixture-insight-${input.agentId}-${++insightSequence}`,
+        result = { ...({ "insights-claims": fixtureClaimsInsight, "insights-shared-ids": fixtureSharedIdsInsight }[scenarioName()] ?? fixtureInsight)(input.agentId), id: `fixture-insight-${input.agentId}-${++insightSequence}`,
           runner: { kind: runner.kind === "auto" ? "grok" : runner.kind, label: runnerLabelFor(runner.kind === "auto" ? { kind: "grok" } : runner), provider: runner.kind === "provider" ? runner.provider : null,
             model: runner.kind === "provider" ? runner.model : runner.kind === "grok" || runner.kind === "auto" ? "grok-4.7" : null,
             thinkingOptionId: runner.kind === "provider" ? runner.thinkingOptionId : runner.kind === "grok" || runner.kind === "auto" ? "xhigh" : null, modeId: null,

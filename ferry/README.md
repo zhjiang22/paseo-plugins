@@ -31,9 +31,9 @@ each chat records the move, with a link back.
   when a handoff did not get through.
 - **From a terminal**: `bin/ferry.mjs` (see below).
 
-The picker groups providers by route, shows the model, permission mode and thinking level the next agent will use,
-how much history fits, and a preview of exactly what will be sent. On the agent's own provider it offers only other
-models, as a new agent: useful when a gateway does not serve the model a session started with.
+The picker groups providers by route, shows the model the next agent will use, how much history fits, what there is to
+warn about, and a preview of exactly what will be sent. On the agent's own provider it offers only other models, as a
+new agent: useful when a gateway does not serve the model a session started with.
 
 ### What the next agent is told
 
@@ -94,11 +94,15 @@ Settings → Plugins → Ferry. They live on the host and apply to every device.
 
 ### Permission modes, models and thinking
 
-Ferry never makes the next agent more permissive. It keeps the same mode where the target has it, else maps by tier
-(plan, ask, edit or auto, full access) and takes the most permissive mode that is no more permissive than the
-current one. If the target has nothing that careful, it takes its most careful mode and warns you. The model is the
-one you named, else the partner's, else the same model under the target's naming, else the target's default; the
-thinking level carries over where the model offers it. A returning agent keeps its own settings.
+A new agent is no more permissive than the current one wherever the target allows it. Ferry keeps the same mode where
+the target has it, else maps by tier (plan, ask, edit or auto, full access) and takes the most permissive mode that is
+no more permissive than the current one. If the target has nothing that careful, it takes its most careful mode and
+warns you. The model is the one you named, else the partner's, else the same model under the target's naming, else the
+target's default; the thinking level carries over where the model offers it.
+
+A returning agent keeps its own settings, its permission mode included. Ferry warns you when that mode is more
+permissive than the current one. With a warning, `/ferry` and the buttons stop at the picker until you continue; the
+command line goes ahead and prints it with the result.
 
 ## Command line
 

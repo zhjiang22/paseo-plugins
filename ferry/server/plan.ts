@@ -3,7 +3,7 @@
 // chain store that keeps its writes in memory.
 
 import { byteLength } from "../shared/bytes";
-import { chooseMode, chooseModel, chooseThinking, findProvider, tierOf, type ProviderInfo } from "../shared/families";
+import { chooseMode, chooseModel, chooseThinking, findProvider, isMorePermissive, tierOf, type ProviderInfo, type Tier } from "../shared/families";
 import type { RouteKind } from "../shared/kinds";
 import type { Chain, NumberedItem } from "../shared/model";
 import { LABEL_CHAIN, TOOL_NAME } from "../shared/plugin-id";
@@ -56,6 +56,10 @@ export interface Plan {
   /** What a new agent on the target would run with, and what to say about it: a switch-back that has to fall back to a
    *  handoff uses these, never the returning agent's own settings (they may be more permissive than the source's). */
   fresh: { modelId: string | null; thinkingId: string | null; modeId: string | null; notes: Note[]; warnings: Note[] };
+  /** The conversation's permission mode, and what the preview says about the one a returning agent keeps. The move
+   *  judges that agent again, as it is then. */
+  sourceMode: { modeId: string | null; tier: Tier | null; limit?: Tier };
+  returning: Note[];
 }
 
 export type PlanOutcome =
@@ -82,12 +86,12 @@ export async function readSource(paseo: PaseoLike, ctx: Pick<FerryContext, "read
   return null;
 }
 
-/** Whether the daemon can still find an agent (an archived one counts; a deleted one does not). */
-async function agentExists(paseo: PaseoLike, agentId: string): Promise<boolean> {
+/** An agent the daemon can still find (an archived one counts; a deleted one does not). */
+async function findAgent(paseo: PaseoLike, agentId: string): Promise<AgentLike | null> {
   try {
-    return !!(await paseo.agents.ref(agentId).refresh())?.agent;
+    return (await paseo.agents.ref(agentId).refresh())?.agent ?? null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -101,6 +105,12 @@ export async function nativeAvailable(paseo: PaseoLike, ctx: Pick<FerryContext, 
   const ok = await ctx.canConnect().catch(() => false);
   nativeChecks.set(ctx, { at: now, ok });
   return ok;
+}
+
+/** A returning agent keeps its own mode: a warning when that is more permissive than the conversation's. */
+export function keptMode({ sourceMode, target }: Pick<Plan, "sourceMode" | "target">, agent: AgentLike): Note[] {
+  const mode = agent.currentModeId ?? target.defaultModeId;
+  return isMorePermissive(sourceMode, target, mode) ? [{ code: "warnings.keptMode", params: { label: target.label, mode: mode! } }] : [];
 }
 
 export function defaultMessage(settings: Pick<FerrySettings, "defaultMessage">): string {
@@ -187,18 +197,22 @@ export async function makePlan(paseo: PaseoLike, ctx: FerryContext, input: PlanI
   await store.ready();
   const chainId = store.chainOf(source.id) ?? source.labels?.[LABEL_CHAIN] ?? null;
   const existing = chainId ? await store.read(chainId) : null;
-  const meta = { family: sourceProvider?.family ?? "other", storeKey: sourceProvider?.storeKey ?? null };
-  const settled = await settle({ paseo, store, now: () => ctx.now() }, existing, source, meta, (agentId) => readSource(paseo, ctx, agentId));
+  const metaOf = (provider: string) => {
+    const info = providers.get(provider);
+    return { family: info?.family ?? "other", storeKey: info?.storeKey ?? null };
+  };
+  const settled = await settle({ paseo, store, now: () => ctx.now() }, existing, source, metaOf, (agentId) => readSource(paseo, ctx, agentId));
   notes.push(...settled.notes);
   const chain = settled.chain;
 
   // The route.
   const nativeOk = settings.native && (await nativeAvailable(paseo, ctx));
   const sessionFile = nativeOk && sessionId && sourceProvider?.storeKey ? await ctx.findSessionFile(sourceProvider.storeKey, sessionId).then((file) => (file === undefined ? undefined : !!file)) : false;
-  // Earlier agents on the target that still exist (one may have been deleted since).
-  const alive = new Set<string>();
+  // Earlier agents still on the target (one may have been deleted since, or switched to another provider by Paseo).
+  const alive = new Map<string, AgentLike>();
   for (const agentId of new Set(chain.visits.filter((visit) => visit.provider === target.id).map((visit) => visit.agentId))) {
-    if (await agentExists(paseo, agentId)) alive.add(agentId);
+    const agent = await findAgent(paseo, agentId);
+    if (agent?.provider === target.id) alive.set(agentId, agent);
   }
   let route = decideRoute({
     source: { agentId: source.id, provider: sourceProvider, sessionId, sessionFile },
@@ -229,10 +243,11 @@ export async function makePlan(paseo: PaseoLike, ctx: FerryContext, input: PlanI
   const thinking = chooseThinking(model, sourceThinking);
   // The tier the source provider reports for the conversation's mode; when its snapshot has none (still loading,
   // failed, removed), the mode's name decides, and a name Ferry cannot place counts as careful.
-  const sourceMode = source.currentModeId ?? null;
-  const reported = sourceProvider?.modes.find((mode) => mode.id === sourceMode);
-  const sourceTier = sourceMode ? (reported?.tier ?? tierOf({ id: sourceMode }, "safe")) : null;
-  const modeChoice = chooseMode({ modeId: sourceMode, tier: sourceTier, limit: reported?.limit }, target);
+  const sourceModeId = source.currentModeId ?? null;
+  const reported = sourceProvider?.modes.find((mode) => mode.id === sourceModeId);
+  const sourceTier = sourceModeId ? (reported?.tier ?? tierOf({ id: sourceModeId }, "safe")) : null;
+  const sourceMode: Plan["sourceMode"] = { modeId: sourceModeId, tier: sourceTier, limit: reported?.limit };
+  const modeChoice = chooseMode(sourceMode, target);
 
   const text = input.message?.trim() ?? "";
   const userMessage = text || defaultMessage(settings);
@@ -281,6 +296,8 @@ export async function makePlan(paseo: PaseoLike, ctx: FerryContext, input: PlanI
     notes.push(...fresh.notes);
     warnings.push(...fresh.warnings);
   }
+  // A native move, too, can bring an earlier agent back: one on the target that has this very session.
+  const returning = back ?? (route.kind === "native" ? [...alive.values()].find((agent) => agent.persistence?.sessionId === sessionId) : null);
   return {
     status: "ok",
     plan: {
@@ -304,6 +321,8 @@ export async function makePlan(paseo: PaseoLike, ctx: FerryContext, input: PlanI
       warnings,
       nativeAvailable: nativeOk,
       fresh,
+      sourceMode,
+      returning: returning ? keptMode({ sourceMode, target }, returning) : [],
     },
   };
 }

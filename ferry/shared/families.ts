@@ -333,6 +333,8 @@ export function parseCommand(args: string, providers: readonly ProviderInfo[]): 
   return { target: null, match: null, message: text };
 }
 
+const rank = (tier: Tier) => TIERS.indexOf(tier);
+
 export interface ModeChoice {
   modeId: string | null;
   /** The target only has more permissive modes than the conversation had. */
@@ -352,7 +354,6 @@ export function chooseMode(source: { modeId: string | null; tier: Tier | null; l
     const fallback = target.modes.find((mode) => mode.id === target.defaultModeId) ?? null;
     return { modeId: fallback?.id ?? null, escalated: false, none: false };
   }
-  const rank = (tier: Tier) => TIERS.indexOf(tier);
   const limit = rank(source.limit ?? source.tier);
   const same = target.modes.find((mode) => mode.id === source.modeId);
   if (same && rank(same.tier) <= rank(source.tier)) return { modeId: same.id, escalated: false, none: false };
@@ -365,6 +366,16 @@ export function chooseMode(source: { modeId: string | null; tier: Tier | null; l
   const careful = Math.min(...target.modes.map((mode) => rank(mode.tier)));
   const choice = same && rank(same.tier) === careful ? same : target.modes.find((mode) => rank(mode.tier) === careful)!;
   return { modeId: choice.id, escalated: true, none: false };
+}
+
+/**
+ * Whether an agent that keeps `modeId` on the target may do more than the conversation in `source` could, compared as
+ * `chooseMode` does. A mode the target does not list is judged by its name; one Ferry cannot place counts as dangerous.
+ */
+export function isMorePermissive(source: { modeId: string | null; tier: Tier | null; limit?: Tier }, target: Pick<ProviderInfo, "modes" | "base">, modeId: string | null): boolean {
+  if (!source.modeId || !source.tier || !modeId) return false;
+  const tier = target.modes.find((mode) => mode.id === modeId)?.tier ?? tierOf({ id: modeId, permissionTier: UNREPORTED_TIERS[target.base]?.[modeId] }, "dangerous");
+  return rank(tier) > rank(modeId === source.modeId ? source.tier : (source.limit ?? source.tier));
 }
 
 /** The target's model: the one named, else the partner setting's, else the equivalent, else its default, else its first. */

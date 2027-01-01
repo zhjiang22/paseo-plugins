@@ -201,6 +201,7 @@
   "warnings": {
     "running": "This agent is running; you will be asked whether to stop the turn first.",
     "modeEscalated": "Every permission mode of the target is more permissive than the current one; using the most careful, “{mode}”.",
+    "keptMode": "The earlier {label} agent keeps its own permission mode, “{mode}”, which is more permissive than the one this conversation had.",
     "sendFailed": "The message was not sent: {error}. Retry from the row in the chat.",
     "archiveFailed": "The previous agent could not be archived ({error}); do not message both.",
     "settingFailed": "Could not set the {what}: {error}",

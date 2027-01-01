@@ -195,6 +195,7 @@
   "warnings": {
     "running": "这个 Agent 正在运行，交接前会先问要不要停掉这一轮。",
     "modeEscalated": "目标的权限模式都比现在宽松，用了其中最保守的「{mode}」。",
+    "keptMode": "{label} 上原来那个 Agent 保留它自己的权限模式「{mode}」，比这段对话之前用的宽松。",
     "sendFailed": "消息没发出去：{error}。可以在对话里的记录行上重试。",
     "archiveFailed": "原来的 Agent 没能归档（{error}），别在两边同时发消息。",
     "settingFailed": "{what} 没设上：{error}",

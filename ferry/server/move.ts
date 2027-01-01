@@ -10,7 +10,7 @@ import type { MoveResult } from "../shared/rpc";
 import type { FerryContext } from "./context";
 import { clientLink, type DaemonLink } from "./daemon-link";
 import { addVisit, deltaItems, lineageOf } from "./history";
-import { envelopeFor, makePlan, readSource, type Plan, type PlanInput, type PlanOutcome } from "./plan";
+import { envelopeFor, keptMode, makePlan, readSource, type Plan, type PlanInput, type PlanOutcome } from "./plan";
 import { renderRecord } from "./record";
 import type { AgentLike, Note, PaseoLike, TextAttachment } from "./types";
 
@@ -290,6 +290,8 @@ async function switchBack(run: Run): Promise<MoveOutcome> {
   const { plan, ctx, paseo } = run;
   const agentId = plan.route.agentId!;
   const back = await readSource(paseo, ctx, agentId).catch(() => null);
+  // Paseo may have switched it to another provider since the plan.
+  if (back && back.provider !== plan.target.id) return cannotSwitchBack(run, `it runs on ${label(run, back.provider)} now`);
   const lineage = lineageOf(plan.route.lineage!);
   const items = deltaItems(plan.chain, plan.history, lineage);
   const seen = plan.history.filter((item) => !items.includes(item)).reduce((max, item) => Math.max(max, item.n), 0);
@@ -318,24 +320,31 @@ async function switchBack(run: Run): Promise<MoveOutcome> {
   } catch (error) {
     plan.chain.visits = plan.chain.visits.filter((entry) => entry !== visit);
     plan.chain.deliveries = plan.chain.deliveries.filter((entry) => entry !== delivery);
-    run.notes.push({ code: "notes.switchBackFailed", params: { error: errorText(error) } });
     // Rows cannot be removed: the one already shown says the return did not happen (nothing to retry there).
     if (rowFirst) await appendRow(paseo, agentId, handoffRowId(delivery.id), ROW_HANDOFF, { ...handoffRow(run, "switch-back", { agentId, model: back?.model ?? null }, delivery), status: "canceled", deliveryId: null });
-    plan.route = { kind: "handoff", agentId: null, lineage: null };
-    plan.deliveryId = ctx.newId();
-    // A new agent runs with the settings chosen for one, never the returning agent's own: those may be more permissive.
-    plan.modelId = plan.fresh.modelId;
-    plan.thinkingId = plan.fresh.thinkingId;
-    plan.modeId = plan.fresh.modeId;
-    run.notes.push(...plan.fresh.notes);
-    run.warnings.push(...plan.fresh.warnings);
-    return handoff(run);
+    return cannotSwitchBack(run, errorText(error));
   }
   await appendRow(paseo, agentId, handoffRowId(delivery.id), ROW_HANDOFF, handoffRow(run, "switch-back", { agentId, model: back?.model ?? null }, delivery));
   await save(run);
+  run.warnings.push(...(back ? keptMode(plan, back) : plan.returning));
   await archiveLineage(run, lineage, agentId);
   const archivedSource = await leaveSource(run, { agentId });
   return result(run, "switch-back", agentId, back?.model ?? null, delivery, { archivedSource });
+}
+
+/** A switch-back that could not happen: hand off to a new agent instead. */
+async function cannotSwitchBack(run: Run, error: string): Promise<MoveOutcome> {
+  const { plan, ctx } = run;
+  run.notes.push({ code: "notes.switchBackFailed", params: { error } });
+  plan.route = { kind: "handoff", agentId: null, lineage: null };
+  plan.deliveryId = ctx.newId();
+  // A new agent runs with the settings chosen for one, never the returning agent's own: those may be more permissive.
+  plan.modelId = plan.fresh.modelId;
+  plan.thinkingId = plan.fresh.thinkingId;
+  plan.modeId = plan.fresh.modeId;
+  run.notes.push(...plan.fresh.notes);
+  run.warnings.push(...plan.fresh.warnings);
+  return handoff(run);
 }
 
 // --- native: the target provider continues the same session --------------------------------------------------------------
@@ -383,6 +392,7 @@ async function importSession(run: Run, link: DaemonLink, sessionId: string, visi
   const labels = { ...carriedLabels(plan.source), ...chainLabels(plan.chain, visit, plan.source) };
   if (holder) {
     run.notes.push({ code: "notes.reused", params: { label: plan.target.label } });
+    run.warnings.push(...keptMode(plan, holder));
     await link.updateAgent(holder.id, { labels }).catch(() => undefined);
     return { agent: holder, restored: false, reused: true };
   }
@@ -395,8 +405,10 @@ async function importSession(run: Run, link: DaemonLink, sessionId: string, visi
     labels,
   });
   const restored = Date.parse(agent.createdAt ?? "") < run.startedAt - RESTORED_SLACK_MS;
-  if (restored) run.notes.push({ code: "notes.restored", params: { label: plan.target.label } });
-  else await carrySettings(run, link, agent.id);
+  if (restored) {
+    run.notes.push({ code: "notes.restored", params: { label: plan.target.label } });
+    run.warnings.push(...keptMode(plan, agent));
+  } else await carrySettings(run, link, agent.id);
   await link.updateAgent(agent.id, { labels }).catch(() => undefined);
   if (agent.provider !== plan.target.id) run.warnings.push({ code: "warnings.wrongProvider", params: { provider: agent.provider } });
   if (plan.source.workspaceId && agent.workspaceId && agent.workspaceId !== plan.source.workspaceId) run.warnings.push({ code: "warnings.otherWorkspace" });
@@ -506,10 +518,11 @@ async function nativeSwitchBack(run: Run): Promise<MoveOutcome> {
 /** Other agents of a lineage still open would write the same session file as the one carrying on: archive them. */
 async function archiveLineage(run: Run, lineage: string, keep: string): Promise<void> {
   const { plan, paseo, ctx } = run;
-  for (const agentId of new Set(plan.chain.visits.filter((visit) => lineageOf(visit) === lineage).map((visit) => visit.agentId))) {
+  for (const [agentId, provider] of new Map(plan.chain.visits.filter((visit) => lineageOf(visit) === lineage).map((visit) => [visit.agentId, visit.provider]))) {
     if (agentId === keep || agentId === plan.source.id) continue;
     const agent = await readSource(paseo, ctx, agentId).catch(() => null);
-    if (agent && !agent.archivedAt) await paseo.agents.ref(agentId).archive().catch(() => undefined);
+    // One that Paseo has switched to another provider since writes a session of its own there.
+    if (agent && agent.provider === provider && !agent.archivedAt) await paseo.agents.ref(agentId).archive().catch(() => undefined);
   }
 }
 

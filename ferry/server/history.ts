@@ -221,15 +221,21 @@ export async function settle(
   deps: HistoryDeps,
   existing: Chain | null,
   source: AgentLike,
-  meta: { family: string; storeKey: string | null },
+  metaOf: (provider: string) => { family: string; storeKey: string | null },
   readAgent: (agentId: string) => Promise<AgentLike | null>,
 ): Promise<Settled> {
   const chain = existing ?? newChain(source, deps.now());
+  const meta = metaOf(source.provider);
   const notes: Note[] = [];
   const openBefore = new Set(chain.visits.filter((entry) => !entry.closedAt));
   for (const visit of openBefore) {
     const agent = visit.agentId === source.id ? source : await readAgent(visit.agentId).catch(() => null);
     notes.push(...(await closeVisit(deps, chain, visit, agent)));
+    // Paseo can switch an agent to another provider inside its chat, in a new session there. The visit then counts for
+    // the provider it ended on: the earlier one's session has only a part of it.
+    if (agent && agent.provider !== visit.provider) {
+      Object.assign(visit, { provider: agent.provider, ...metaOf(agent.provider), model: agent.model ?? null, sessionId: agent.persistence?.sessionId ?? null });
+    }
   }
   const own = chain.visits.filter((visit) => visit.agentId === source.id);
   if (!own.length) {

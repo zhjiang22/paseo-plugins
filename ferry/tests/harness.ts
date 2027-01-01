@@ -132,10 +132,11 @@ export function say(agent: FakeAgent, ...items: Record<string, unknown>[]) {
   for (const item of items) agent.rows.push({ item, timestamp: tick().toISOString(), provider: agent.provider });
 }
 
-/** Paseo's own switch inside a chat (0.19 and later): every row keeps its provider, the marker has the new one. */
+/** Paseo's own switch inside a chat (0.19 and later), to a new session: every row keeps its provider, the marker has the new one. */
 export function switchInside(agent: FakeAgent, toProvider: string) {
   const fromProvider = agent.provider;
   agent.provider = toProvider;
+  agent.persistence = { provider: toProvider, sessionId: `${agent.id}-session-on-${toProvider}` };
   say(agent, { type: "provider_switch", fromProvider, toProvider });
 }
 

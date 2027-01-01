@@ -593,7 +593,7 @@ describe("native in-chat provider switches", () => {
   const written = async (fake: Fake, ctx: ReturnType<typeof createContext>, source: FakeAgent, maxRows = 6000) => {
     const chainId = ctx.store.chainOf(source.id);
     const deps = { paseo: fake.paseo, store: ctx.store, now: ctx.now, maxRows };
-    const { chain } = await settle(deps, chainId ? await ctx.store.read(chainId) : null, source, { family: "codex", storeKey: null }, async (id) => fake.agents.get(id) ?? null);
+    const { chain } = await settle(deps, chainId ? await ctx.store.read(chainId) : null, source, () => ({ family: "codex", storeKey: null }), async (id) => fake.agents.get(id) ?? null);
     return (await ctx.store.history(chain)).filter((item) => item.kind === "message").map((item) => `${item.provider}: ${item.text}`);
   };
 
@@ -717,6 +717,47 @@ describe("an earlier agent that Paseo switched to another provider", () => {
     expect(fake.agents.get(moved.result.agentId)).toMatchObject({ provider: "codex-team", model: "gpt-big", currentModeId: "auto" });
     expect([codex.sends.length, codex.plugin.length]).toEqual([sends, rows]);
     expect((await chainOf(ctx, "agent-a")).visits.map((visit) => visit.openedBy)).toEqual(["origin", "handoff", "delta", "handoff"]);
+  });
+
+  it("has its visit under the provider it ended on, so its session is not looked for in another store", async () => {
+    const fake = createFake();
+    const link = createLink(fake);
+    const ctx = createContext(fake, { link });
+    say(addAgent(fake, { id: "agent-c", provider: "codex-team" }), user("Fix the login bug"), assistant("Looking at it."));
+    const claude = fake.agents.get((await done(fake, ctx, { agentId: "agent-c", target: "claude-main" })).agentId)!;
+    switchInside(claude, "claude-iso");
+    claude.model = "opus-9-iso";
+    say(claude, user("now isolated"), assistant("Isolated reply."));
+    await done(fake, ctx, { agentId: claude.id, target: "codex-team" });
+    expect((await chainOf(ctx, claude.id)).visits[1]).toMatchObject({
+      agentId: claude.id,
+      provider: "claude-iso",
+      family: "claude",
+      storeKey: "claude:/srv/other-claude",
+      sessionId: `${claude.id}-session-on-claude-iso`,
+      model: "opus-9-iso",
+    });
+    // claude-alt shares claude-main's store, which never had the isolated session.
+    const alt = await done(fake, ctx, { agentId: "agent-c", target: "claude-alt" });
+    expect([alt.route, link.imports]).toEqual(["handoff", []]);
+    expect(received(fake, alt.agentId)).toMatch(/provider="claude-iso">\nIsolated reply\./);
+    expect(await done(fake, ctx, { agentId: alt.agentId, target: "claude-iso" })).toMatchObject({ route: "switch-back", agentId: claude.id });
+  });
+
+  it("does not pass for the session it had before, which missed what came after the switch", async () => {
+    const fake = createFake();
+    const ctx = createContext(fake, { link: createLink(fake) });
+    conversation(fake);
+    await done(fake, ctx, { agentId: "agent-a", target: "claude-alt" });
+    const imported = fake.agents.get("imported-1")!;
+    switchInside(imported, "claude-iso");
+    // No turn on the new provider has given it a session yet.
+    Object.assign(imported, { model: null, persistence: null });
+    say(imported, user("now isolated"));
+    const codex = await done(fake, ctx, { agentId: "imported-1", target: "codex-team" });
+    expect((await chainOf(ctx, "agent-a")).visits[1]).toMatchObject({ provider: "claude-iso", sessionId: null, model: null });
+    expect(await done(fake, ctx, { agentId: codex.agentId, target: "claude-main" })).toMatchObject({ route: "switch-back", agentId: "agent-a" });
+    expect(received(fake, "agent-a")).toContain("now isolated");
   });
 });
 

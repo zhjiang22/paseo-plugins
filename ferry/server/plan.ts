@@ -187,8 +187,11 @@ export async function makePlan(paseo: PaseoLike, ctx: FerryContext, input: PlanI
   await store.ready();
   const chainId = store.chainOf(source.id) ?? source.labels?.[LABEL_CHAIN] ?? null;
   const existing = chainId ? await store.read(chainId) : null;
-  const meta = { family: sourceProvider?.family ?? "other", storeKey: sourceProvider?.storeKey ?? null };
-  const settled = await settle({ paseo, store, now: () => ctx.now() }, existing, source, meta, (agentId) => readSource(paseo, ctx, agentId));
+  const metaOf = (provider: string) => {
+    const info = providers.get(provider);
+    return { family: info?.family ?? "other", storeKey: info?.storeKey ?? null };
+  };
+  const settled = await settle({ paseo, store, now: () => ctx.now() }, existing, source, metaOf, (agentId) => readSource(paseo, ctx, agentId));
   notes.push(...settled.notes);
   const chain = settled.chain;
 

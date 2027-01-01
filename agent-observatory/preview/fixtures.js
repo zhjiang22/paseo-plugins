@@ -249,6 +249,14 @@ export function fixtureInsight(agentId) {
     model: "grok-4.7", effort: "xhigh", usage: null, error: null };
 }
 
+/** ?scenario=insights-shared-ids: a report saved before #98, whose first two findings have one id, marked resolved then. */
+export function fixtureSharedIdsInsight(agentId) {
+  const insight = fixtureInsight(agentId), [finding] = insight.report.findings;
+  return { ...insight, findingFeedback: { f1: { status: "resolved", updatedAt: ago(0) } }, report: { ...insight.report, findings: [
+    { ...finding, id: "f1", severity: "high" }, { ...finding, id: "f1", severity: "high", title: "测试数据库连接超时", detail: "两次验证都停在同一个连接错误。", recommendation: "先检查测试数据库，再重跑。" },
+    { ...finding, id: "f2", severity: "high", title: "改动没有回归用例", detail: "新的重试路径没有测试。", recommendation: "为重试路径补一个用例。" }] } };
+}
+
 /** ?scenario=insights-claims: issue #73's example, as the server stores it, with a hit whose URL is masked and text a page could plant. */
 export function fixtureClaimsInsight(agentId) {
   const insight = fixtureInsight(agentId), ref = seq => `${agentId}:fixture-${agentId}:${seq}-${seq}`;

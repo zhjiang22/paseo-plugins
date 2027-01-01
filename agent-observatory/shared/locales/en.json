@@ -933,6 +933,7 @@
     "recommendation": "Recommendation",
     "followUpStatus": "Follow-up status",
     "stillPresent": "Still present",
+    "sharedFindingId": "Several findings in this report share one ID, so a status can't be matched to this one and has no effect. Analyze again to mark findings one by one.",
     "sendToThisAgent": "Send to this agent",
     "saved": "Saved {value1}",
     "analysisReportCopied": "Analysis report copied",

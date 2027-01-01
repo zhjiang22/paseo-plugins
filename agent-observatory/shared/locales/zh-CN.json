@@ -858,6 +858,7 @@
     "recommendation": "建议",
     "followUpStatus": "跟进状态",
     "stillPresent": "仍存在",
+    "sharedFindingId": "这份报告有多项发现共用同一个编号，状态无法对应到具体某一项，因此不会生效。重新分析后即可逐项标记。",
     "sendToThisAgent": "发给这个 Agent",
     "saved": "已保存 {value1}",
     "analysisReportCopied": "分析报告已复制",

@@ -10,6 +10,7 @@ import { FlatList, Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cancelInsight, getInsightReport, listInsightJobs, setFindingFeedback, startInsight, hasReflectionAdvice, defaultReflectReviewer, listReflectReviewers, sameReflectReviewer, type ReflectProblem, type ReflectReviewer, type ReflectChoice, type EvidenceTarget, type FindingFeedback, type FindingWeb, type InsightEvidence, type InsightJob, type InsightJobSummary, type InsightListState, type InsightReport, type InsightRunner } from "../shared/insights";
 import { formatTokens, normalizeAgent, type AgentRecord } from "../shared/model";
+import { certainFeedback, feedbackOn, sharedFindingId } from "../shared/finding-ids";
 import { ActionMenu, Badge, Banner, Button, Chip, EmptyState, IconButton, MetaLine, Row, SearchField, Segmented, Sheet, Skeleton, SplitView, StatusDot, TextField, Toolbar, fontSize, hairline, hue, radius, relativeTime, space, toneColor, type MenuAction, type Tone } from "./kit";
 import { PaneLabel, StateDot, monoFont } from "./ui";
 import { PhasePill, Spinner, hueColor } from "./status";
@@ -194,7 +195,8 @@ function WebClaims({ theme, web, sources, onOpenEvidence }: { theme: PluginTheme
   </>;
 }
 
-function Finding({ theme, finding, index, evidence, feedback, onFeedback, pending, onOpenEvidence, onSend, queue }: { theme: PluginTheme; finding: InsightReport["findings"][number]; index: number; evidence: readonly InsightEvidence[];
+/** `sharedId`: another finding of the report has the same id, so no status can be saved for this one (#98). */
+function Finding({ theme, finding, index, sharedId, evidence, feedback, onFeedback, pending, onOpenEvidence, onSend, queue }: { theme: PluginTheme; finding: InsightReport["findings"][number]; index: number; sharedId: boolean; evidence: readonly InsightEvidence[];
   feedback?: FindingFeedback; onFeedback: (status: FindingFeedback["status"]) => void; pending: boolean; onOpenEvidence?: (ref: string) => void; onSend?: () => void; queue?: DeferredQueue }) {
   const { colors } = theme;
   const [open, setOpen] = useState(index === 0 || finding.severity === "high");
@@ -221,8 +223,9 @@ function Finding({ theme, finding, index, evidence, feedback, onFeedback, pendin
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("coreInsights.recommendation")}</Text>
         <Text selectable style={{ color: colors.foreground, fontSize: fontSize.body, lineHeight: 22 }}>{finding.recommendation}</Text>
       </View>
+      {sharedId ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("coreInsights.sharedFindingId")}</Text> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-        <Segmented theme={theme} size="sm" value={feedback?.status ?? "open"} onChange={status => { if (!pending) onFeedback(status); }} accessibilityLabel={t("coreInsights.followUpStatus")} options={[{ value: "open", label: t("coreInsights.stillPresent") }, { value: "resolved", label: t("coreInsights.resolved") }, { value: "false_positive", label: t("coreInsights.falsePositive") }]} />
+        {sharedId ? null : <Segmented theme={theme} size="sm" value={feedback?.status ?? "open"} onChange={status => { if (!pending) onFeedback(status); }} accessibilityLabel={t("coreInsights.followUpStatus")} options={[{ value: "open", label: t("coreInsights.stillPresent") }, { value: "resolved", label: t("coreInsights.resolved") }, { value: "false_positive", label: t("coreInsights.falsePositive") }]} />}
         {onSend && (feedback?.status ?? "open") === "open" ? <Button theme={theme} size="sm" icon="Send" label={t("coreInsights.sendToThisAgent")} tone="pink" onPress={onSend} /> : null}
         {feedback ? <MetaLine theme={theme} parts={[t("coreInsights.saved", { value1: relativeTime(feedback.updatedAt) })]} /> : null}
       </View>
@@ -332,7 +335,7 @@ function Report({ theme, job, onFeedback, feedbackPending, onOpenEvidence, onSen
   if (report.reflection) return <ReflectionReport theme={theme} job={job} onOpenEvidence={onOpenEvidence} />;
   const analyzedAt = reportTime(job);
   const copy = async () => {
-    try { await copyText(JSON.stringify({ agentId: job.agentId, agentTitle: job.agentTitle, projectName: job.projectName, analyzedAt, model: job.model, effort: job.effort, coverage: job.coverage, source: job.source, freshness: job.freshness, reviewContext: job.reviewContext, findingFeedback: job.findingFeedback, report, evidence: job.evidence ?? [] }, null, 2)); toast.show(t("coreInsights.analysisReportCopied"), { variant: "success" }); }
+    try { await copyText(JSON.stringify({ agentId: job.agentId, agentTitle: job.agentTitle, projectName: job.projectName, analyzedAt, model: job.model, effort: job.effort, coverage: job.coverage, source: job.source, freshness: job.freshness, reviewContext: job.reviewContext, findingFeedback: certainFeedback(job), report, evidence: job.evidence ?? [] }, null, 2)); toast.show(t("coreInsights.analysisReportCopied"), { variant: "success" }); }
     catch { toast.error(t("coreInsights.couldNotCopyTryAgainLater")); }
   };
   return <View style={{ gap: space.xl }}>
@@ -348,7 +351,7 @@ function Report({ theme, job, onFeedback, feedbackPending, onOpenEvidence, onSen
     </View>
     {report.findings.length ? <View>
       <PaneLabel theme={theme}>{t("coreInsights.observationsAndRecommendations")}</PaneLabel>
-      {report.findings.map((finding, index) => <Finding key={`${job.id}:${finding.id}`} theme={theme} finding={finding} index={index} evidence={job.evidence ?? []} feedback={job.findingFeedback?.[finding.id]} pending={feedbackPending} onFeedback={status => onFeedback(finding.id, status)} onOpenEvidence={onOpenEvidence ? ref => onOpenEvidence({ agentId: job.agentId, ref }) : undefined} onSend={onSend ? () => onSend(finding) : undefined} queue={queue} />)}
+      {report.findings.map((finding, index) => <Finding key={`${job.id}:${index}`} theme={theme} finding={finding} index={index} sharedId={sharedFindingId(report, finding.id)} evidence={job.evidence ?? []} feedback={feedbackOn(job, finding.id)} pending={feedbackPending} onFeedback={status => onFeedback(finding.id, status)} onOpenEvidence={onOpenEvidence ? ref => onOpenEvidence({ agentId: job.agentId, ref }) : undefined} onSend={onSend ? () => onSend(finding) : undefined} queue={queue} />)}
     </View> : null}
     <ListSection theme={theme} title={t("coreInsights.practicesToKeep")} items={report.strengths} />
     <ListSection theme={theme} title={t("coreInsights.nextSteps")} items={report.nextActions} />

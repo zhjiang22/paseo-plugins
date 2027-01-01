@@ -7,6 +7,7 @@ import { checkReflection, cancelInsight, getInsightState, getInsightReport, grok
 import type { SessionTrajectory, TrajectoryRow } from "../shared/trajectory";
 import { assessTrajectory, buildAnalysisRequest, InsightReportError, isUsefulInsightReport, parseGrokReport, parseReflection, redactSecrets, trajectoryFingerprint } from "./insight-analysis";
 import { excerptText } from "../shared/evidence";
+import { feedbackOn, sharedFindingId } from "../shared/finding-ids";
 import { reviewReflection } from "./reflect-review";
 import { ANALYSIS_SYSTEM_PROMPT, findGrokBinary, GrokTurnLimitError, runGrokAnalysis } from "./grok-runner";
 import { abortable, fetchTrajectory } from "./trajectory";
@@ -22,7 +23,7 @@ import { callerMay, ownClient } from "./own-client";
 import { getInsightOverview, getInsightSuggestions, startInsightSuggestions, cancelInsightSuggestions, setActionFeedback,
   suggestionReportSchema, type OverviewDays, type SuggestionJob, type ActionFeedback } from "../shared/insight-overview";
 import { buildInsightOverview, getSuggestionTiming, reportTime, summarizeSuggestion } from "./insight-overview";
-import { collectSuggestionContext, buildSuggestionPrompt, parseSuggestionText, suggestionZone, windowClock, SUGGESTION_SYSTEM_PROMPT, type SuggestionClock, type SuggestionContext } from "./insight-suggestions";
+import { certainSources, collectSuggestionContext, buildSuggestionPrompt, parseSuggestionText, suggestionZone, windowClock, SUGGESTION_SYSTEM_PROMPT, type SuggestionClock, type SuggestionContext } from "./insight-suggestions";
 import { SuggestionStorage, retainSuggestionJobs } from "./insight-suggestions-storage";
 
 const ACTIVE = new Set<InsightJob["status"]>(["queued", "collecting", "analyzing"]);
@@ -274,6 +275,7 @@ export class InsightManager {
   async report(jobId: string) { await this.ready; const job = this.jobs.find(item => item.id === jobId); return { job: job ? structuredClone(this.decorate(job)) : null, revision: this.revision }; }
   async feedback(jobId: string, findingId: string, status: FindingFeedback["status"]) {
     await this.ready; const job = this.jobs.find(item => item.id === jobId);
+    if (sharedFindingId(job?.report, findingId)) throw new Error(t("coreInsights.sharedFindingId"));
     if (!job?.report?.findings.some(finding => finding.id === findingId)) throw new Error(t("serverInsights.m009"));
     // Feedback moves updatedAt; a report from before completedAt keeps the time it was written (#66).
     this.update(jobId, { completedAt: reportTime(job), findingFeedback: { ...job.findingFeedback, [findingId]: { status, updatedAt: this.iso() } } }); await this.persist();
@@ -398,7 +400,7 @@ export class InsightManager {
         const sourceUnchanged = !!last?.source && last.source.epoch === trajectory.coverage.epoch && Math.max(0, ...trajectory.rows.map(row => row.seqEnd)) <= last.source.endSeq;
         if (job.trigger === "auto" && (last?.fingerprint === fingerprint || sourceUnchanged)) { this.skip(job.agentId, t("serverInsights.m028"), this.jobs.find(item => item.id === job.id)); continue; }
         const currentPrior = this.jobs.find(item => item.id === prior?.id) ?? prior;
-        const unresolved = sameEpoch && currentPrior?.report ? currentPrior.report.findings.filter(finding => !["resolved", "false_positive"].includes(currentPrior.findingFeedback?.[finding.id]?.status ?? "open")) : [];
+        const unresolved = sameEpoch && currentPrior?.report ? currentPrior.report.findings.filter(finding => !["resolved", "false_positive"].includes(feedbackOn(currentPrior, finding.id)?.status ?? "open")) : [];
         const neededRefs = new Set(unresolved.flatMap(finding => finding.evidence));
         const earlierWeb = earlierWebRows(prior?.report?.findings ?? [], trajectory.rows);
         const historicalEvidence: TrajectoryRow[] = (prior?.evidence ?? []).filter(row => neededRefs.has(row.ref)).slice(0, 40).map(row => ({
@@ -471,10 +473,13 @@ export class InsightManager {
   requireCaller(context: object) {
     if (this.own && !(callerMay(context, "workspace.write") && callerMay(context, "daemon.manage"))) throw new Error(t("serverInsights.m067"));
   }
+  /** A set as clients get it. */
+  sourced(job: SuggestionJob): SuggestionJob { return certainSources(job, this.jobs); }
   async suggestions(jobId?: string) {
     await this.ready;
     const history = retainSuggestionJobs(this.suggestionJobs);
-    return structuredClone({ job: (jobId ? history.find(job => job.id === jobId) : history.find(job => job.status === "completed" && job.report)) ?? null,
+    const job = jobId ? history.find(job => job.id === jobId) : history.find(job => job.status === "completed" && job.report);
+    return structuredClone({ job: job ? this.sourced(job) : null,
       history: history.map(summarizeSuggestion) });
   }
   /**
@@ -657,7 +662,7 @@ export function registerInsights(server: PluginServerContext, options: Omit<Insi
     return manager.suggest(context.paseo, days, runner, "manual", { timeZone, utcOffsetMinutes });
   });
   server.handle(cancelInsightSuggestions, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.cancelSuggestion(jobId); });
-  server.handle(setActionFeedback, ({ jobId, actionId, status }, { paseo }) => { manager.attach(paseo); return manager.actionFeedback(jobId, actionId, status); });
+  server.handle(setActionFeedback, async ({ jobId, actionId, status }, { paseo }) => { manager.attach(paseo); return manager.sourced(await manager.actionFeedback(jobId, actionId, status)); });
   server.handle(getInsightReport, ({ jobId }, { paseo }) => { manager.attach(paseo); return manager.report(jobId); });
   server.handle(setFindingFeedback, ({ jobId, findingId, status }, { paseo }) => { manager.attach(paseo); return manager.feedback(jobId, findingId, status); });
   server.handle(checkReflection, async ({ jobId, agentId }, { paseo }) => {

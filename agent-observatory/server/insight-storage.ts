@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { insightJobSchema, insightJobSummarySchema, insightSettingsSchema, insightSourceSchema, type InsightJob, type InsightJobSummary, type InsightSettings } from "../shared/insights";
 import { excerptText } from "../shared/evidence";
+import { feedbackOn } from "../shared/finding-ids";
 import { ensurePrivateDirectory } from "./paseo-home";
 
 export const MAX_SUCCESSFUL_REPORTS = 60;
@@ -33,7 +34,7 @@ const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8
 export function summarizeInsight(job: InsightJob): InsightJobSummary {
   const { report, evidence: _evidence, ...summary } = job;
   return { ...summary, reportAvailable: !!report, summary: report?.summary.slice(0, 300) ?? null, health: report?.health ?? null,
-    findings: report?.findings.length ?? 0, resolvedFindings: Object.values(job.findingFeedback ?? {}).filter(value => value.status === "resolved").length };
+    findings: report?.findings.length ?? 0, resolvedFindings: report?.findings.filter(finding => feedbackOn(job, finding.id)?.status === "resolved").length ?? 0 };
 }
 export function fitInsightReport(job: InsightJob): InsightJob {
   if (bytes({ version: 1, job }) <= MAX_REPORT_BYTES) return job;

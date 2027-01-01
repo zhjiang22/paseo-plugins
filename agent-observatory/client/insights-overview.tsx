@@ -7,6 +7,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { suggestionWindowNote, type ActionFeedback, type FindingCategory, type FindingSeverity, type InsightOverview, type OverviewDays, type SuggestionAction, type SuggestionEvidence, type SuggestionJob,
   type SuggestionSummary, type SuggestionTheme } from "../shared/insight-overview";
+import { writtenAt } from "../shared/insights";
 import type { AgentRecord } from "../shared/model";
 import { bigNumber, percent } from "../shared/stats-view";
 import { Badge, Banner, Button, EmptyState, IconButton, Segmented, Skeleton, fontSize, gradient, hue, isDarkTheme, radius, relativeTime, space, withAlpha, onSolid, tint, vividOr, paletteMode, type Hue } from "./kit";
@@ -65,6 +66,13 @@ function fallbackHeadline(overview: InsightOverview): string {
   return parts.join(t("coreInsightsOverview.message"));
 }
 
+/**
+ * When the set was written. Nothing says so for an older set whose time its feedback overwrote, or on a host that does not send
+ * it (#101): then when its run read the reports, called that.
+ */
+const suggestionTime = (suggestion: SuggestionSummary) => suggestion.completedAt ? t("coreInsightsOverview.suggestionsWritten", { value1: relativeTime(suggestion.completedAt) })
+  : t("coreInsightsOverview.suggestionReportsRead", { value1: relativeTime(suggestion.window.to) });
+
 function Hero({ theme, overview, suggestion, running, narrow, onSuggest, onCancel, pending, onSettings }: { theme: PluginTheme; overview: InsightOverview; suggestion: SuggestionSummary | null; running: SuggestionSummary | null;
   narrow: boolean; onSuggest: () => void; onCancel: () => void; pending: boolean; onSettings: () => void }) {
   const totals = overview.totals, fresh = overview.reportsSinceSuggestions;
@@ -75,7 +83,7 @@ function Hero({ theme, overview, suggestion, running, narrow, onSuggest, onCance
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
       <Icon name="Sparkles" size={15} color={ink} />
       <Text style={{ flex: 1, color: withAlpha(ink, 0.9), fontSize: fontSize.small, fontWeight: "700" }}>{t("coreInsightsOverview.analysisOverviewLastDays", { value1: overview.days })}</Text>
-      {suggestion ? <Text style={{ color: withAlpha(ink, 0.8), fontSize: 11 }}>{t("coreInsightsOverview.suggestionsWritten", { value1: relativeTime(suggestion.updatedAt) })}</Text> : null}
+      {suggestion ? <Text style={{ color: withAlpha(ink, 0.8), fontSize: 11 }}>{suggestionTime(suggestion)}</Text> : null}
     </View>
     <Text style={{ color: ink, fontSize: narrow ? fontSize.heading : 22, lineHeight: narrow ? 26 : 30, fontWeight: "800" }}>{headline}</Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
@@ -247,7 +255,7 @@ function Suggestions({ theme, compact, overview, job, history, onSelect, loading
         : <EmptyState theme={theme} icon="PartyPopper" tone="green" title={t("coreInsightsOverview.allSuggestionsHandled")} message={t("coreInsightsOverview.switchToAllToViewCompletedAnd")} />}
       {feedback.error ? <Banner theme={theme} tone="danger" message={t("coreInsightsOverview.couldNotSaveStatus", { value1: feedback.error.message })} /> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-        <Text style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("coreInsightsOverview.readReports", { value1: job.runner.label, value2: job.window.reports, value3: relativeTime(job.updatedAt) })}</Text>
+        <Text style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("coreInsightsOverview.readReports", { value1: job.runner.label, value2: job.window.reports, value3: relativeTime(writtenAt(job, job.feedback) ?? job.window.to) })}</Text>
         {zoneNote ? <Badge theme={theme} label={zoneNote} tone="amber" icon="Globe" /> : null}
         {history.filter(item => item.status === "completed").length > 1 ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
           {history.filter(item => item.status === "completed").slice(0, 5).map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("coreInsightsOverview.viewSuggestionsFrom", { value1: new Date(item.createdAt).toLocaleString(currentLanguage(), { hour12: false }) })} aria-pressed={item.id === job.id}

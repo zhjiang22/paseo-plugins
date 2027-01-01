@@ -692,6 +692,7 @@
     "regenerateSuggestions": "제안 다시 생성",
     "analysisOverviewLastDays": "AI 분석 개요 · 최근 {value1}일",
     "suggestionsWritten": "제안 작성: {value1}",
+    "suggestionReportsRead": "보고서 검토: {value1}",
     "automaticAnalysisOn": "자동 분석 켜짐",
     "automaticAnalysisOff": "자동 분석 꺼짐",
     "reports": "보고서",

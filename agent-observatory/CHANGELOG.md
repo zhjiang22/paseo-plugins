@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Marking a suggestion no longer changes when the suggestions were written** (issue #101, reported by @LucaLin233)
+- 总览 (Overview) showed 建议写于 (Suggestions written) from the set's `updatedAt`, and so did the line under the suggestions. Marking one of them 采纳 (Accept), 已完成 (Completed), 忽略 (Ignore) or 待处理 (Open) moves that field, so a set from last week read as written just now. A set now records `completedAt` once, when it is finished, as reports do since #66, and both places show that.
+- A set from an earlier version has no such time. If none of its suggestions was ever marked, `updatedAt` still is when it was written, and it is kept from then on. If one was marked, the time is lost: 总览 then says 报告读于 (Reports read), when the run read its reports, a few minutes before it wrote the suggestions. The same goes for the summary from a host that runs an earlier version.
+- The order of the sets, the count of new reports and the 20 hours between automatic sets go by when a set was queued, so marking never moved them.
+
 **Reflect: one independent review of a session while it runs** (PR #94, by XUJiahua)
 - Asks a reviewer that the host's operator has verified to have no tools, in an empty session of its own, whether a running turn is healthy, stuck, off track or blocked. One user prompt and one tool call are enough. The advice can only be copied: nothing is sent, queued or interrupted.
 - The advice is checked against the session before it is shown and again before it is copied, without a model request. A session that has moved on since still gets it, with a warning, the number of new steps and the first one that may matter. It is withheld when the turn ended or changed, the goal changed, a cited failure works now, or the evidence no longer matches.

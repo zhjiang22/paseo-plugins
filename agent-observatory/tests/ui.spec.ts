@@ -9,6 +9,7 @@ type Fixture = typeof globalThis & {
   __previewTimelineActive(id: string): number; __previewGetAgent(id: string): { attentionTimestamp: string; pendingPermissions: unknown[] };
   __previewCompleteAgent(id: string, options?: { asks?: boolean }): { attentionTimestamp: string; previewReply: { text: string } }; __previewNativeReadAgent(id: string): boolean;
   __previewUpdateAgent(id: string, changes: object): void; __previewSetResume(entry: { agentId: string; status: string; reason: string | null }): void;
+  __previewOtherDeviceFeedback(jobId: string, findingId: string, status: string): void;
   __previewRestoreAudit?: { before: { agentId: string; agentCount: number; userMessages: number }; after: { agentId: string; agentCount: number; userMessages: number } };
 };
 const ranges = /^(24 小时|最近 7 天|最近 30 天|全部时间)$/;
@@ -500,7 +501,46 @@ test("AI insight hub can configure automatic analysis and inspect evidence-backe
   const copied = await page.evaluate(() => (globalThis as Fixture).__previewClipboard);
   expect(JSON.parse(copied ?? "{}").report.findings[0].evidence[0]).toBe("payment-root:fixture-payment-root:5-5");
   expect(JSON.parse(copied ?? "{}").evidence[0].toolName).toBe("exec_command");
+
+  // Feedback updates the job but must not redate the copied analysis.
+  const before = JSON.parse(copied ?? "{}").analyzedAt;
+  await panel.getByText("已解决", { exact: true }).click();
+  await expect(panel.getByText(/^已保存 /)).toBeVisible();
+  await panel.getByRole("button", { name: "复制分析报告", exact: true }).click();
+  await expect.poll(async () => JSON.parse((await clipboard(page)) ?? "{}").findingFeedback?.["fixture-finding"]?.status).toBe("resolved");
+  const after = JSON.parse((await clipboard(page)) ?? "{}");
+  expect(after.analyzedAt).toBe(before);
+  expect(after.findingFeedback["fixture-finding"].updatedAt).not.toBe(before);
   expect(errors).toEqual([]);
+});
+
+test("marking a finding, here or on another device, leaves the time of an older report as it was, in its header and in the copied JSON (#102)", async ({ page }, testInfo) => {
+  await open(page, testInfo, "insights-rich");
+  await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+  await reportsView(page);
+  // Five hours old, with two open findings, and no completedAt: like a report from before it existed.
+  await page.getByRole("button", { name: "查看分析 检查发布流水线", exact: true }).first().click();
+  const panel = page.getByTestId("insights-panel"), header = panel.getByText(/^置信度 /);
+  const analyzedAt = async () => {
+    await page.evaluate(() => { delete (globalThis as Fixture).__previewClipboard; });
+    await panel.getByRole("button", { name: "复制分析报告", exact: true }).click();
+    await expect.poll(() => clipboard(page)).toBeTruthy();
+    return JSON.parse((await clipboard(page))!).analyzedAt as string;
+  };
+  await expect(header).toBeVisible();
+  const shown = await header.innerText(), written = await analyzedAt();
+  expect(shown).toMatch(/2 项发现/);
+  expect(shown).not.toContain("刚刚");
+  // Another device marks the second finding. The list brings its status here; the report itself was read before that.
+  await page.evaluate(() => (globalThis as Fixture).__previewOtherDeviceFeedback("r-release-check-2", "f2", "resolved"));
+  await (await analysisMenu(page)).getByRole("button", { name: "刷新分析", exact: true }).click();
+  await expect(panel.getByText(/ · 已解决$/)).toBeVisible();
+  await expect(header).toHaveText(shown);
+  expect(await analyzedAt()).toBe(written);
+  await panel.getByText("已解决", { exact: true }).click();
+  await expect(panel.getByText("已保存 刚刚", { exact: true })).toBeVisible();
+  await expect(header).toHaveText(shown);
+  expect(await analyzedAt()).toBe(written);
 });
 
 test("a finding shows what was found for each web-based claim, and each page once with every search that has it (#73)", async ({ page }, testInfo) => {

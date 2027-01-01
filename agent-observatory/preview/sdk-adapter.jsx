@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { ScrollView, FlatList, TextInput } from "react-native-web";
 import { defaultViewPreferences } from "../shared/preferences";
 import { normalizeTimelinePage, projectTimelineRows } from "../shared/timeline";
+import { reportTime } from "../shared/insight-time";
 import { fixtureAnalytics, fixtureArchiveOrigins, fixtureClaimsInsight, fixtureInsight, fixtureInsightState, fixtureProjectAnalytics, fixtureReadReceipts, fixtureTelemetry, fixtureTimeline, longFirstInput, longLatestReply, longFixtureTimeline, nativeChildren, nativeTimeline, rawAgents, subscribeFixtureAgents, updateFixtureAgent, applyAttentionScenario, fixtureLiveExtras, fixtureHeartbeats, ackFixtureStop } from "./fixtures";
 
 let insightSequence = 0;
@@ -175,6 +176,14 @@ globalThis.__previewOtherDeviceReply = async (agentId, text) => {
   return fixtureLedger.send({ agentId, text: words, messageId: `other-device-${Date.now()}`, key: quickReplyKey(words, prompt, round), source: `快捷回复「${text}」`, what: "回复", consent: null,
     group: quickReplyGroup(prompt, round), guard: quickReplyGuard(prompt, round) });
 };
+/** Like server/insights.ts: feedback moves updatedAt, and a report without completedAt keeps the time it was written. */
+const saveFindingFeedback = ({ jobId, findingId, status }) => {
+  const job = fixtureInsightState.jobs.find(item => item.id === jobId), at = new Date().toISOString();
+  Object.assign(job, { completedAt: reportTime(job), updatedAt: at, findingFeedback: { ...job.findingFeedback, [findingId]: { status, updatedAt: at } } });
+  insightSequence++; return job;
+};
+/** Another device marks a finding: this page learns of it from the next list. */
+globalThis.__previewOtherDeviceFeedback = (jobId, findingId, status) => { saveFindingFeedback({ jobId, findingId, status }); };
 /** The plugin's store reports an error (`message`; null clears it): its record may be behind (codex-obs-attn-R3-remaining). */
 globalThis.__previewTelemetryError = message => { fixtureTelemetry.persistenceError = message; };
 const lostReplies = new Set();
@@ -281,7 +290,7 @@ export function useRpc(contract) {
         result = fixtureSuggestions(Date.now(), scenarioName()).job; break;
       }
       case "observatory.insights.report": result={job:fixtureInsightState.jobs.find(job=>job.id===input.jobId)??null,revision:insightSequence};break;
-      case "observatory.insights.feedback": {const job=fixtureInsightState.jobs.find(j=>j.id===input.jobId);job.findingFeedback={...job.findingFeedback,[input.findingId]:{status:input.status,updatedAt:new Date().toISOString()}};insightSequence++;result=job;break;}
+      case "observatory.insights.feedback": result = saveFindingFeedback(input); break;
       case "observatory.telemetry.get": result = fixtureTelemetry; break;
       case "observatory.quota.get": result = fixtureQuota(Date.now(), scenarioName()); break;
       case "observatory.live.get": result = { mode: "full", unchanged: false, revision: `live-${fixtureLiveExtras.length}`, agents: fixtureLiveExtras }; break;

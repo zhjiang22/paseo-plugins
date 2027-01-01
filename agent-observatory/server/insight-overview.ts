@@ -2,6 +2,8 @@ import { t } from "../shared/text";
 import { createHash } from "node:crypto";
 import { FINDING_CATEGORIES, type InsightOverview, type InsightOverviewResponse, type OverviewDays, type SuggestionJob, type SuggestionSummary } from "../shared/insight-overview";
 import { writtenAt, type InsightJob } from "../shared/insights";
+import { reportTime } from "../shared/insight-time";
+export { reportTime } from "../shared/insight-time";
 import { statsDayText, statsLocalDay, statsZone, type StatsZone } from "./stats-types";
 
 const DAY_MS = 24 * 60 * 60 * 1000, QUARTER_MS = 15 * 60_000;
@@ -12,17 +14,7 @@ const severityOrder = { high: 0, medium: 1, low: 2 };
 const healthOrder = { blocked: 0, watch: 1, healthy: 2 };
 const compareText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const timestamp = (value: string) => { const result = Date.parse(value); return Number.isFinite(result) ? result : 0; };
-/**
- * When a report was written (#66). Writing a finding's feedback moves the job's `updatedAt`, which put an old report back
- * into the windows and counted it as new, so those read this instead: `writtenAt`, else the capture of the report's source
- * (or its creation, never after `updatedAt`), which precedes the report only by the analysis's run time.
- */
-export function reportTime(job: Pick<InsightJob, "completedAt" | "createdAt" | "updatedAt" | "source" | "findingFeedback">): string {
-  const written = writtenAt(job, job.findingFeedback);
-  if (written !== null) return written;
-  const started = job.source?.capturedAt ?? job.createdAt, at = Date.parse(started);
-  return Number.isFinite(at) && !(at > Date.parse(job.updatedAt)) ? started : job.updatedAt;
-}
+
 const latestCreated = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) => timestamp(b.createdAt) - timestamp(a.createdAt) || compareText(a.id, b.id);
 const latestWritten = (a: InsightJob, b: InsightJob) => timestamp(reportTime(b)) - timestamp(reportTime(a)) || latestCreated(a, b);
 const latestReport = (a: InsightJob, b: InsightJob) => timestamp(b.createdAt) - timestamp(a.createdAt) || latestWritten(a, b);

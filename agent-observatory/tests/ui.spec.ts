@@ -2418,6 +2418,30 @@ test("智能分析总览 shows a suggestion set with nothing new to change as su
   expect(errors).toEqual([]);
 });
 
+test("智能分析总览 keeps when suggestions were written once one is marked, and does not claim it for an older set (#101)", async ({ page }, testInfo) => {
+  await open(page, testInfo, "insights-rich");
+  await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+  // Written 35 minutes ago: in the overview, and under the suggestions.
+  const written = page.getByText(/^建议写于 3[56] 分钟前$/), detail = page.getByText(/ · 读了 \d+ 份报告 · 3[56] 分钟前$/);
+  await expect(written).toBeVisible(); await expect(detail).toBeVisible();
+  const reads = (name: string) => rpcCalls(page, name).then(calls => calls.length);
+  const before = { overview: await reads("observatory.insights.overview"), detail: await reads("observatory.insights.suggestions") };
+  await page.getByRole("tablist", { name: "建议 1 的处理状态", exact: true }).getByRole("tab", { name: "采纳", exact: true }).click();
+  // Both are read again after the mark, which moved the job's updatedAt to now.
+  await expect.poll(() => reads("observatory.insights.overview")).toBeGreaterThan(before.overview);
+  await expect.poll(() => reads("observatory.insights.suggestions")).toBeGreaterThan(before.detail);
+  await expect(page.getByText("已采纳", { exact: true })).toBeVisible();
+  await expect(written).toBeVisible(); await expect(detail).toBeVisible();
+  // An older set marked before the time was kept: when its reports were read, called that. Neither the mark (10 minutes) nor the queueing (50).
+  await open(page, testInfo, "insights-older-marked");
+  await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+  await expect(page.getByText(/^报告读于 4[23] 分钟前$/)).toBeVisible();
+  await expect(page.getByText(/ · 读了 \d+ 份报告 · 4[23] 分钟前$/)).toBeVisible();
+  await expect(page.getByText(/建议写于/)).toHaveCount(0);
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "insights-older-marked");
+});
+
 test("分析设置 picks a profile or another model, and the Agent's 分析 tab can run once with a different model", async ({ page }, testInfo) => {
   await open(page, testInfo);
   await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();

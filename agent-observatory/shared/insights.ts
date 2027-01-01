@@ -155,6 +155,13 @@ export function sameReflectReviewer(left: ReflectReviewer, right: ReflectReviewe
 export function defaultReflectReviewer(source: ReflectChoice["source"], choices: ReflectReviewer[]) {
   return choices.find(item => item.provider === source.provider && item.model === source.model) ?? null;
 }
+/**
+ * When a report (#66) or a suggestion set (#101) was written: `completedAt`, which feedback never moves; for one finished
+ * before that was recorded, `updatedAt` as long as it has no feedback. Null when feedback has moved it: nothing saved says.
+ */
+export function writtenAt(job: { completedAt?: string; updatedAt: string }, feedback: Readonly<Record<string, unknown>> | undefined): string | null {
+  return job.completedAt || (Object.keys(feedback ?? {}).length ? null : job.updatedAt);
+}
 export const insightJobSchema = z.object({
   reviewer: reflectReviewerSchema.optional(),
   id: z.string(), agentId: z.string(), agentTitle: z.string(), projectName: z.string(),

@@ -80,6 +80,9 @@ export class InsightManager {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveLazy = false;
   private processing: Promise<void> | null = null;
+  /** The report or suggestion set whose feedback is being saved, as it will read, and when the next one's turn comes (saveFeedback). */
+  private pendingFeedback: InsightJob | SuggestionJob | null = null;
+  private feedbackTurn: Promise<unknown> = Promise.resolve();
   private readonly directory: string;
   private readonly reflectTimeoutMs: number;
   private current: { id: string; abort: AbortController; entry?: ReportQueueEntry } | null = null;
@@ -225,13 +228,36 @@ export class InsightManager {
     this.saveLazy = lazy;
     this.saveTimer = setTimeout(() => { this.saveTimer = null; void this.persist(); }, lazy ? 30_000 : 200); this.saveTimer.unref();
   }
-  private persist() {
+  /** Resolves with whether each store saved this state. A failed write never rejects it: most callers run in the background. */
+  private async persist(): Promise<{ reports: boolean; suggestions: boolean }> {
     this.jobs = retainInsightJobs(this.jobs);
     const limit = <T,>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).slice(-2000));
     this.cooldowns = limit(this.cooldowns); this.activity = limit(this.activity);
     this.suggestionJobs = retainSuggestionJobs(this.suggestionJobs);
-    return Promise.all([this.storage.save({ settings: this.settings, jobs: this.jobs, cooldowns: this.cooldowns, activity: this.activity, revision: this.revision }),
-      this.suggestionStorage.save(this.suggestionJobs)]).then(() => {});
+    const withFeedback = <T extends InsightJob | SuggestionJob>(jobs: T[]) => jobs.map(job => job.id === this.pendingFeedback?.id ? this.pendingFeedback as T : job);
+    const [reports, suggestions] = await Promise.all([
+      this.storage.save({ settings: this.settings, jobs: withFeedback(this.jobs), cooldowns: this.cooldowns, activity: this.activity, revision: this.revision }),
+      this.suggestionStorage.save(withFeedback(this.suggestionJobs))]);
+    return { reports, suggestions };
+  }
+  /**
+   * Saves the status a user gave a finding or a suggestion, one at a time. `change` gives the job as it will read. Reads keep the earlier
+   * status until the write that carries the new one is on disk (#99): when that write fails nothing has to be taken back, and the caller
+   * is told. Saves asked for meanwhile carry the new status too, so none puts the earlier one back over it.
+   */
+  private saveFeedback<T extends InsightJob | SuggestionJob>(store: "reports" | "suggestions", change: () => T, show: (job: T) => void): Promise<T> {
+    const turn = this.feedbackTurn.then(async () => {
+      await this.ready;
+      const job = change(); this.pendingFeedback = job;
+      const saved = await this.persist().finally(() => { this.pendingFeedback = null; });
+      if (saved[store]) show(job);
+      // After a failure too: another save that carried the new status may have succeeded, and the one asked for here puts the earlier back.
+      this.changed();
+      if (!saved[store]) throw new Error(t("serverInsights.feedbackNotSaved"));
+      return job;
+    });
+    this.feedbackTurn = turn.catch(() => {});
+    return turn;
   }
   private update(id: string, patch: Partial<InsightJob>) {
     const index = this.jobs.findIndex(job => job.id === id); if (index < 0) return;
@@ -266,11 +292,12 @@ export class InsightManager {
   }
   async report(jobId: string) { await this.ready; const job = this.jobs.find(item => item.id === jobId); return { job: job ? structuredClone(this.decorate(job)) : null, revision: this.revision }; }
   async feedback(jobId: string, findingId: string, status: FindingFeedback["status"]) {
-    await this.ready; const job = this.jobs.find(item => item.id === jobId);
-    if (!job?.report?.findings.some(finding => finding.id === findingId)) throw new Error(t("serverInsights.m009"));
-    // Feedback moves updatedAt; a report from before completedAt keeps the time it was written (#66).
-    this.update(jobId, { completedAt: reportTime(job), findingFeedback: { ...job.findingFeedback, [findingId]: { status, updatedAt: this.iso() } } }); await this.persist();
-    return structuredClone(this.decorate(this.jobs.find(item => item.id === jobId)!));
+    return structuredClone(this.decorate(await this.saveFeedback("reports", () => {
+      const job = this.jobs.find(item => item.id === jobId), updatedAt = this.iso();
+      if (!job?.report?.findings.some(finding => finding.id === findingId)) throw new Error(t("serverInsights.m009"));
+      // Feedback moves updatedAt; a report from before completedAt keeps the time it was written (#66).
+      return fitInsightReport({ ...job, updatedAt, completedAt: reportTime(job), findingFeedback: { ...job.findingFeedback, [findingId]: { status, updatedAt } } });
+    }, job => { this.jobs = this.jobs.map(item => item.id === jobId ? job : item); })));
   }
   async configure(input: boolean | { autoEnabled?: boolean; runner?: InsightRunner }) {
     await this.ready; const patch = typeof input === "boolean" ? { autoEnabled: input } : input;
@@ -569,10 +596,11 @@ export class InsightManager {
     return structuredClone(this.suggestionJobs.find(job => job.id === jobId)!);
   }
   async actionFeedback(jobId: string, actionId: string, status: ActionFeedback["status"]): Promise<SuggestionJob> {
-    await this.ready; const job = this.suggestionJobs.find(job => job.id === jobId);
-    if (!job?.report?.actions.some(action => action.id === actionId)) throw new Error(t("serverInsights.m061"));
-    this.updateSuggestion(jobId, { feedback: { ...job.feedback, [actionId]: { status, updatedAt: this.iso() } } }); await this.persist();
-    return structuredClone(this.suggestionJobs.find(job => job.id === jobId)!);
+    return structuredClone(await this.saveFeedback("suggestions", () => {
+      const job = this.suggestionJobs.find(item => item.id === jobId), updatedAt = this.iso();
+      if (!job?.report?.actions.some(action => action.id === actionId)) throw new Error(t("serverInsights.m061"));
+      return { ...job, updatedAt, feedback: { ...job.feedback, [actionId]: { status, updatedAt } } };
+    }, job => { this.suggestionJobs = this.suggestionJobs.map(item => item.id === jobId ? job : item); }));
   }
   async cancel(jobId: string): Promise<InsightJob> {
     await this.ready; const job = this.jobs.find(job => job.id === jobId); if (!job) throw new Error(t("serverInsights.m062"));
@@ -612,7 +640,8 @@ export class InsightManager {
       await Promise.race([Promise.allSettled([...this.executions]), new Promise<void>(resolve => { timeout = setTimeout(resolve, 4000); })]);
       if (timeout) clearTimeout(timeout);
     }
-    await this.persist(); await this.storage.close(); await this.suggestionStorage.close();
+    // Feedback still being saved is settled first, so that the last save has it only if its sender was told so.
+    await this.feedbackTurn; await this.persist(); await this.storage.close(); await this.suggestionStorage.close();
   }
 }
 

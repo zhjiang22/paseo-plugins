@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**A status that could not be saved no longer reads as saved** (issue #99, reported by LucaLin233)
+- Marking a finding (Resolved, False positive) or a suggestion (Accept, Completed, Ignore) went through even when the file could not be written, on a full disk for example. A finding said "Saved", and after a restart the mark was gone. A mark now counts only once it is on disk. If the write fails it stays as it was, the page says so right below the control, and pressing again tries again.
+- The answer is about the one write that carries the mark. Trouble with the other file, an earlier failure or a later save does not change it.
+- The notice that analysis data, suggestions or analysis settings cannot be saved goes away with the next save that succeeds. It used to stay until the plugin restarted.
+
 **Reflect: one independent review of a session while it runs** (PR #94, by XUJiahua)
 - Asks a reviewer that the host's operator has verified to have no tools, in an empty session of its own, whether a running turn is healthy, stuck, off track or blocked. One user prompt and one tool call are enough. The advice can only be copied: nothing is sent, queued or interrupted.
 - The advice is checked against the session before it is shown and again before it is copied, without a model request. A session that has moved on since still gets it, with a warning, the number of new steps and the first one that may matter. It is withheld when the turn ended or changed, the goal changed, a cited failure works now, or the evidence no longer matches.

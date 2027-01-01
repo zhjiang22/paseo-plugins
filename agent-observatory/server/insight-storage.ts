@@ -65,14 +65,18 @@ export function retainInsightJobs(jobs: InsightJob[]): InsightJob[] {
   });
 }
 export class InsightStorage {
-  error: string | null = null;
-  private writes: Promise<void> = Promise.resolve();
+  /** What the last start could not read. It stays until the next start. */
+  private notice: string | null = null;
+  /** What the last write could not save. The next write of the same kind that succeeds clears it. */
+  private settingsError: string | null = null;
+  private dataError: string | null = null;
+  private writes: Promise<unknown> = Promise.resolve();
   private readonly saved = new Map<string, string>();
   private savedIndex: string | null = null;
   private savedSettings: string | null = null;
   private readonly reports: string;
-  private lastSaveSucceeded = false;
   constructor(private readonly directory: string) { this.reports = join(directory, "insight-reports"); }
+  get error(): string | null { return this.dataError ?? this.settingsError ?? this.notice; }
   private async read(path: string, maximum: number): Promise<unknown | undefined> {
     try { if ((await stat(path)).size > maximum) throw new Error("file too large"); return JSON.parse(await readFile(path, "utf8")); }
     catch (error) { if ((error as { code?: string }).code === "ENOENT") return undefined; throw error; }
@@ -102,20 +106,20 @@ export class InsightStorage {
       if (saved.version === 1) { settings = { ...settings, autoEnabled: false, runner: { kind: "grok" } }; settingsMigrated = true; }
       else this.savedSettings = JSON.stringify(settings);
     } }
-    catch { settingsBroken = true; settings.autoEnabled = false; this.error = t("serverInsightStorage.m003"); await this.backup(config); }
+    catch { settingsBroken = true; settings.autoEnabled = false; this.notice = t("serverInsightStorage.m003"); await this.backup(config); }
     const result: InsightStoredState = { settings, jobs: [], cooldowns: {}, activity: {}, revision: 1 };
     let imported = false;
     try {
       const raw = await this.read(index, MAX_INDEX_BYTES);
       if (raw !== undefined) {
         const saved = indexSchema.parse(raw); result.cooldowns = saved.cooldowns; result.activity = saved.activity; result.revision = saved.revision;
-        if (!settingsKnown && !settingsBroken) { result.settings.autoEnabled = false; this.error = t("serverInsightStorage.m004"); }
+        if (!settingsKnown && !settingsBroken) { result.settings.autoEnabled = false; this.notice = t("serverInsightStorage.m004"); }
         for (const summary of saved.jobs) {
           let job: InsightJob = insightJobSchema.parse({ ...summary, report: null });
           if (summary.reportAvailable) try {
             const stored = reportSchema.parse(await this.read(join(this.reports, filename(summary.id)), MAX_REPORT_BYTES));
             if (stored.job.id !== summary.id) throw new Error("report ID mismatch"); job = stored.job;
-          } catch { await rename(join(this.reports, filename(summary.id)), join(this.directory, "insight-report.corrupt.backup")).catch(() => {}); job = { ...job, status: "failed", stage: t("serverInsightStorage.m005"), error: t("serverInsightStorage.m006") }; this.error = t("serverInsightStorage.m007"); }
+          } catch { await rename(join(this.reports, filename(summary.id)), join(this.directory, "insight-report.corrupt.backup")).catch(() => {}); job = { ...job, status: "failed", stage: t("serverInsightStorage.m005"), error: t("serverInsightStorage.m006") }; this.notice = t("serverInsightStorage.m007"); }
           result.jobs.push(job);
         }
       } else {
@@ -126,8 +130,8 @@ export class InsightStorage {
           imported = true; const saved = old as Record<string, unknown>;
           if (!settingsKnown && !settingsBroken) { const parsed = insightSettingsSchema.safeParse(saved.settings); result.settings = { ...(parsed.success ? parsed.data : defaults), autoEnabled: false, runner: { kind: "grok" } }; }
           if (Array.isArray(saved.jobs)) for (const value of saved.jobs) {
-            const parsed = insightJobSchema.safeParse(value); if (!parsed.success) { this.error = t("serverInsightStorage.m008"); continue; }
-            try { result.jobs.push(fitInsightReport(parsed.data)); } catch { this.error = t("serverInsightStorage.m009"); }
+            const parsed = insightJobSchema.safeParse(value); if (!parsed.success) { this.notice = t("serverInsightStorage.m008"); continue; }
+            try { result.jobs.push(fitInsightReport(parsed.data)); } catch { this.notice = t("serverInsightStorage.m009"); }
           }
           const fingerprints = saved.fingerprints && typeof saved.fingerprints === "object" ? saved.fingerprints as Record<string, unknown> : {};
           for (const job of [...result.jobs].sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))) if (!job.reviewer && job.status === "completed") result.cooldowns[job.agentId] = {
@@ -136,7 +140,7 @@ export class InsightStorage {
       }
     } catch {
       if (!settingsKnown) result.settings.autoEnabled = false;
-      this.error = t("serverInsightStorage.m010");
+      this.notice = t("serverInsightStorage.m010");
       await this.backup(index); await this.backup(legacy);
       result.jobs = await this.recoverReports();
     }
@@ -146,22 +150,23 @@ export class InsightStorage {
       fingerprint: "", analyzedAt: job.source?.capturedAt ?? job.updatedAt, reportId: job.id, source: job.source };
     result.jobs = retainInsightJobs(result.jobs);
     if (!settingsKnown || settingsBroken || settingsMigrated) await this.saveSettings(result.settings);
-    if (imported) { await this.save(result); if (this.lastSaveSucceeded) await this.backup(legacy); }
+    if (imported && await this.save(result)) await this.backup(legacy);
     return result;
   }
   async saveSettings(settings: InsightSettings) {
     const snapshot = structuredClone(settings), signature = JSON.stringify(snapshot);
     this.writes = this.writes.then(async () => {
-      if (this.savedSettings === signature) return;
-      try { await this.atomic(join(this.directory, "insight-settings.json"), { version: 2, settings: snapshot }); this.savedSettings = signature; }
-      catch { this.error = t("serverInsightStorage.m011"); }
+      try {
+        if (this.savedSettings !== signature) { await this.atomic(join(this.directory, "insight-settings.json"), { version: 2, settings: snapshot }); this.savedSettings = signature; }
+        this.settingsError = null;
+      } catch { this.settingsError = t("serverInsightStorage.m011"); }
     });
     await this.writes;
   }
-  save(state: InsightStoredState): Promise<void> {
+  /** Resolves with whether this very state is on disk. It never rejects, and neither an earlier nor a later save changes its answer. */
+  save(state: InsightStoredState): Promise<boolean> {
     const snapshot = { ...state, jobs: [...state.jobs], cooldowns: { ...state.cooldowns }, activity: { ...state.activity } };
-    this.writes = this.writes.then(async () => {
-      this.lastSaveSucceeded = false;
+    const write = this.writes.then(async () => {
       try {
         await ensurePrivateDirectory(this.directory); await ensurePrivateDirectory(this.reports);
         for (const job of snapshot.jobs) if (job.report) {
@@ -173,12 +178,15 @@ export class InsightStorage {
         // Revision-only bumps are not worth a 170 KB rewrite and fsync; content changes always are.
         const digest = createHash("sha256").update(JSON.stringify(index)).digest("base64");
         if (digest !== this.savedIndex) { await this.atomic(join(this.directory, "insight-index.json"), { version: 2, revision: snapshot.revision, ...index }); this.savedIndex = digest; }
-        this.lastSaveSucceeded = true;
-        const retained = new Set(snapshot.jobs.filter(job => job.report).map(job => filename(job.id)));
-        for (const name of await readdir(this.reports)) if (/^[a-f0-9]{64}\.json$/.test(name) && !retained.has(name)) await unlink(join(this.reports, name)).catch(() => {});
-      } catch { this.error = t("serverInsightStorage.m012"); }
+        this.dataError = null;
+      } catch { this.dataError = t("serverInsightStorage.m012"); return false; }
+      // Everything is saved by now: files of dropped reports that cannot be removed wait for the next save.
+      const retained = new Set(snapshot.jobs.filter(job => job.report).map(job => filename(job.id)));
+      for (const name of await readdir(this.reports).catch(() => [])) if (/^[a-f0-9]{64}\.json$/.test(name) && !retained.has(name)) await unlink(join(this.reports, name)).catch(() => {});
+      return true;
     });
-    return this.writes;
+    this.writes = write;
+    return write;
   }
   async close() { await this.writes; }
 }

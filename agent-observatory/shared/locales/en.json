@@ -2498,7 +2498,8 @@
     "m064": "Plugin closed. Analysis canceled",
     "m065": "Plugin closed. Suggestions canceled",
     "m066": "No usable workspace was found among the report sessions for suggestions. Choose another runner in \"Analysis settings\"",
-    "m067": "This account cannot start insights: it needs workspace.write and daemon.manage"
+    "m067": "This account cannot start insights: it needs workspace.write and daemon.manage",
+    "feedbackNotSaved": "Writing to disk failed, so the status is unchanged. Try again."
   },
   "serverPreferences": {
     "m001": "Saved preferences could not be read. A backup of the damaged file will be kept on the next save.",

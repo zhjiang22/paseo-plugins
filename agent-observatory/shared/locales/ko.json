@@ -857,6 +857,7 @@
     "recommendation": "권장 사항",
     "followUpStatus": "후속 상태",
     "stillPresent": "여전히 있음",
+    "sharedFindingId": "이 보고서의 여러 발견 항목이 같은 ID를 사용하므로 상태를 특정 항목에 연결할 수 없어 적용되지 않습니다. 다시 분석하면 항목별로 표시할 수 있습니다.",
     "sendToThisAgent": "이 Agent에 보내기",
     "saved": "저장됨: {value1}",
     "analysisReportCopied": "AI 분석 보고서를 복사했습니다",

@@ -553,6 +553,39 @@ test("a finding shows what was found for each web-based claim, and each page onc
   expect(errors).toEqual([]);
 });
 
+test("findings of a saved report that have one id read as open and offer no status; the others do (#98)", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (/same key/.test(message.text())) errors.push(message.text()); });
+  await open(page, testInfo, "insights-shared-ids");
+  await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();
+  await reportsView(page);
+  await page.getByRole("button", { name: "新建分析", exact: true }).first().click();
+  await page.getByRole("button", { name: "选择分析 重构支付服务", exact: true }).click();
+  const panel = page.getByTestId("insights-panel"), status = panel.getByRole("tablist", { name: "跟进状态", exact: true });
+  await panel.getByRole("button", { name: "分析当前 Agent", exact: true }).click();
+  for (const title of ["复用已通过的测试结果", "测试数据库连接超时", "改动没有回归用例"]) await expect(panel.getByRole("button", { name: `收起分析发现 ${title}`, exact: true })).toBeVisible();
+  // "Resolved", saved under the id of both, shows on neither: each says why it takes no status, and can still be sent.
+  await expect(panel.getByText(/^这份报告有多项发现共用同一个编号，状态无法对应到具体某一项/)).toHaveCount(2);
+  await expect(panel.getByText("已解决", { exact: true })).toHaveCount(1);
+  await expect(status).toHaveCount(1);
+  await expect(status.getByRole("tab", { name: "仍存在", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(panel.getByRole("button", { name: "发给这个 Agent", exact: true })).toHaveCount(3);
+  await noHorizontalOverflow(page);
+  await screenshot(page, testInfo, "insights-shared-ids");
+  // The third finding has an id of its own.
+  await status.getByRole("tab", { name: "已解决", exact: true }).click();
+  await expect(status.getByRole("tab", { name: "已解决", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(panel.getByRole("button", { name: "发给这个 Agent", exact: true })).toHaveCount(2);
+  expect(await rpcCalls(page, "observatory.insights.feedback")).toMatchObject([{ findingId: "f2", status: "resolved" }]);
+  // The copied report has the one status that is certain.
+  await panel.getByRole("button", { name: "复制分析报告", exact: true }).click();
+  await expect(toast(page, "分析报告已复制")).toBeVisible();
+  const copied = JSON.parse(await page.evaluate(() => (globalThis as Fixture).__previewClipboard) ?? "{}");
+  expect(Object.keys(copied.findingFeedback)).toEqual(["f2"]); expect(copied.report.findings).toHaveLength(3);
+  expect(errors).toEqual([]);
+});
+
 async function openReflection(page: Page, testInfo: TestInfo, scenario = "reflect") {
   await open(page, testInfo, scenario);
   await page.getByRole("tab", { name: /^(智能分析|分析)$/ }).click();

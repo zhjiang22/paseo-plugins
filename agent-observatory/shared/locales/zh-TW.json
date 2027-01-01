@@ -857,6 +857,7 @@
     "recommendation": "建議",
     "followUpStatus": "後續狀態",
     "stillPresent": "仍存在",
+    "sharedFindingId": "這份報告有多項發現共用同一個編號，狀態無法對應到具體某一項，因此不會生效。重新分析後即可逐項標記。",
     "sendToThisAgent": "傳給這個 Agent",
     "saved": "已儲存 {value1}",
     "analysisReportCopied": "分析報告已複製",

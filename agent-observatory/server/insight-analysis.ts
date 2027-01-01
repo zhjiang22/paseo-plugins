@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { insightClaimsReportSchema, insightReportSchema, reflectionReplySchema, type InsightReport, type InsightJob } from "../shared/insights";
 import type { SessionTrajectory, TrajectoryRow, WebRow } from "../shared/trajectory";
 import { excerptText } from "../shared/evidence";
+import { uniqueFindingIds } from "../shared/finding-ids";
 import { object } from "../shared/timeline";
 import { findingWeb, readClaims } from "./web-evidence";
 
@@ -276,6 +277,9 @@ export function parseInsightText(output: string, references: Set<string>, web: R
     const shown = findingWeb(evidence, claims, web);
     return [{ ...finding, evidence, ...(shown ? { web: shown } : {}) }];
   });
+  // Repaired here, after the claims were read by position: an id the model used twice or left blank costs neither the reply nor a claim (#98).
+  const ids = uniqueFindingIds(report.findings);
+  report.findings = report.findings.map((finding, index) => ({ ...finding, id: ids[index] }));
   if (unsupported || invalidReferences) {
     report.confidence = "low";
     report.limitations = [...report.limitations.slice(0, 7), t("serverInsightAnalysis.m023", { invalidReferences: invalidReferences, unsupported: unsupported })];

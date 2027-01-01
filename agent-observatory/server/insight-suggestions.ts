@@ -4,6 +4,7 @@ import { t } from "../shared/text";
 import { FINDING_CATEGORIES, suggestionReportSchema, type ActionFeedback, type FindingCategory, type FindingSeverity, type OverviewDays, type SuggestionAction, type SuggestionEvidence, type SuggestionJob, type SuggestionReport } from "../shared/insight-overview";
 import type { FindingFeedback, InsightJob } from "../shared/insights";
 import { excerptText } from "../shared/evidence";
+import { feedbackOn, sharedFindingId, uniqueFindingIds } from "../shared/finding-ids";
 import { z, type ZodType } from "zod";
 import { InsightReportError, parseInsightOutput, redactSecrets, redactStrings, schemaIssues } from "./insight-analysis";
 import { deviceZone } from "./analytics";
@@ -18,7 +19,7 @@ const DATA_CHARACTERS = 112000, EARLIER_CHARACTERS = 12000;
 const DAY = 86400000;
 const stamp = (value: string) => Number.isFinite(Date.parse(value)) ? Date.parse(value) : 0;
 const safeText = (value: string, maximum: number) => excerptText(redactSecrets(value), maximum).text;
-const statusOf = (job: InsightJob, id: string): FindingFeedback["status"] => job.findingFeedback?.[id]?.status ?? "open";
+const statusOf = (job: InsightJob, id: string): FindingFeedback["status"] => feedbackOn(job, id)?.status ?? "open";
 const serialize = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
 
 export interface SuggestionContextReport {
@@ -81,6 +82,21 @@ function closedActions(history: readonly SuggestionJob[], now: number) {
       projects: action.projects.slice(0, 6).map(name => safeText(name, 160)), status, at: new Date(at).toISOString(), sources }));
 }
 
+/** The source of a ref that names a report, not one of its findings. */
+const wholeReport = ({ jobId, agentId, agentTitle, projectName }: Pick<SuggestionEvidence, "jobId" | "agentId" | "agentTitle" | "projectName">, summary: string): SuggestionEvidence =>
+  ({ jobId, agentId, agentTitle, projectName, findingId: null, title: safeText(summary, 180), severity: null, category: null });
+/**
+ * A stored set with the sources that are certain. Before #98 a ref could name an id that several findings of a report had, and
+ * its source then has the title of the last of them, whichever the model meant. Such a source is given as the whole report.
+ */
+export function certainSources(job: SuggestionJob, reports: readonly InsightJob[]): SuggestionJob {
+  if (!job.evidence) return job;
+  return { ...job, evidence: Object.fromEntries(Object.entries(job.evidence).map(([ref, source]) => {
+    const report = reports.find(item => item.id === source.jobId)?.report;
+    return [ref, report && source.findingId !== null && sharedFindingId(report, source.findingId) ? wholeReport(source, report.summary) : source];
+  })) };
+}
+
 /**
  * The window is `days` local days of the device's clock, inclusive of today through now (grok-F3): from local midnight
  * `days − 1` days back, each day by its own offset, so a US evening is still today and the start moves with daylight
@@ -126,12 +142,14 @@ export function collectSuggestionContext(jobs: readonly InsightJob[], days: Over
   let trimmed = false;
   for (const job of candidates) {
     const ref = `R${reports.length + 1}`, report = job.report!;
+    // A ref names one finding also in a report from before #98, whose own ids can repeat or be blank.
+    const ids = uniqueFindingIds(report.findings);
     trimmed ||= report.strengths.length > 6 || report.nextActions.length > 6;
     let scale = 1;
     const text = (value: string, maximum: number) => { const result = safeText(value, Math.max(20, Math.floor(maximum * scale))); trimmed ||= result !== redactSecrets(value); return result; };
     const makeRow = (): SuggestionContextReport => ({ ref, jobId: job.id, agentId: job.agentId, agentTitle: text(job.agentTitle, 240), projectName: text(job.projectName, 240), model: text(job.runner?.model ?? job.model, 240), at: new Date(stamp(reportTime(job))).toISOString(),
       health: report.health, summary: text(report.summary, 1200),
-      findings: report.findings.map(finding => ({ ref: `${ref}#${finding.id}`, id: finding.id, severity: finding.severity, category: finding.category, status: statusOf(job, finding.id),
+      findings: report.findings.map((finding, index) => ({ ref: `${ref}#${ids[index]}`, id: ids[index], severity: finding.severity, category: finding.category, status: statusOf(job, finding.id),
         title: text(finding.title, 180), detail: text(finding.detail, 700), recommendation: text(finding.recommendation, 500) })),
       strengths: report.strengths.slice(0, 6).map(value => text(value, 350)), nextActions: report.nextActions.slice(0, 6).map(value => text(value, 350)) });
     let row = makeRow();
@@ -142,13 +160,14 @@ export function collectSuggestionContext(jobs: readonly InsightJob[], days: Over
   }
   const refOf = (source: SuggestionEvidence) => {
     const report = reports.find(row => row.jobId === source.jobId);
-    return !report ? [] : source.findingId === null ? [report.ref] : report.findings.some(finding => finding.id === source.findingId) ? [`${report.ref}#${source.findingId}`] : [];
+    // A source from before #98 can have an id that names no single finding of its report: the report is what it cites for sure.
+    return !report ? [] : [report.findings.find(finding => finding.id === source.findingId)?.ref ?? report.ref];
   };
   const earlier = closed.map(({ sources, ...item }) => ({ ...item, evidence: [...new Set(sources.flatMap(refOf))] }));
   const references: Record<string, SuggestionEvidence> = {};
   for (const report of reports) {
     const base = { jobId: report.jobId, agentId: report.agentId, agentTitle: report.agentTitle, projectName: report.projectName };
-    references[report.ref] = { ...base, findingId: null, title: safeText(report.summary, 180), severity: null, category: null };
+    references[report.ref] = wholeReport(base, report.summary);
     for (const finding of report.findings) references[finding.ref] = { ...base, findingId: finding.id, title: finding.title, severity: finding.severity, category: finding.category };
   }
   const eligible = reports.length >= 2;

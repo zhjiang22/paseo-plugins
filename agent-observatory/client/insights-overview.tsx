@@ -307,7 +307,7 @@ function AttentionList({ theme, overview, onOpenReport }: { theme: PluginTheme; 
   if (!overview.agents.length && !overview.findings.length) return null;
   return <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.md }}>
     {overview.findings.length ? <Card theme={theme} title={t("coreInsightsOverview.openIssues")} icon="ListTodo" color="pink" style={{ flexGrow: 1, flexBasis: 320 }}>
-      <View>{overview.findings.map(item => <Pressable key={`${item.jobId}:${item.findingId}`} accessibilityRole="button" accessibilityLabel={t("coreInsightsOverview.viewIssue", { value1: item.title, value2: item.agentTitle })}
+      <View>{overview.findings.map((item, index) => <Pressable key={`${index}:${item.jobId}:${item.findingId}`} accessibilityRole="button" accessibilityLabel={t("coreInsightsOverview.viewIssue", { value1: item.title, value2: item.agentTitle })}
         onPress={() => onOpenReport({ jobId: item.jobId, agentId: item.agentId })}
         style={state => ({ flexDirection: "row", alignItems: "flex-start", gap: space.sm, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: trackFor(theme), opacity: state.pressed ? 0.7 : 1 })}>
         <View style={{ width: 8, height: 8, borderRadius: 4, marginTop: 6, backgroundColor: hue(theme, severityLooks[item.severity].hue) }} />

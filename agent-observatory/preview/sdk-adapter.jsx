@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { ScrollView, FlatList, TextInput } from "react-native-web";
 import { defaultViewPreferences } from "../shared/preferences";
 import { normalizeTimelinePage, projectTimelineRows } from "../shared/timeline";
+import { reportTime } from "../shared/insight-time";
 import { fixtureAnalytics, fixtureArchiveOrigins, fixtureClaimsInsight, fixtureInsight, fixtureInsightState, fixtureProjectAnalytics, fixtureReadReceipts, fixtureTelemetry, fixtureTimeline, longFirstInput, longLatestReply, longFixtureTimeline, nativeChildren, nativeTimeline, rawAgents, subscribeFixtureAgents, updateFixtureAgent, applyAttentionScenario, fixtureLiveExtras, fixtureHeartbeats, ackFixtureStop } from "./fixtures";
 
 let insightSequence = 0;
@@ -282,10 +283,9 @@ export function useRpc(contract) {
       }
       case "observatory.insights.report": result={job:fixtureInsightState.jobs.find(job=>job.id===input.jobId)??null,revision:insightSequence};break;
       case "observatory.insights.feedback": {
-        const job = fixtureInsightState.jobs.find(j => j.id === input.jobId);
-        job.completedAt ??= job.updatedAt;
-        job.updatedAt = new Date().toISOString();
-        job.findingFeedback = { ...job.findingFeedback, [input.findingId]: { status: input.status, updatedAt: job.updatedAt } };
+        // Like server/insights.ts: feedback moves updatedAt, and a report without completedAt keeps the time it was written.
+        const job = fixtureInsightState.jobs.find(item => item.id === input.jobId), at = new Date().toISOString();
+        Object.assign(job, { completedAt: reportTime(job), updatedAt: at, findingFeedback: { ...job.findingFeedback, [input.findingId]: { status: input.status, updatedAt: at } } });
         insightSequence++; result = job; break;
       }
       case "observatory.telemetry.get": result = fixtureTelemetry; break;

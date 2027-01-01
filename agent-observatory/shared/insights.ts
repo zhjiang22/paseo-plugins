@@ -128,6 +128,8 @@ export const insightSourceSchema = z.object({
   userTurns: z.number().int().nonnegative(), lastTurnId: z.string().nullable(),
   observedTurnCounter: z.number().int().nonnegative(),
   observedGeneration: z.number().int().nonnegative().optional(),
+  /** The turn counter both were read from. They cannot be compared with another one, which began after that one was lost (#100). */
+  observedCounterId: z.string().optional(),
   state: reflectionStateSchema.optional(),
 });
 export const findingFeedbackSchema = z.object({ status: z.enum(["open", "resolved", "false_positive"]), updatedAt: z.string() });

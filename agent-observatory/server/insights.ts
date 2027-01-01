@@ -13,7 +13,7 @@ import { ANALYSIS_SYSTEM_PROMPT, findGrokBinary, GrokTurnLimitError, runGrokAnal
 import { abortable, fetchTrajectory } from "./trajectory";
 import { earlierWebRows } from "./web-evidence";
 import { telemetryDirectory } from "./telemetry";
-import { fitInsightReport, InsightStorage, retainInsightJobs, summarizeInsight, type InsightActivity, type InsightCooldown } from "./insight-storage";
+import { fitInsightReport, identifiedCounter, InsightStorage, MAX_INDEXED_AGENTS, retainInsightJobs, summarizeInsight, type InsightActivity, type InsightCooldown } from "./insight-storage";
 
 import { AUTO_RUNNER_LABEL, BUILTIN_INSIGHT_RUNNER, InsightRunnerRegistry, NO_RUNNER_ERROR, cleanupInsightAgents, grokPlan, readReflectPins, runPaseoStructured } from "./insight-runner";
 import { isInsightAgent, isKnownInsightAgent, markInsightAgent } from "./insight-runner-lifecycle";
@@ -228,8 +228,13 @@ export class InsightManager {
   }
   private persist() {
     this.jobs = retainInsightJobs(this.jobs);
-    const limit = <T,>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).slice(-2000));
-    this.cooldowns = limit(this.cooldowns); this.activity = limit(this.activity);
+    const limit = <T,>(values: Record<string, T>, needed?: ReadonlySet<string>) => {
+      const dropped = new Set(Object.keys(values).filter(id => !needed?.has(id)).slice(0, -MAX_INDEXED_AGENTS));
+      return Object.fromEntries(Object.entries(values).filter(([id]) => !dropped.has(id)));
+    };
+    // A job's baseline can only be compared with the counter it was read from, so that one stays as long as the job does (#100).
+    const counted = new Set(this.jobs.filter(job => job.source || ACTIVE.has(job.status)).map(job => job.agentId));
+    this.cooldowns = limit(this.cooldowns); this.activity = limit(this.activity, counted);
     this.suggestionJobs = retainSuggestionJobs(this.suggestionJobs);
     return Promise.all([this.storage.save({ settings: this.settings, jobs: this.jobs, cooldowns: this.cooldowns, activity: this.activity, revision: this.revision }),
       this.suggestionStorage.save(this.suggestionJobs)]).then(() => {});
@@ -241,11 +246,13 @@ export class InsightManager {
     this.jobs[index] = updated; this.changed();
   }
   private decorate(job: InsightJob): InsightJob {
-    const progress = this.activity[job.agentId]; const source = job.source;
-    const newTurns = source ? Math.max(0, (progress?.turns ?? source.observedTurnCounter) - source.observedTurnCounter) : null;
-    const newer = !!source && ((newTurns ?? 0) > 0 || (progress?.generation ?? 0) > (source.observedGeneration ?? Infinity));
+    const progress = this.activity[job.agentId], source = job.source;
+    // Any other counter began after the baseline's was lost: what it counted came after the report, but turns may be missing from it.
+    const same = !!source?.observedCounterId && source.observedCounterId === progress?.counterId && progress.turns >= source.observedTurnCounter;
+    const newTurns = same ? progress.turns - source.observedTurnCounter : null;
+    const newer = same ? !!newTurns || progress.generation > (source.observedGeneration ?? Infinity) : !!progress?.generation;
     const success = this.cooldowns[job.agentId];
-    return { ...job, freshness: { state: !source || job.reviewer ? "unknown" : newer ? "new_activity" : "current", newTurns, latestTurnAt: progress?.latestTurnAt ?? null },
+    return { ...job, freshness: { state: !source || job.reviewer ? "unknown" : newer ? "new_activity" : same ? "current" : "unknown", newTurns, latestTurnAt: progress?.latestTurnAt ?? null },
       nextAutoAt: success ? new Date(Date.parse(success.analyzedAt) + this.settings.cooldownHours * 3600000).toISOString() : null };
   }
   async state(agentId?: string) {
@@ -367,7 +374,7 @@ export class InsightManager {
         const registry = this.registry(entry.paseo);
         const ordinary = reviewer ? undefined : await abortable(registry.resolve(selection), abort.signal);
         if (ordinary) this.update(job.id, { model: ordinary.model, effort: ordinary.effort, runner: ordinary.info });
-        const baseline = { ...(this.activity[job.agentId] ?? { turns: 0, generation: 0, latestTurnAt: null }) };
+        const baseline = this.activity[job.agentId] = identifiedCounter(this.activity[job.agentId]);
         const prior = reflect ? undefined : this.jobs.find(previous => !previous.reviewer && previous.agentId === job.agentId && previous.status === "completed" && previous.report);
         const incremental = entry.mode !== "full" && !!prior?.source;
         const after = incremental ? { epoch: prior!.source!.epoch, seq: prior!.source!.endSeq } : undefined;
@@ -383,7 +390,7 @@ export class InsightManager {
         const eligibility = assessTrajectory(assessed, reflect ? "reflect" : job.trigger, this.settings.minTurns, this.settings.minTools);
         const source = { epoch: trajectory.coverage.epoch, endSeq: trajectory.coverage.endSeq ?? Math.max(0, sameEpoch ? after!.seq : 0, ...trajectory.rows.map(row => row.seqEnd)), capturedAt: trajectory.capturedAt,
           userTurns: eligibility.turnCount, lastTurnId: reflect ? null : [...trajectory.rows].reverse().find(row => row.turnId)?.turnId ?? null,
-          observedTurnCounter: baseline.turns, observedGeneration: baseline.generation, ...(trajectory.reflection ? { state: trajectory.reflection.state } : {}) };
+          observedTurnCounter: baseline.turns, observedGeneration: baseline.generation, observedCounterId: baseline.counterId, ...(trajectory.reflection ? { state: trajectory.reflection.state } : {}) };
         this.update(job.id, { ...(reflect ? { source } : {}), agentTitle: trajectory.agent.title || t("serverInsights.m024"), projectName: trajectory.project?.name || t("serverInsights.m025"), eligibility,
           coverage: { rows: trajectory.rows.length, characters: trajectory.rows.reduce((sum, row) => sum + row.text.length, 0), truncated: !trajectory.coverage.complete || !!trajectory.reflection?.instructions.some(item => item.truncated), oldestAt: trajectory.coverage.firstAt, newestAt: trajectory.coverage.lastAt } });
         if (job.trigger === "auto" && (this.activity[job.agentId]?.generation ?? 0) > baseline.generation) { this.skip(job.agentId, t("serverInsights.m026"), this.jobs.find(item => item.id === job.id)); continue; }
@@ -591,7 +598,7 @@ export class InsightManager {
     if (!this.initialized) { this.deferredLifecycle.push({ id: agentId, started: true }); return; }
     const timer = this.autoTimers.get(agentId); if (timer) clearTimeout(timer); this.autoTimers.delete(agentId); this.autoDue.delete(agentId);
     const state = this.activity[agentId] ?? { turns: 0, generation: 0, latestTurnAt: null }; delete this.activity[agentId];
-    this.activity[agentId] = { turns: state.turns + 1, generation: state.generation + 1, latestTurnAt: this.iso() }; this.changed(true);
+    this.activity[agentId] = { ...state, turns: state.turns + 1, generation: state.generation + 1, latestTurnAt: this.iso() }; this.changed(true);
   }
   turnEnded(agentId: string, labels?: Record<string, string>) { if (this.closed) return; if (isKnownInsightAgent(agentId) || labels?.["observatory.role"] === "insight") { markInsightAgent(agentId); return; } if (!this.initialized) { this.deferredLifecycle.push({ id: agentId, started: false }); return; } const state = this.activity[agentId] ?? { turns: 0, generation: 0, latestTurnAt: null }; this.activity[agentId] = { ...state, generation: state.generation + 1 }; this.changed(true); }
   /** `deeper` counts further back than the hook's window (Paseo 0.13 reads only the end of the conversation), only when asked. */

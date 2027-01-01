@@ -568,3 +568,26 @@ describe("the history tool", () => {
     expect(answerHistory(chain, items, { item: 99 }).text).toContain("There is no item 99");
   });
 });
+
+describe("native in-chat provider switches", () => {
+  it("preserves original provider attribution when ferrying a chat that already switched natively", async () => {
+    const fake = createFake();
+    const ctx = createContext(fake);
+    const source = addAgent(fake, { id: "agent-mixed", provider: "claude-main", model: "opus-9", currentModeId: "acceptEdits" });
+    say(
+      source,
+      user("First task on codex"),
+      assistant("Codex reply."),
+      { type: "provider_switch", fromProvider: "codex-team", toProvider: "claude-main" },
+      user("Follow-up on claude"),
+      assistant("Claude reply."),
+    );
+    const output = await run(fake, ctx, { agentId: "agent-mixed", target: "acp-alpha" });
+    if (output.status !== "done") throw new Error("move failed");
+    const envelope = fake.agents.get(output.result.agentId)!.sends[0]!.attachments![0]!.text;
+    expect(envelope).toContain('provider="codex-team">\nFirst task on codex');
+    expect(envelope).toContain('provider="codex-team">\nCodex reply.');
+    expect(envelope).toContain('provider="claude-main">\nSwitched provider from codex-team to claude-main.');
+    expect(envelope).toContain('provider="claude-main">\nFollow-up on claude');
+  });
+});

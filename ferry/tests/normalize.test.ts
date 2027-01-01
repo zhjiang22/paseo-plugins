@@ -155,6 +155,29 @@ describe("normalizeRows", () => {
     expect(command!.text).not.toContain(secret);
     expect(command!.text).not.toMatch(/sk-z{4,}/);
   });
+
+  it("attributes segments across native provider_switch rows without folding reads across them", () => {
+    const items = normalize(
+      user("Investigate auth"),
+      tool("Read", { type: "read", filePath: "src/a.ts" }),
+      assistant("Checked a.ts on codex."),
+      { type: "provider_switch", fromProvider: "codex", toProvider: "antigravity" },
+      tool("Read", { type: "read", filePath: "src/b.ts" }),
+      assistant("Checked b.ts on antigravity."),
+      { type: "provider_switch", fromProvider: "antigravity", toProvider: "claude" },
+      assistant("Finished on claude."),
+    );
+    expect(items.map((item) => [item.provider, item.kind, item.text])).toEqual([
+      ["codex", "message", "Investigate auth"],
+      ["codex", "explored", "read src/a.ts"],
+      ["codex", "message", "Checked a.ts on codex."],
+      ["antigravity", "notice", "Switched provider from codex to antigravity."],
+      ["antigravity", "explored", "read src/b.ts"],
+      ["antigravity", "message", "Checked b.ts on antigravity."],
+      ["claude", "notice", "Switched provider from antigravity to claude."],
+      ["claude", "message", "Finished on claude."],
+    ]);
+  });
 });
 
 describe("redaction of tool lines", () => {

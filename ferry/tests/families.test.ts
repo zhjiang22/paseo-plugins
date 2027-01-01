@@ -147,6 +147,41 @@ describe("target settings", () => {
     expect(chooseMode({ modeId: "x", tier: "moderate" }, get("pi"))).toEqual({ modeId: null, escalated: false, none: true });
     expect(chooseMode({ modeId: null, tier: null }, get("codex-team")).modeId).toBe("auto");
   });
+
+  it("prefers permissionTier over colorTier and name heuristics (Antigravity auto/plan)", () => {
+    const [antigravity] = readProviders(
+      {},
+      [
+        {
+          provider: "antigravity",
+          status: "ready",
+          enabled: true,
+          source: "custom",
+          label: "Antigravity",
+          defaultModeId: "full-access",
+          modes: [
+            { id: "default", label: "Default", permissionTier: "safe" },
+            { id: "accept-edits", label: "Accept edits", permissionTier: "moderate" },
+            { id: "auto", label: "Auto", permissionTier: "dangerous", isUnattended: false },
+            { id: "plan", label: "Plan", permissionTier: "safe" },
+            { id: "full-access", label: "Full access", colorTier: "dangerous", permissionTier: "dangerous", isUnattended: true },
+          ],
+        },
+      ],
+      { daemonEnv: {}, home: "/h", toolName: "t" },
+    );
+    expect(antigravity!.modes.map((mode) => [mode.id, mode.tier])).toEqual([
+      ["default", "safe"],
+      ["accept-edits", "moderate"],
+      ["auto", "dangerous"],
+      ["plan", "safe"],
+      ["full-access", "dangerous"],
+    ]);
+    // Codex's moderate "auto" must not silently escalate into Antigravity's dangerous "auto".
+    expect(chooseMode({ modeId: "auto", tier: "moderate" }, antigravity!)).toEqual({ modeId: "accept-edits", escalated: false, none: false });
+    // Antigravity's "plan" is safe (not read-only planning), so leaving planning warns about escalation.
+    expect(chooseMode({ modeId: "plan", tier: "planning" }, antigravity!)).toEqual({ modeId: "default", escalated: true, none: false });
+  });
 });
 
 describe("partners and failures", () => {

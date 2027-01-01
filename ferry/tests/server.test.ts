@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createChainStore } from "../server/chain-store";
+import { installAnchors, resolveHostClient } from "../server/daemon-link";
 import { registerHistoryTool } from "../server/history-tool";
 import { quotaNotice, turnLimit, turnTrouble } from "../server/limit-notice";
 import { createOperations } from "../server/operations";
@@ -238,5 +239,24 @@ describe("the resident client's helpers", () => {
     const store = createChainStore(dir);
     await store.write(chain("c2", "2026-11-08T00:00:00Z", ["x"]));
     expect(JSON.parse(readFileSync(join(dir, "chains", "c2.json"), "utf8")).id).toBe("c2");
+  });
+});
+
+describe("daemon-link Windows CLI resolution", () => {
+  it("finds paseo.cmd on win32 PATH and resolves @getpaseo/client nested under @getpaseo/cli", async () => {
+    const root = scratchDir("win-shim-");
+    const cliDir = join(root, "node_modules", "@getpaseo", "cli");
+    const clientDir = join(cliDir, "node_modules", "@getpaseo", "client");
+    mkdirSync(clientDir, { recursive: true });
+    writeFileSync(join(root, "paseo.cmd"), "@echo off\r\n");
+    writeFileSync(join(cliDir, "package.json"), JSON.stringify({ name: "@getpaseo/cli", version: "0.23.2" }));
+    writeFileSync(join(clientDir, "package.json"), JSON.stringify({ name: "@getpaseo/client", version: "0.23.2", exports: { "./node": "./node.js" } }));
+    writeFileSync(join(clientDir, "node.js"), "export {};");
+
+    const anchors = await installAnchors({ PATH: root }, ["node"], "win32");
+    expect(anchors.some((anchor) => anchor.endsWith("paseo.cmd"))).toBe(true);
+    const resolved = await resolveHostClient(anchors);
+    expect(resolved.version).toBe("0.23.2");
+    expect(resolved.entry.replace(/\\/g, "/")).toContain("@getpaseo/cli/node_modules/@getpaseo/client/node.js");
   });
 });

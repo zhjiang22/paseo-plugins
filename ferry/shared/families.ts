@@ -31,6 +31,7 @@ export interface SnapshotModelLike {
 export interface SnapshotModeLike {
   id: string;
   label?: string;
+  permissionTier?: string | null;
   colorTier?: string | null;
   isUnattended?: boolean;
 }
@@ -171,6 +172,7 @@ export function sharesStore(source: Pick<ProviderInfo, "id" | "family" | "storeK
  * for a target's modes; the source's mode passes "safe", so a mode Ferry cannot place never widens what follows).
  */
 export function tierOf(mode: SnapshotModeLike, unknown: Tier = "moderate"): Tier {
+  if (mode.permissionTier && (TIERS as readonly string[]).includes(mode.permissionTier)) return mode.permissionTier as Tier;
   if (mode.colorTier && (TIERS as readonly string[]).includes(mode.colorTier)) return mode.colorTier as Tier;
   if (mode.isUnattended) return "dangerous";
   const text = `${mode.id} ${mode.label ?? ""}`.toLowerCase();

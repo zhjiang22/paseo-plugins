@@ -1,12 +1,13 @@
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { connectDaemon, readDaemonAddress } from "../server/daemon-link";
+import { connectDaemon, installAnchors, readDaemonAddress } from "../server/daemon-link";
 import { scratchDir } from "./harness";
 
 type Address = { endpoint: string; token?: string };
-// The command is plain JavaScript and has its own copy of the sign-in: every case below goes through both.
+// The command is plain JavaScript and has its own copy of the sign-in and of the client lookup: every case below goes
+// through both.
 const cli = (await import(pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "../bin/ferry.mjs")).href)) as { readDaemonAddress(home: string): Promise<Address>; connect(): Promise<unknown> };
 const BOTH = [
   ["the plugin", readDaemonAddress],
@@ -86,7 +87,7 @@ describe("connecting", () => {
   });
   const called = () => JSON.parse(readFileSync(seen, "utf8")) as Record<string, unknown>;
   const ways: [string, (home: string) => Promise<unknown>][] = [
-    ["the plugin", (home) => connectDaemon({ home, anchors: [paseo] })],
+    ["the plugin", async (home) => connectDaemon({ home, anchors: await installAnchors({ PATH: dirname(paseo) }, []) })],
     [
       "the command",
       (home) => {
@@ -112,6 +113,26 @@ describe("connecting", () => {
       await connect(homeWith(files));
       expect(Object.keys(called()).filter((key) => /password|device|invite/i.test(key))).toEqual([]);
     }
+  });
+
+  describe("on Windows", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    beforeEach(() => void Object.defineProperty(process, "platform", { ...platform, value: "win32" }));
+    afterEach(() => void Object.defineProperty(process, "platform", platform));
+
+    // `npm install -g` writes three shims next to node_modules, not links into the package, and the client is inside the
+    // CLI's own folder. Other installers leave only one of them.
+    const shims = [["paseo", "paseo.cmd", "paseo.ps1"], ["paseo.cmd"], ["paseo.exe"]];
+    it.each(ways.flatMap(([name, connect]) => shims.map((files) => [name, files.join(", "), files, connect] as const)))("%s finds the client inside the CLI next to %s", async (_name, _files, files, connect) => {
+      const packages = join(dirname(paseo), "node_modules", "@getpaseo");
+      mkdirSync(join(packages, "cli", "node_modules", "@getpaseo"), { recursive: true });
+      writeFileSync(join(packages, "cli", "package.json"), JSON.stringify({ name: "@getpaseo/cli", version: "0.22.4", type: "module", bin: { paseo: "bin/paseo" } }));
+      renameSync(join(packages, "client"), join(packages, "cli", "node_modules", "@getpaseo", "client"));
+      rmSync(paseo);
+      for (const file of files) writeFileSync(join(dirname(paseo), file), "");
+      await connect(homeWith({ lock: { ...LOCK, ownerEndpoint: SOCKET } }));
+      expect(called()).toMatchObject({ endpoint: SOCKET, appVersion: "0.22.4" });
+    });
   });
 
   it("says why it could not connect, without the credential, and leaves no connection behind", async () => {

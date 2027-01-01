@@ -7,6 +7,7 @@ import type { RawItem, RawRow } from "../shared/normalize";
 export interface Row extends RawRow {
   item: RawItem;
   timestamp: string | null;
+  provider: string | null;
   seq: number;
 }
 
@@ -69,6 +70,7 @@ function toRows(entries: unknown): Row[] {
     rows.push({
       item: item as unknown as RawItem,
       timestamp: typeof entry.timestamp === "string" ? entry.timestamp : null,
+      provider: typeof entry.provider === "string" ? entry.provider : null,
       seq: typeof entry.seqStart === "number" ? entry.seqStart : typeof entry.seq === "number" ? entry.seq : Number.NaN,
     });
   }

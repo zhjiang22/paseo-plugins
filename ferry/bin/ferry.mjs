@@ -37,13 +37,22 @@ Without a provider, the partner configured in Ferry's settings is used. --stop s
 }
 
 async function clientEntry() {
+  const names = process.platform === "win32" ? ["paseo", "paseo.cmd", "paseo.exe"] : ["paseo"];
   for (const directory of (process.env.PATH ?? "").split(delimiter)) {
     if (!directory) continue;
-    try {
-      await access(join(directory, "paseo"));
-      const require = createRequire(await realpath(join(directory, "paseo")));
-      return { node: require.resolve("@getpaseo/client/node"), root: require.resolve("@getpaseo/client") };
-    } catch {}
+    for (const name of names) {
+      const candidate = join(directory, name);
+      try {
+        await access(candidate);
+        const req = createRequire(await realpath(candidate));
+        try {
+          return { node: req.resolve("@getpaseo/client/node"), root: req.resolve("@getpaseo/client") };
+        } catch {
+          const cliReq = createRequire(req.resolve("@getpaseo/cli/package.json"));
+          return { node: cliReq.resolve("@getpaseo/client/node"), root: cliReq.resolve("@getpaseo/client") };
+        }
+      } catch {}
+    }
   }
   throw new Error("Paseo's own @getpaseo/client was not found: the paseo command must be on PATH.");
 }

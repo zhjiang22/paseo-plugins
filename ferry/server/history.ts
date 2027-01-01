@@ -150,7 +150,7 @@ export async function closeVisit(deps: HistoryDeps, chain: Chain, visit: Visit, 
     items = [...normalizeRows(result.head, { toolName: TOOL_NAME }), GAP_NOTICE, ...items];
   }
   const first = nextItemNumber(chain);
-  const numbered: NumberedItem[] = items.map((item, index) => ({ ...item, n: first + index, visit: visit.n, provider: visit.provider }));
+  const numbered: NumberedItem[] = items.map((item, index) => ({ ...item, n: first + index, visit: visit.n, provider: item.provider ?? visit.provider }));
   if (numbered.length) await deps.store.writeSnapshot(chain.id, visit.n, numbered);
   visit.firstItem = numbered.length ? first : null;
   visit.itemCount = numbered.length;

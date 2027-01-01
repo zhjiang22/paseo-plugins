@@ -36,6 +36,8 @@ export interface RawItem {
 export interface RawRow {
   item: RawItem;
   timestamp?: string | null;
+  /** The provider that wrote the row. An agent that Paseo (from 0.19) moved to another provider has rows of both. */
+  provider?: string | null;
 }
 
 export const STORED_MESSAGE_BYTES = 128 * 1024;
@@ -98,8 +100,8 @@ interface ChangeTally {
 /** A place in the output that is filled at the end: the folded reads and changes of one turn. */
 type Slot =
   | { kind: "item"; item: Item }
-  | { kind: "explored"; lines: Map<string, number>; at: string | null }
-  | { kind: "changes"; files: Map<string, ChangeTally>; at: string | null };
+  | { kind: "explored"; lines: Map<string, number>; at: string | null; provider?: string }
+  | { kind: "changes"; files: Map<string, ChangeTally>; at: string | null; provider?: string };
 
 function make(role: Role, kind: ItemKind, priority: Priority, text: string, at: string | null | undefined, extra: Partial<Item> = {}): Item {
   return { role, kind, priority, text, at: at ?? null, ...extra };
@@ -148,11 +150,13 @@ export function normalizeRows(rows: readonly RawRow[], options: { toolName: stri
   let changes: Extract<Slot, { kind: "changes" }> | null = null;
   let interrupted = false;
   let latestTodo: number | null = null;
-  const push = (item: Item) => slots.push({ kind: "item", item });
+  let writer: { provider?: string } = {};
+  const push = (item: Item) => slots.push({ kind: "item", item: { ...item, ...writer } });
 
   for (const row of rows) {
     const item = row.item;
     const at = row.timestamp ?? null;
+    writer = row.provider ? { provider: row.provider } : {};
     if (isTurnStart(item)) {
       explored = null;
       changes = null;
@@ -230,7 +234,7 @@ export function normalizeRows(rows: readonly RawRow[], options: { toolName: stri
           } else line = `fetched ${clipHead(redact(str(detail.url)), 300)}`;
           if (status === "failed") line += " (failed)";
           if (!explored) {
-            explored = { kind: "explored", lines: new Map(), at };
+            explored = { kind: "explored", lines: new Map(), at, ...writer };
             slots.push(explored);
           }
           explored.lines.set(line, (explored.lines.get(line) ?? 0) + 1);
@@ -239,7 +243,7 @@ export function normalizeRows(rows: readonly RawRow[], options: { toolName: stri
         if (type === "edit" || type === "write") {
           const path = str(detail.filePath) || "(unknown file)";
           if (!changes) {
-            changes = { kind: "changes", files: new Map(), at };
+            changes = { kind: "changes", files: new Map(), at, ...writer };
             slots.push(changes);
           }
           const tally = changes.files.get(path) ?? { edits: 0, writes: 0, added: 0, removed: 0, failed: 0 };
@@ -289,6 +293,15 @@ export function normalizeRows(rows: readonly RawRow[], options: { toolName: stri
         push(make("tool", "tool", 3, redact(text), at, { status }));
         break;
       }
+      case "provider_switch": {
+        // Paseo's native in-chat provider switch: what one provider read or changed never folds into the other's line.
+        explored = null;
+        changes = null;
+        const fromProvider = str(item.fromProvider).trim();
+        const toProvider = str(item.toProvider).trim();
+        if (fromProvider && toProvider) push(make("system", "notice", 3, `Switched provider from ${fromProvider} to ${toProvider}.`, at));
+        break;
+      }
       default:
         // reasoning, plugin rows and anything newer: not part of what is handed over.
         break;
@@ -300,9 +313,9 @@ export function normalizeRows(rows: readonly RawRow[], options: { toolName: stri
     if (slot.kind === "item") {
       if (slot.item.text) items.push(slot.item);
     } else if (slot.kind === "explored") {
-      if (slot.lines.size) items.push(make("tool", "explored", 3, clipHead(renderExplored(slot.lines), STORED_OTHER_BYTES), slot.at));
+      if (slot.lines.size) items.push(make("tool", "explored", 3, clipHead(renderExplored(slot.lines), STORED_OTHER_BYTES), slot.at, slot.provider ? { provider: slot.provider } : {}));
     } else if (slot.files.size) {
-      items.push(make("tool", "file_change", 2, clipHead(renderChanges(slot.files), STORED_OTHER_BYTES), slot.at));
+      items.push(make("tool", "file_change", 2, clipHead(renderChanges(slot.files), STORED_OTHER_BYTES), slot.at, slot.provider ? { provider: slot.provider } : {}));
     }
   }
   return items;

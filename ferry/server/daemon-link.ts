@@ -75,33 +75,53 @@ export const LINK_CLIENT_ID = `${PLUGIN_ID}-link`;
 /** The daemon's home, resolved the way Paseo does (and the same one the language folder uses). */
 export { paseoHome };
 
+const paseoCommands = (platform: NodeJS.Platform): readonly string[] => (platform === "win32" ? ["paseo", "paseo.cmd", "paseo.exe"] : ["paseo"]);
+
 /** Files of the running Paseo to resolve the client from: this process (run by @getpaseo/server), then `paseo` on PATH. */
-export async function installAnchors(env: NodeJS.ProcessEnv = process.env, argv: readonly string[] = process.argv): Promise<string[]> {
+export async function installAnchors(
+  env: NodeJS.ProcessEnv = process.env,
+  argv: readonly string[] = process.argv,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string[]> {
   const anchors: string[] = [];
   if (argv[1]) anchors.push(argv[1]);
+  const names = paseoCommands(platform);
   for (const directory of (env.PATH ?? "").split(delimiter)) {
     if (!directory) continue;
-    const candidate = join(directory, "paseo");
-    try {
-      await access(candidate);
-      anchors.push(await realpath(candidate));
-      break;
-    } catch {
-      // Not here.
+    for (const name of names) {
+      const candidate = join(directory, name);
+      try {
+        await access(candidate);
+        anchors.push(await realpath(candidate));
+        return anchors;
+      } catch {
+        // Not here.
+      }
     }
   }
   return anchors;
 }
 
+/** Resolves `@getpaseo/client/node` from an anchor, following `@getpaseo/cli` when npm nested the client (Windows shims). */
+function resolveClientFromAnchor(anchor: string): string | null {
+  const req = createRequire(anchor);
+  try {
+    return req.resolve("@getpaseo/client/node");
+  } catch {
+    try {
+      const cliPackage = req.resolve("@getpaseo/cli/package.json");
+      return createRequire(cliPackage).resolve("@getpaseo/client/node");
+    } catch {
+      return null;
+    }
+  }
+}
+
 /** The daemon's @getpaseo/client/node entry and its version. */
 export async function resolveHostClient(anchors: readonly string[]): Promise<{ entry: string; version: string | null }> {
   for (const anchor of anchors) {
-    let entry: string;
-    try {
-      entry = createRequire(anchor).resolve("@getpaseo/client/node");
-    } catch {
-      continue;
-    }
+    const entry = resolveClientFromAnchor(anchor);
+    if (!entry) continue;
     return { entry, version: await packageVersion(entry, "@getpaseo/client") };
   }
   throw new Error("Paseo's own @getpaseo/client was not found (the plugin runs inside the Paseo daemon, or `paseo` is on PATH).");

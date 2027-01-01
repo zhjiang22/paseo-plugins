@@ -38,6 +38,8 @@ export interface Item {
   exitCode?: number | null;
   /** For a message from another agent: who sent it. */
   from?: string;
+  /** Provider that produced this item when an agent switched providers natively inside the same chat. */
+  provider?: string;
 }
 
 /** An item as stored in a chain: numbered across the whole chain, with the visit (and so the provider) it came from. */

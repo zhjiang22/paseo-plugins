@@ -12,7 +12,7 @@ A route that fails part-way falls back to a handoff and says why. The previous a
 
 To let the next agent look further back, each handoff writes the full, redacted history to a file and names it, and where Paseo gives agents its MCP tools, agents in a chain get a read-only `ferry_read_history` tool: pages, single items and search over the whole conversation, numbered as in the handoff.
 
-**The picker** groups providers by route and shows the model, permission mode and thinking level the next agent will use, how much history fits, and a preview of the exact text. Ferry never makes the next agent more permissive: it keeps the mode or maps it by tier (plan, ask, edit, full access), and warns when nothing on the target is as careful.
+**The picker** groups providers by route and shows the model the next agent will use, how much history fits, and a preview of the exact text. A new agent is no more permissive than the current one wherever the target allows it: Ferry keeps the mode or maps it by tier (plan, ask, edit, full access), and warns when nothing on the target is as careful. A returning agent keeps its own mode, and Ferry warns when that is more permissive.
 
 **Partners** make it one step: set `provider-a → provider-b`, and `/ferry` with no target or the composer button goes straight there; after a failed turn the button says so ("Out of quota → provider-b"). When a reply is itself a quota notice or a provider error, Ferry adds a row with the same way out. Ferry never switches on its own.
 

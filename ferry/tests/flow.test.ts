@@ -291,8 +291,10 @@ describe("switching back", () => {
     // The conversation carries on in the target's careful default; going back, the earlier agent refuses the message.
     fake.agents.get(first.result.agentId)!.currentModeId = "auto";
     fake.failSend.add("agent-a");
+    expect(await preview(fake.paseo, ctx, { agentId: first.result.agentId, target: "claude-main" })).toMatchObject({ warnings: [{ code: "warnings.keptMode" }] });
     const back = await run(fake, ctx, { agentId: first.result.agentId, target: "claude-main" });
-    expect(back).toMatchObject({ status: "done", result: { route: "handoff" } });
+    // The warning about the earlier agent's mode stays with that agent.
+    expect(back).toMatchObject({ status: "done", result: { route: "handoff", warnings: [] } });
     expect(fake.creates.at(-1)).toMatchObject({ config: { provider: "claude-main/opus-9", modeId: "acceptEdits" } });
   });
 
@@ -775,6 +777,71 @@ describe("an earlier agent that Paseo switched to another provider", () => {
 });
 
 describe("permission modes", () => {
+  const kept = (label: string, mode: string) => [{ code: "warnings.keptMode", params: { label, mode } }];
+  const resultOf = (output: StartOutput) => {
+    if (output.status !== "done") throw new Error(`move failed: ${JSON.stringify(output)}`);
+    return output.result;
+  };
+  /** The conversation is on Codex in `mode`; the agent it came from waits in `keeps`. */
+  const away = async (mode: string | null, keeps: string | null) => {
+    const fake = createFake();
+    const ctx = createContext(fake);
+    const source = conversation(fake);
+    const codex = fake.agents.get(resultOf(await run(fake, ctx, { agentId: "agent-a", target: "codex-team" })).agentId)!;
+    codex.currentModeId = mode;
+    source.currentModeId = keeps;
+    return { fake, ctx, source, move: { agentId: codex.id, target: "claude-main" } };
+  };
+
+  it.each([
+    ["auto", "bypassPermissions", kept("Claude Main", "bypassPermissions")],
+    ["auto", "turbo", kept("Claude Main", "turbo")],
+    // It reports no mode: the provider's default one.
+    ["read-only", null, kept("Claude Main", "acceptEdits")],
+    ["auto", "acceptEdits", []],
+    ["full-access", "default", []],
+    [null, "bypassPermissions", []],
+  ])("warn, before and after, when the conversation in %s goes back to an agent that keeps %s", async (mode, keeps, warnings) => {
+    const { fake, ctx, source, move } = await away(mode, keeps);
+    expect(await preview(fake.paseo, ctx, move)).toMatchObject({ status: "ok", route: "switch-back", target: { modeId: keeps }, warnings });
+    expect(resultOf(await run(fake, ctx, move))).toMatchObject({ route: "switch-back", agentId: "agent-a", warnings });
+    expect(source.currentModeId).toBe(keeps);
+  });
+
+  it.each([
+    ["plan", "bypassPermissions", kept("Claude Main", "bypassPermissions")],
+    ["bypassPermissions", "plan", []],
+  ])("are judged as the message is sent when they change from %s to %s after the plan", async (planned, sent, warnings) => {
+    const { fake, ctx, source, move } = await away("auto", planned);
+    const outcome = await makePlan(fake.paseo, ctx, move, { dry: false });
+    if (outcome.status !== "ok") throw new Error("no plan");
+    source.currentModeId = sent;
+    expect(await executeMove(fake.paseo, ctx, outcome.plan)).toMatchObject({ status: "done", result: { route: "switch-back", warnings } });
+  });
+
+  it("are told as planned when the agent cannot be read again", async () => {
+    const { fake, ctx, move } = await away("auto", "bypassPermissions");
+    const outcome = await makePlan(fake.paseo, ctx, move, { dry: false });
+    if (outcome.status !== "ok") throw new Error("no plan");
+    const ref = fake.paseo.agents.ref;
+    fake.paseo.agents.ref = (id) => ({ ...ref(id), refresh: async () => Promise.reject(new Error("busy")) });
+    expect(await executeMove(fake.paseo, ctx, outcome.plan)).toMatchObject({ status: "done", result: { route: "switch-back", warnings: kept("Claude Main", "bypassPermissions") } });
+  });
+
+  it.each(["archived", "open"])("warn when the same session goes back to its %s earlier agent", async (state) => {
+    const fake = createFake();
+    const ctx = createContext(fake, { link: createLink(fake) });
+    const source = conversation(fake);
+    await run(fake, ctx, { agentId: "agent-a", target: "claude-alt" });
+    fake.agents.get("imported-1")!.currentModeId = "acceptEdits";
+    source.currentModeId = "bypassPermissions";
+    if (state === "open") source.archivedAt = null;
+    const move = { agentId: "imported-1", target: "claude-main" };
+    const warnings = kept("Claude Main", "bypassPermissions");
+    expect(await preview(fake.paseo, ctx, move)).toMatchObject({ status: "ok", route: "native", warnings });
+    expect(resultOf(await run(fake, ctx, move))).toMatchObject({ route: "native", agentId: "agent-a", restored: state === "archived", reused: state === "open", warnings });
+  });
+
   it("never become more permissive through Antigravity, on a host that does not say what its modes may do", async () => {
     const modes = [{ id: "default", label: "Default" }, { id: "accept-edits", label: "Accept Edits" }, { id: "auto", label: "Auto", isUnattended: false }, { id: "plan", label: "Plan" }, { id: "full-access", label: "Full access", colorTier: "dangerous", isUnattended: true }];
     const antigravity = { provider: "antigravity", status: "ready", enabled: true, source: "builtin", label: "Antigravity", defaultModeId: "full-access", modes, models: [{ id: "gemini-9", label: "Gemini 9" }] };

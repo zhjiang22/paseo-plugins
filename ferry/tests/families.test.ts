@@ -6,6 +6,7 @@ import {
   chooseThinking,
   equivalentModel,
   findProvider,
+  isMorePermissive,
   parseCommand,
   readProviders,
   sharesStore,
@@ -146,6 +147,23 @@ describe("target settings", () => {
     expect(chooseMode({ modeId: "acceptEdits", tier: "moderate" }, get("claude-alt"))).toEqual({ modeId: "acceptEdits", escalated: false, none: false });
     expect(chooseMode({ modeId: "x", tier: "moderate" }, get("pi"))).toEqual({ modeId: null, escalated: false, none: true });
     expect(chooseMode({ modeId: null, tier: null }, get("codex-team")).modeId).toBe("auto");
+  });
+
+  it("tell when an agent that keeps its own mode may do more than the conversation could", () => {
+    const more = (source: Parameters<typeof isMorePermissive>[0], target: string, modeId: string | null) => isMorePermissive(source, get(target), modeId);
+    expect(more({ modeId: "default", tier: "safe" }, "acp-alpha", "yolo")).toBe(true);
+    expect(more({ modeId: "default", tier: "safe" }, "codex-team", "auto")).toBe(true);
+    expect(more({ modeId: "auto", tier: "moderate" }, "claude-main", "acceptEdits")).toBe(false);
+    expect(more({ modeId: "yolo", tier: "dangerous" }, "claude-main", "default")).toBe(false);
+    // As when a mode is chosen, a conversation goes no further than its mode's limit, save in the very same mode.
+    expect(more({ modeId: "auto", tier: "dangerous", limit: "moderate" }, "acp-alpha", "yolo")).toBe(true);
+    expect(more({ modeId: "yolo", tier: "dangerous", limit: "moderate" }, "acp-alpha", "yolo")).toBe(false);
+    // A mode the target does not list goes by its name, and one without a telling name for dangerous.
+    expect(more({ modeId: "acceptEdits", tier: "moderate" }, "claude-main", "plan-only")).toBe(false);
+    expect(more({ modeId: "acceptEdits", tier: "moderate" }, "claude-main", "turbo")).toBe(true);
+    expect(isMorePermissive({ modeId: "acceptEdits", tier: "moderate" }, { base: "antigravity", modes: [] }, "auto")).toBe(true);
+    expect(more({ modeId: null, tier: null }, "acp-alpha", "yolo")).toBe(false);
+    expect(more({ modeId: "default", tier: "safe" }, "pi", null)).toBe(false);
   });
 
   // What a plugin is told of Antigravity's modes: with their permissionTier in Paseo 0.20 and 0.21, without before and since.

@@ -109,7 +109,7 @@ export async function preview(paseo: PaseoLike, ctx: FerryContext, input: { agen
     budget: plan.budget,
     selection: plan.envelope && plan.mode ? { mode: plan.mode, selected: plan.envelope.selected, total: plan.envelope.total, bytes: plan.envelope.bytes, omitted: plan.envelope.omitted } : null,
     notes: plan.notes,
-    warnings: plan.warnings,
+    warnings: [...plan.warnings, ...plan.returning],
     preview: input.preview && text ? (truncated ? text.slice(0, PREVIEW_BYTES) : text) : null,
     previewTruncated: !!input.preview && truncated,
   };

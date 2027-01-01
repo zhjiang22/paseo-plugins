@@ -10,7 +10,7 @@ import type { MoveResult } from "../shared/rpc";
 import type { FerryContext } from "./context";
 import { clientLink, type DaemonLink } from "./daemon-link";
 import { addVisit, deltaItems, lineageOf } from "./history";
-import { envelopeFor, makePlan, readSource, type Plan, type PlanInput, type PlanOutcome } from "./plan";
+import { envelopeFor, keptMode, makePlan, readSource, type Plan, type PlanInput, type PlanOutcome } from "./plan";
 import { renderRecord } from "./record";
 import type { AgentLike, Note, PaseoLike, TextAttachment } from "./types";
 
@@ -326,6 +326,7 @@ async function switchBack(run: Run): Promise<MoveOutcome> {
   }
   await appendRow(paseo, agentId, handoffRowId(delivery.id), ROW_HANDOFF, handoffRow(run, "switch-back", { agentId, model: back?.model ?? null }, delivery));
   await save(run);
+  run.warnings.push(...(back ? keptMode(plan, back) : plan.returning));
   await archiveLineage(run, lineage, agentId);
   const archivedSource = await leaveSource(run, { agentId });
   return result(run, "switch-back", agentId, back?.model ?? null, delivery, { archivedSource });
@@ -391,6 +392,7 @@ async function importSession(run: Run, link: DaemonLink, sessionId: string, visi
   const labels = { ...carriedLabels(plan.source), ...chainLabels(plan.chain, visit, plan.source) };
   if (holder) {
     run.notes.push({ code: "notes.reused", params: { label: plan.target.label } });
+    run.warnings.push(...keptMode(plan, holder));
     await link.updateAgent(holder.id, { labels }).catch(() => undefined);
     return { agent: holder, restored: false, reused: true };
   }
@@ -403,8 +405,10 @@ async function importSession(run: Run, link: DaemonLink, sessionId: string, visi
     labels,
   });
   const restored = Date.parse(agent.createdAt ?? "") < run.startedAt - RESTORED_SLACK_MS;
-  if (restored) run.notes.push({ code: "notes.restored", params: { label: plan.target.label } });
-  else await carrySettings(run, link, agent.id);
+  if (restored) {
+    run.notes.push({ code: "notes.restored", params: { label: plan.target.label } });
+    run.warnings.push(...keptMode(plan, agent));
+  } else await carrySettings(run, link, agent.id);
   await link.updateAgent(agent.id, { labels }).catch(() => undefined);
   if (agent.provider !== plan.target.id) run.warnings.push({ code: "warnings.wrongProvider", params: { provider: agent.provider } });
   if (plan.source.workspaceId && agent.workspaceId && agent.workspaceId !== plan.source.workspaceId) run.warnings.push({ code: "warnings.otherWorkspace" });

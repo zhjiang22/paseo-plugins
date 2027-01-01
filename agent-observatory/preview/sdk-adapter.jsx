@@ -279,7 +279,7 @@ export function useRpc(contract) {
         if (!all.job.report.actions.some(action => action.id === input.actionId)) throw new Error("这条建议已不在报告里");
         if (globalThis.__previewFeedbackError) throw new Error(globalThis.__previewFeedbackError);
         fixtureSuggestionsState.feedback[input.actionId] = { status: input.status, updatedAt: new Date().toISOString() };
-        result = { ...all.job, feedback: { ...fixtureSuggestionsState.feedback } }; break;
+        result = fixtureSuggestions(Date.now(), scenarioName()).job; break;
       }
       case "observatory.insights.report": result={job:fixtureInsightState.jobs.find(job=>job.id===input.jobId)??null,revision:insightSequence};break;
       case "observatory.insights.feedback": {if(globalThis.__previewFeedbackError)throw new Error(globalThis.__previewFeedbackError);const job=fixtureInsightState.jobs.find(j=>j.id===input.jobId);job.findingFeedback={...job.findingFeedback,[input.findingId]:{status:input.status,updatedAt:new Date().toISOString()}};insightSequence++;result=job;break;}

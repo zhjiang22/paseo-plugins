@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { InsightJob, InsightReport } from "../shared/insights";
+import { writtenAt, type InsightJob, type InsightReport } from "../shared/insights";
 import type { SuggestionJob } from "../shared/insight-overview";
 import { InsightManager } from "../server/insights";
 import { InsightStorage } from "../server/insight-storage";
@@ -30,10 +30,12 @@ const saved = { settings, jobs: [job, { ...job, ...cut }], cooldowns: {}, activi
 const stores = {
   finding: { files: /insight-(reports|index)/, mark: (manager: InsightManager, status: "resolved" | "false_positive" = "resolved") => manager.feedback("job", "f1", status) as Promise<unknown>,
     read: async (manager: InsightManager) => (await manager.report("job")).job?.findingFeedback?.f1?.status ?? "open",
-    status: (content: string) => (JSON.parse(content) as { job?: InsightJob }).job?.findingFeedback?.f1?.status ?? "open", file: /insight-reports/, marked: "resolved" },
+    status: (content: string) => (JSON.parse(content) as { job?: InsightJob }).job?.findingFeedback?.f1?.status ?? "open", file: /insight-reports/, marked: "resolved",
+    written: async (manager: InsightManager) => { const { job: item } = await manager.report("job"); return writtenAt(item!, item!.findingFeedback); } },
   suggestion: { files: /insight-suggestions/, mark: (manager: InsightManager) => manager.actionFeedback("set", "a1", "done") as Promise<unknown>,
     read: async (manager: InsightManager) => (await manager.suggestions("set")).job?.feedback?.a1?.status ?? "open",
-    status: (content: string) => (JSON.parse(content) as { jobs: SuggestionJob[] }).jobs.find(item => item.id === "set")?.feedback?.a1?.status ?? "open", file: /insight-suggestions/, marked: "done" },
+    status: (content: string) => (JSON.parse(content) as { jobs: SuggestionJob[] }).jobs.find(item => item.id === "set")?.feedback?.a1?.status ?? "open", file: /insight-suggestions/, marked: "done",
+    written: async (manager: InsightManager) => { const { job: item } = await manager.suggestions("set"); return writtenAt(item!, item!.feedback); } },
 };
 const kinds = ["finding", "suggestion"] as const;
 const NOT_SAVED = /没能写入磁盘，标记没有改变/;
@@ -58,8 +60,9 @@ async function fixture(t: TestContext, io: ReturnType<typeof disk>, broken: RegE
   const opened: InsightManager[] = [], manager = await open(); opened.push(manager);
   t.after(async () => { t.mock.restoreAll(); for (const item of opened) await item.close(); await fs.rm(directory, { recursive: true, force: true }); });
   /** What a restart finds: closes the manager and reads its directory anew. */
-  const restarted = async () => { await manager.close(); t.mock.restoreAll(); const fresh = await open(); opened.push(fresh); return { finding: await stores.finding.read(fresh), suggestion: await stores.suggestion.read(fresh) }; };
-  return { directory, manager, restarted };
+  const reopened = async () => { await manager.close(); t.mock.restoreAll(); const fresh = await open(); opened.push(fresh); return fresh; };
+  const restarted = async () => { const fresh = await reopened(); return { finding: await stores.finding.read(fresh), suggestion: await stores.suggestion.read(fresh) }; };
+  return { directory, manager, reopened, restarted };
 }
 
 for (const kind of kinds) {
@@ -84,6 +87,16 @@ for (const kind of kinds) {
     io.broken = null; await other.mark(manager);
     assert.equal((await manager.state()).persistenceError, null);
     assert.deepEqual(await restarted(), { [kind]: own.marked, [otherKind]: other.marked });
+  });
+
+  test(`a refused ${kind} status and the next try leave the time it was written, also for one saved before that was recorded`, async t => {
+    const io = disk(t), { manager, reopened } = await fixture(t, io);
+    assert.equal(await own.written(manager), at);
+    io.broken = own.files;
+    await assert.rejects(own.mark(manager), NOT_SAVED); await assert.rejects(own.mark(manager), NOT_SAVED);
+    assert.equal(await own.written(manager), at);
+    io.broken = null; await own.mark(manager);
+    assert.equal(await own.written(manager), at); assert.equal(await own.written(await reopened()), at);
   });
 
   test(`a ${kind} status shows only once it is on disk, and a later save that gets through does not turn its failure into a success`, async t => {

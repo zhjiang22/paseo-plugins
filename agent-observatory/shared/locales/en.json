@@ -755,6 +755,7 @@
     "regenerateSuggestions": "Regenerate suggestions",
     "analysisOverviewLastDays": "Analysis overview · Last {value1} days",
     "suggestionsWritten": "Suggestions written {value1}",
+    "suggestionReportsRead": "Reports read {value1}",
     "automaticAnalysisOn": "Automatic analysis on",
     "automaticAnalysisOff": "Automatic analysis off",
     "reports": "Reports",
